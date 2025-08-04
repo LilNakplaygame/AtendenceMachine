@@ -1,9 +1,8 @@
-#include "inc/uart.h"
+#include "uart.h"
 
 void uart_init(uart_port_t uart_num, int tx_pin, int rx_pin, int baud_rate)
 {
-    uart_config_t uart_config = 
-    {
+    uart_config_t uart_config = {
         .baud_rate = baud_rate,
         .data_bits = UART_DATA_8_BITS,
         .parity = UART_PARITY_DISABLE,

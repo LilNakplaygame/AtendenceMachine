@@ -1,10 +1,10 @@
-#include <stdio.h>
-#include "esp_log.h"
-#include "inc/as608.h"
-#include "inc/uart.h"
+#include "as608.h"
 #include "driver/uart.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "uart.h"
+#include <stdio.h>
 #define TAG "AS608_TEST"
 #define AS608_UART UART_NUM_2
 
@@ -12,7 +12,7 @@ void app_main(void)
 {
     // Khởi tạo UART cho AS608
     uart_init(AS608_UART, 17, 16, 57600);
-      ESP_LOGI(TAG, "UART initialized for AS608");
+    ESP_LOGI(TAG, "UART initialized for AS608");
 
     while (1) {
         ESP_LOGI(TAG, "🟢 Place your finger to ENROLL (2 scans)");
@@ -64,7 +64,7 @@ void app_main(void)
         ESP_LOGI(TAG, "🔎 Now place your finger to SEARCH");
 
         while (as608_get_image() != ESP_OK) {
-            vTaskDelay(pdMS_TO_TICKS(1000   ));
+            vTaskDelay(pdMS_TO_TICKS(1000));
         }
 
         if (as608_image2Tz(1) != ESP_OK) {
