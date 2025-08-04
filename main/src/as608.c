@@ -1,6 +1,7 @@
 #include "as608.h"
 #include "conversion.h"
 #include <stdint.h>
+#include <stdlib.h>
 
 #define AS608_OK 0x00
 #define AS608_START_CODE 0xEF01
@@ -17,19 +18,26 @@ static esp_err_t as608_send_packet(uint8_t cmd, const uint8_t* data, uint16_t da
 {
     uint8_t packet[AS608_MAX_PACKET_LEN];
     int index = 0;
+
     uint8_t* start_code = uint16_to_bytes(AS608_START_CODE);
     packet[index++] = start_code[0];
     packet[index++] = start_code[1];
+    free(start_code);
+
     uint8_t* addr = uint32_to_bytes(AS608_ADDR);
     packet[index++] = addr[0];
     packet[index++] = addr[1];
     packet[index++] = addr[2];
     packet[index++] = addr[3];
+    free(addr);
     packet[index++] = AS608_PACKET_CMD;
+
     uint8_t* packet_len = uint16_to_bytes(data_len + 3);
     packet[index++] = packet_len[0];
     packet[index++] = packet_len[1];
     packet[index++] = cmd;
+    free(packet_len);
+
     if (data_len > 0 && data != NULL) {
         memcpy(&packet[index], data, data_len);
         index += data_len;
@@ -38,9 +46,12 @@ static esp_err_t as608_send_packet(uint8_t cmd, const uint8_t* data, uint16_t da
     for (int i = 6; i < index; i++) {
         checksum += packet[i];
     }
+
     uint8_t* checksum_pack = uint16_to_bytes(checksum);
     packet[index++] = checksum_pack[0];
     packet[index++] = checksum_pack[1];
+    free(checksum_pack);
+
     ESP_LOG_BUFFER_HEXDUMP(TAG, packet, index, ESP_LOG_INFO);
     if (uart_write_bytes(as608_uart, packet, index) == -1)
         return ESP_FAIL;
