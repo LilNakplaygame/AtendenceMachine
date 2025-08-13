@@ -1,11 +1,11 @@
-
+#include "pn532_freertos.h"
 #include "as608.h"
 #include "uart.h"
 #include "esp_log.h"
 
 static const char *TAG = "AS608_DEMO";
 
-void app_main(void)
+void As608Task(void* pvParameters)
 {
     esp_log_level_set("*", ESP_LOG_WARN);
     esp_err_t ret;
@@ -109,4 +109,14 @@ void app_main(void)
         }
         vTaskDelay((pdMS_TO_TICKS(2500)));
     }
+}
+
+
+void app_main(void)
+{
+    // TaskHandle_t As608TaskHandle = NULL;
+    // xTaskCreate(As608Task, "AS608", 4800, NULL, 0, &As608TaskHandle);
+
+    TaskHandle_t Pn532TaskHandle = NULL;
+    xTaskCreate(pn532_task, "PN532", 4800, NULL, 0, &Pn532TaskHandle);
 }
