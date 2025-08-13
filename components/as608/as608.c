@@ -1,9 +1,10 @@
-#include "inc/as608.h"
+#include "as608.h"
 #include "driver/uart.h"
 #include <string.h>
 #include "esp_timer.h"
 #include "esp_log.h"
 #include <inttypes.h>
+#include "esp_mac.h"
 
 #define AS608_START_CODE 0xEF01
 #define AS608_MAX_PACKET_LEN 64

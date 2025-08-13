@@ -1,0 +1,13 @@
+{
+	"folders": [
+		{
+			"name": "template-app",
+			"path": "."
+		}
+	],
+	"settings": {
+		"C_Cpp.intelliSenseEngine": "default",
+		"idf.portWin": "COM9",
+		"idf.flashType": "UART"
+	}
+}

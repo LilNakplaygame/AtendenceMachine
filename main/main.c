@@ -1,86 +1,112 @@
-#include <stdio.h>
+
+#include "as608.h"
+#include "uart.h"
 #include "esp_log.h"
-#include "inc/as608.h"
-#include "inc/uart.h"
-#include "driver/uart.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#define TAG "AS608_TEST"
-#define AS608_UART UART_NUM_2
+
+static const char *TAG = "AS608_DEMO";
 
 void app_main(void)
 {
-    // Khởi tạo UART cho AS608
-    uart_init(AS608_UART, 17, 16, 57600);
-      ESP_LOGI(TAG, "UART initialized for AS608");
-
-    while (1) {
-        ESP_LOGI(TAG, "🟢 Place your finger to ENROLL (2 scans)");
-
-        // Scan 1
-        while (as608_get_image() != ESP_OK) {
-            vTaskDelay(pdMS_TO_TICKS(5000));
+    esp_log_level_set("*", ESP_LOG_WARN);
+    esp_err_t ret;
+    uart_init(AS608_UART, UART_TX_PIN, UART_RX_PIN, UART_BAUD_RATE);
+    as608_init(AS608_SEC_LEVEL, AS608_ADDR, AS608_DATA_PACKET_SIZE, AS608_BAUD_SETTTING);
+    int finger_id;
+    uint16_t search_id;
+    uint16_t match_score;
+    ESP_LOGW(TAG, "Xoa toan bo");
+    ret = as608_empty();
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Loi khi xoa");
+    }
+    vTaskDelay(pdMS_TO_TICKS(300));
+    for (int i = 0; i < 20; i++)
+    {
+        ESP_LOGW(TAG, "Them ngon tay thu: %d", i + 1);
+        while (1)
+        {
+            ESP_LOGW(TAG, "Dat ngon tay lan 1");
+            ret = as608_get_image();
+            vTaskDelay(pdMS_TO_TICKS(500));
+            if (ret != ESP_OK)
+            {
+                ESP_LOGE(TAG, "Loi ko lay dc van tay");
+                continue;
+            }
+            ret = as608_image2Tz(1);
+            vTaskDelay(pdMS_TO_TICKS(200));
+            if (ret != ESP_OK)
+            {
+                ESP_LOGE(TAG, "Loi ko tao dc van tay");
+                continue;
+            }
+            ESP_LOGW(TAG, "Lan thu 1 thanh cong");
+            ESP_LOGW(TAG, "Dat ngon tay lan 2");
+            ret = as608_get_image();
+            vTaskDelay(pdMS_TO_TICKS(500));
+            if (ret != ESP_OK)
+            {
+                ESP_LOGE(TAG, "Loi ko lay dc van tay");
+                continue;
+            }
+            ret = as608_image2Tz(2);
+            vTaskDelay(pdMS_TO_TICKS(200));
+            if (ret != ESP_OK)
+            {
+                ESP_LOGE(TAG, "Loi ko tao dc van tay");
+                continue;
+            }
+            ESP_LOGW(TAG, "Lan thu 2 thanh cong");
+            break;
         }
-        ESP_LOGI(TAG, "✅ Captured (1st)");
+        ret = as608_regModel();
+        vTaskDelay(pdMS_TO_TICKS(300));
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Loi khi gop 2 lan van tay");
+            i--;
+            continue;
+        }
+        ESP_LOGW(TAG, "Gop 2 van tay thanh cong");
+        finger_id = as608_find_empty_id();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        ret = as608_store(1, finger_id);
+        vTaskDelay(pdMS_TO_TICKS(400));
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Loi khi luu van tay");
+            continue;
+        }
+        ESP_LOGW(TAG, "Luu van tay thanh cong id = %d", finger_id);
+    }
+    while (1)
+    {
+        ESP_LOGW(TAG, "Dat ngon tay de tim kiem");
+        ret = as608_get_image();
         vTaskDelay(pdMS_TO_TICKS(1000));
-
-        if (as608_image2Tz(0x01) != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to convert (1st)");
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Loi ko lay dc van tay");
             continue;
         }
-
-        // Scan 2
-        ESP_LOGI(TAG, "⬆️ Lift and place again");
-        vTaskDelay(pdMS_TO_TICKS(1500));
-
-        while (as608_get_image() != ESP_OK) {
-            vTaskDelay(pdMS_TO_TICKS(1000));
-        }
-        ESP_LOGI(TAG, "✅ Captured (2nd)");
+        ret = as608_image2Tz(1);
         vTaskDelay(pdMS_TO_TICKS(1000));
-
-        if (as608_image2Tz(0x02) != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to convert (2nd)");
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Loi ko tao dc van tay");
             continue;
         }
-
-        // Tạo model
-        if (as608_regModel() != ESP_OK) {
-            ESP_LOGE(TAG, "❌ Failed to create model");
-            continue;
+        ret = as608_search(1, 0, 100, &search_id, &match_score);
+        vTaskDelay((pdMS_TO_TICKS(400)));
+        if (ret == ESP_OK)
+        {
+            ESP_LOGW(TAG, "Tim thay id = %d, matchscore = %d", search_id, match_score);
         }
-
-        // Lưu model
-        if (as608_store(0x0005) != ESP_OK) {
-            ESP_LOGE(TAG, "❌ Failed to store template");
-            continue;
+        else
+        {
+            ESP_LOGE(TAG, "Loi hoac ko tim thay");
         }
-
-        ESP_LOGI(TAG, "🎉 Stored to ID = %d", 0x0005);
-
-        vTaskDelay(pdMS_TO_TICKS(2000));
-
-        // --------- Vòng kiểm tra ----------
-        ESP_LOGI(TAG, "🔎 Now place your finger to SEARCH");
-
-        while (as608_get_image() != ESP_OK) {
-            vTaskDelay(pdMS_TO_TICKS(1000   ));
-        }
-
-        if (as608_image2Tz(1) != ESP_OK) {
-            ESP_LOGE(TAG, "❌ Failed to convert for search");
-            continue;
-        }
-
-        uint16_t id, score;
-        esp_err_t ret = as608_search(&id, &score);
-        if (ret == ESP_OK) {
-            ESP_LOGI(TAG, "✅ Match! ID = %d, Score = %d", id, score);
-        } else {
-            ESP_LOGW(TAG, "❌ No match or error");
-        }
-
-        // Nghỉ 2s trước khi lặp lại
-        vTaskDelay(pdMS_TO_TICKS(2000));
+        vTaskDelay((pdMS_TO_TICKS(2500)));
     }
 }

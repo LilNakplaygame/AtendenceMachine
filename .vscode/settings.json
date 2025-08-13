@@ -1,5 +1,8 @@
 {
   "C_Cpp.intelliSenseEngine": "default",
   "idf.portWin": "COM9",
-  "idf.flashType": "UART"
+  "idf.flashType": "UART",
+  "files.associations": {
+    "wifi_station.h": "c"
+  }
 }
