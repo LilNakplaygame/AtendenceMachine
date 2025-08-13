@@ -23,6 +23,7 @@ static esp_err_t as608_send_packet(uint8_t cmd, const uint8_t* data, uint16_t da
     packet[index++] = start_code[0];
     packet[index++] = start_code[1];
     free(start_code);
+    start_code = NULL;
 
     uint8_t* addr = uint32_to_bytes(AS608_ADDR);
     packet[index++] = addr[0];
@@ -30,6 +31,8 @@ static esp_err_t as608_send_packet(uint8_t cmd, const uint8_t* data, uint16_t da
     packet[index++] = addr[2];
     packet[index++] = addr[3];
     free(addr);
+    addr = NULL;
+
     packet[index++] = AS608_PACKET_CMD;
 
     uint8_t* packet_len = uint16_to_bytes(data_len + 3);
@@ -37,6 +40,7 @@ static esp_err_t as608_send_packet(uint8_t cmd, const uint8_t* data, uint16_t da
     packet[index++] = packet_len[1];
     packet[index++] = cmd;
     free(packet_len);
+    packet_len = NULL;
 
     if (data_len > 0 && data != NULL) {
         memcpy(&packet[index], data, data_len);
@@ -51,6 +55,7 @@ static esp_err_t as608_send_packet(uint8_t cmd, const uint8_t* data, uint16_t da
     packet[index++] = checksum_pack[0];
     packet[index++] = checksum_pack[1];
     free(checksum_pack);
+    checksum_pack = NULL;
 
     ESP_LOG_BUFFER_HEXDUMP(TAG, packet, index, ESP_LOG_INFO);
     if (uart_write_bytes(as608_uart, packet, index) == -1)
