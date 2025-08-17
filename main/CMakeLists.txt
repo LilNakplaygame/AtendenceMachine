@@ -1,4 +1,5 @@
-idf_component_register(SRCS "main.c"
-    INCLUDE_DIRS "."
-    PRIV_REQUIRES uart as608 utils pn532
+idf_component_register(
+                    SRCS "main.c"
+                    INCLUDE_DIRS "."
+                    REQUIRES uart as608 gpio wifi_station http_client json
 )

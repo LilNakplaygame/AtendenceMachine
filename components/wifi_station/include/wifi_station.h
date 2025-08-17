@@ -1,5 +1,5 @@
-#ifndef HTTP_CLIENT_H
-#define HTTP_CLIENT_H
+#ifndef WIFI_STATION_H
+#define WIFI_STATION_H
 
 void wifi_init_sta(void);
 

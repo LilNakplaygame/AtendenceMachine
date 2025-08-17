@@ -1,6 +1,7 @@
 #include "http_client.h"
 #include "esp_log.h"
 #include <string.h>
+#include "esp_crt_bundle.h"
 
 static const char *TAG = "HTTP_Client";
 
@@ -24,6 +25,7 @@ esp_err_t http_client_init(char *url, int timeout_ms)
         {
             .url = http_client_m.url,
             .timeout_ms = http_client_m.timeout_ms,
+            .crt_bundle_attach = esp_crt_bundle_attach,
         };
     http_client_m.client = esp_http_client_init(&config);
     if (http_client_m.client == NULL)
@@ -59,7 +61,7 @@ esp_err_t http_client_post(char *data)
     return ret;
 }
 
-void http_client_clean_up(void)
+void http_client_cleanup(void)
 {
     if (http_client_m.client != NULL && http_client_m.initialized == true)
     {

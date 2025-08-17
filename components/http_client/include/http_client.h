@@ -7,6 +7,8 @@
 #include <stdbool.h>
 
 #define URL_MAX_LEN 256
+#define HTTP_CLIENT_URL "https://script.google.com/macros/s/AKfycbxX9AsS9-Mm_WxrbSGnBWNkJwPjyQk3gA6qvHvx1W2vhhzylVYkLxyGCrobU-Iry_gK/exec"
+#define HTTP_CLIENT_TIMEOUT 5000
 
 typedef struct
 {
@@ -19,6 +21,6 @@ typedef struct
 
 esp_err_t http_client_init(char *url, int timeout_ms);
 esp_err_t http_client_post(char *data);
-void http_client_cleanup();
+void http_client_cleanup(void);
 
 #endif

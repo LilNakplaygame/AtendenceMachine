@@ -795,14 +795,14 @@ esp_err_t as608_enroll(uint16_t *finger_id)
     return ESP_OK;
 }
 
-int as608_find_empty_id(void)
+uint16_t as608_find_empty_id(void)
 {
     uint8_t table[32];
     esp_err_t ret = as608_readindextable(0, table);
     if (ret != ESP_OK)
     {
         ESP_LOGE(TAG, "Loi doc bang");
-        return -1;
+        return 0xFFFF;
     }
     for (int i = 0; i < 32; i++)
     {
@@ -815,5 +815,5 @@ int as608_find_empty_id(void)
         }
     }
     ESP_LOGE(TAG, "Loi ko co cai nao trong");
-    return -1;
+    return 0xFFFF;
 }

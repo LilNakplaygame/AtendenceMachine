@@ -10,6 +10,7 @@
 #define AS608_DATA_PACKET_SIZE 0
 #define AS608_SEC_LEVEL 5
 #define ENROLL_ID 1
+#define MAX_FINGER 20
 
 typedef struct
 {
@@ -45,5 +46,5 @@ esp_err_t as608_genbinimage(uint8_t type);
 esp_err_t ads608_highspeedsearch(uint8_t buffer_id, uint16_t start_page, uint16_t page_num, uint16_t *finger_id, uint16_t *match_score);
 esp_err_t as608_match(void);
 esp_err_t as608_enroll(uint16_t *finger_id);
-int as608_find_empty_id(void);
+uint16_t as608_find_empty_id(void);
 #endif

@@ -3,6 +3,12 @@
   "idf.portWin": "COM9",
   "idf.flashType": "UART",
   "files.associations": {
-    "wifi_station.h": "c"
+    "wifi_station.h": "c",
+    "as608.h": "c",
+    "stdbool.h": "c",
+    "http_client.h": "c",
+    "stdint.h": "c",
+    "text_encoding": "c",
+    "thread": "c"
   }
 }
