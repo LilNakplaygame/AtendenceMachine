@@ -56,6 +56,7 @@ static uint8_t calculate_data_checksum(const uint8_t frame_identifier, const uin
  * - DATA: uint8_t*
  * - DCS: Data checksum
  * - POSTAMBLE = 0x00
+ * | PREAMBLE | START_CODE | LEN | LCS | TFI | DATA | DCS | POSTAMBLE |
  */
 
 esp_err_t send_cmd_frame(i2c_master_dev_handle_t pn532_i2c, const uint8_t* data, size_t data_len) {
@@ -103,11 +104,11 @@ esp_err_t send_cmd_frame(i2c_master_dev_handle_t pn532_i2c, const uint8_t* data,
 
 esp_err_t receive_res_data(i2c_master_dev_handle_t pn532_i2c, uint8_t* data, size_t data_len) {
     // Add 1 for one ready frame on receiving data
-    size_t frame_size = 1 + 8 + data_len;
+    size_t frame_size = 1 + (8 + data_len);
     uint8_t* frame = malloc(frame_size);
 
     esp_err_t receive_result = ESP_ERR_INVALID_STATE;
-    while (receive_result != ESP_OK) {
+    while (receive_result != ESP_OK || frame[0] != 0x01) {
         receive_result = i2c_master_receive(pn532_i2c, frame, frame_size, 1000 / portTICK_PERIOD_MS);
         ESP_LOGE("PN532_CMD_RECEIVE", "Failed to receive data");
     }
