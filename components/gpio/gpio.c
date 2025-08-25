@@ -1,40 +1,84 @@
 #include "gpio.h"
-#include "driver/gpio.h"
 #include "esp_log.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-
-#define DEBOUNCE_MS 200
 
 static const char *TAG = "GPIO";
+static EventGroupHandle_t s_app_events = NULL;
 
-// cấu trúc lưu trạng thái nút
-typedef struct
+QueueHandle_t gpio_evt_queue = NULL;
+
+static void IRAM_ATTR gpio_isr_handle(void *arg)
 {
-    bool last_state;
-    TickType_t last_tick;
-} button_t;
+    gpio_event_t evt;
+    evt.pin = (uint32_t)(uintptr_t)arg;
+    if (evt.pin == AS608_IRQ_Pin)
+    {
+        evt.type = EVT_AS608;
+    }
+    else if (evt.pin == ENROLL_PIN)
+    {
+        evt.type = EVT_ENROLL;
+    }
+    else if (evt.pin == EMPTY_PIN)
+    {
+        evt.type = EVT_EMPTY;
+    }
+    else
+    {
+        return;
+    }
+    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+    xQueueSendFromISR(gpio_evt_queue, &evt, &xHigherPriorityTaskWoken);
+    portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+}
 
-static button_t search_btn = {false, 0};
-static button_t enroll_btn = {false, 0};
-static button_t empty_btn = {false, 0};
-
-void gpio_init(void)
+static void gpio_task(void *arg)
 {
-    gpio_config_t search_cfg = {
-        .pin_bit_mask = 1ULL << SEARCH_PIN,
+    gpio_event_t evt;
+    while (1)
+    {
+        if (xQueueReceive(gpio_evt_queue, &evt, portMAX_DELAY))
+        {
+            switch (evt.type)
+            {
+            case EVT_AS608:
+                xEventGroupSetBits(s_app_events, BIT_IRQ);
+                break;
+            case EVT_ENROLL:
+                xEventGroupSetBits(s_app_events, BIT_ENROLL);
+                break;
+            case EVT_EMPTY:
+                xEventGroupSetBits(s_app_events, BIT_EMPTY);
+                break;
+            }
+        }
+    }
+}
+
+void gpio_init(EventGroupHandle_t app_events)
+{
+    s_app_events = app_events;
+
+    gpio_evt_queue = xQueueCreate(10, sizeof(gpio_event_t));
+
+    if (!gpio_evt_queue)
+    {
+        ESP_LOGE(TAG, "Loi tao queue");
+        return;
+    }
+    gpio_config_t interrupt_cfg = {
+        .pin_bit_mask = 1ULL << AS608_IRQ_Pin,
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_ENABLE,
-        .intr_type = GPIO_INTR_DISABLE};
-    gpio_config(&search_cfg);
+        .intr_type = GPIO_INTR_POSEDGE};
+    gpio_config(&interrupt_cfg);
 
     gpio_config_t enroll_cfg = {
         .pin_bit_mask = 1ULL << ENROLL_PIN,
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE};
+        .intr_type = GPIO_INTR_NEGEDGE};
     gpio_config(&enroll_cfg);
 
     gpio_config_t empty_cfg = {
@@ -42,41 +86,11 @@ void gpio_init(void)
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE};
+        .intr_type = GPIO_INTR_NEGEDGE};
     gpio_config(&empty_cfg);
-}
-
-static bool button_pressed(uint8_t pin, button_t *btn, bool active_low)
-{
-    bool current_state = gpio_get_level(pin) == (active_low ? 0 : 1);
-    bool pressed = false;
-    TickType_t now = xTaskGetTickCount();
-
-    if (current_state && !btn->last_state)
-    {
-        if (now - btn->last_tick > pdMS_TO_TICKS(DEBOUNCE_MS))
-        {
-            pressed = true;
-            btn->last_tick = now;
-            ESP_LOGI(TAG, "Button %d pressed", pin);
-        }
-    }
-
-    btn->last_state = current_state;
-    return pressed;
-}
-
-bool gpio_search_ready(void)
-{
-    return button_pressed(SEARCH_PIN, &search_btn, false);
-}
-
-bool gpio_enroll_ready(void)
-{
-    return button_pressed(ENROLL_PIN, &enroll_btn, true);
-}
-
-bool gpio_empty_ready(void)
-{
-    return button_pressed(EMPTY_PIN, &empty_btn, true);
+    gpio_install_isr_service(0);
+    gpio_isr_handler_add(AS608_IRQ_Pin, gpio_isr_handle, (void *)(uintptr_t)AS608_IRQ_Pin);
+    gpio_isr_handler_add(ENROLL_PIN, gpio_isr_handle, (void *)(uintptr_t)ENROLL_PIN);
+    gpio_isr_handler_add(EMPTY_PIN, gpio_isr_handle, (void *)(uintptr_t)EMPTY_PIN);
+    xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 5, NULL);
 }

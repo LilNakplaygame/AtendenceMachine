@@ -8,8 +8,8 @@
 #include "nvs_flash.h"
 #include "esp_netif.h"
 
-#define WIFI_SSID "hello"
-#define WIFI_PASS "24042006"
+#define WIFI_SSID "KTMT - SinhVien"
+#define WIFI_PASS "sinhvien"
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT BIT1
 #define MAX_RETRY 5
@@ -61,7 +61,7 @@ void wifi_init_sta(void)
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL));
     wifi_config_t wifi_config =
-        {
+        { 
             .sta =
                 {
                     .ssid = WIFI_SSID,
@@ -86,4 +86,24 @@ void wifi_init_sta(void)
     {
         ESP_LOGE(TAG, "Ko xac dinh");
     }
+}
+
+void start_softap(void)
+{
+    esp_netif_create_default_wifi_ap();
+    wifi_config_t ap_cfg = 
+    {
+        .ap = 
+        {
+            .ssid = "ESP32_Config",
+            .ssid_len = strlen("ESP32_Config"),
+            .channel = 1,
+            .max_connection = 4,
+            .authmode = WIFI_AUTH_OPEN
+        },
+    };
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_LOGI(TAG, "SoftAP started");
 }

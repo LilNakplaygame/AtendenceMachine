@@ -7,17 +7,8 @@
 #include <stdbool.h>
 
 #define URL_MAX_LEN 256
-#define HTTP_CLIENT_URL "https://script.google.com/macros/s/AKfycbxX9AsS9-Mm_WxrbSGnBWNkJwPjyQk3gA6qvHvx1W2vhhzylVYkLxyGCrobU-Iry_gK/exec"
-#define HTTP_CLIENT_TIMEOUT 5000
-
-typedef struct
-{
-    esp_http_client_handle_t client;
-    char url[URL_MAX_LEN];
-    uint32_t timeout_ms;
-    bool initialized;
-
-} http_client_manager;
+#define HTTP_CLIENT_URL "https://script.google.com/macros/s/AKfycbyaorcY4tcfiSGzqIoO663S1TcmdQ5dbnjIKjwRsjW6zsJhMB9alCrUfmtoLWn_qLOd/exec"
+#define HTTP_CLIENT_TIMEOUT 10000
 
 esp_err_t http_client_init(char *url, int timeout_ms);
 esp_err_t http_client_post(char *data);

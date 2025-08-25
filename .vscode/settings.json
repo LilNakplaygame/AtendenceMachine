@@ -9,6 +9,12 @@
     "http_client.h": "c",
     "stdint.h": "c",
     "text_encoding": "c",
-    "thread": "c"
+    "thread": "c",
+    "esp_log.h": "c",
+    "format": "c",
+    "nvs_flash.h": "c",
+    "nvs.h": "c",
+    "freertos.h": "c",
+    "gpio.h": "c"
   }
 }

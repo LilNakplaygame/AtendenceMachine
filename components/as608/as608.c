@@ -622,7 +622,7 @@ esp_err_t as608_empty(void)
     return ESP_OK;
 }
 
-esp_err_t as608_get_image(void)
+esp_err_t   as608_get_image(void)
 {
     esp_err_t ret = as608_send_packet(0x01, NULL, 0);
     if (ret != ESP_OK)
