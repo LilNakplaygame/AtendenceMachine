@@ -43,12 +43,11 @@ esp_err_t SAMConfiguration(i2c_master_dev_handle_t pn532_i2c,
   if (irq) {
     send_data[3] = 0x01;
   }
-
-  send_cmd_frame(pn532_i2c, send_data, 4);
+  transmitCommandFrame(pn532_i2c, send_data, 4);
   size_t data_size;
   receiveResponseFrame(pn532_i2c, &data_size, NULL);
   uint8_t received_data[data_size];
-  send_cmd_frame(pn532_i2c, send_data, 4);
+  transmitCommandFrame(pn532_i2c, send_data, 4);
   receiveResponseFrame(pn532_i2c, &data_size, received_data);
 
   if (received_data[0] != 0x15) {
@@ -65,7 +64,7 @@ esp_err_t InListPassiveTarget(i2c_master_dev_handle_t pn532_i2c,
                               enum BaudrateConfig bcfg) {
   if (bcfg != ISO_14443_A_106KBPS) {
     ESP_LOGW("PN532", "Not Implemented");
-    return ESP_OK;
+    // return ESP_OK;
   }
 
   uint8_t send_data[3] = {0x4A, 0x00, 0x00};
@@ -76,11 +75,14 @@ esp_err_t InListPassiveTarget(i2c_master_dev_handle_t pn532_i2c,
   send_data[1] = maximum_target;
   send_data[2] = from_baudrate_config(bcfg);
 
-  send_cmd_frame(pn532_i2c, send_data, 3);
+  ESP_LOGI("PN532", "Calling InListPassiveTarget");
+  transmitCommandFrame(pn532_i2c, send_data, 3);
   size_t data_size;
   receiveResponseFrame(pn532_i2c, &data_size, NULL);
   uint8_t received_data[data_size];
-  send_cmd_frame(pn532_i2c, send_data, 3);
+
+  ESP_LOGI("PN532", "Calling InListPassiveTarget (2nd)");
+  transmitCommandFrame(pn532_i2c, send_data, 3);
   receiveResponseFrame(pn532_i2c, &data_size, received_data);
 
   for (size_t i = 0; i < data_size; i++) {
