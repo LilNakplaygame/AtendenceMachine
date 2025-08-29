@@ -17,8 +17,8 @@
 /**
  * Transmit command frame to PN532 with specified packet data and its length.
  */
-esp_err_t transmitCommandFrame(i2c_master_dev_handle_t Pn532I2cDev, const uint8_t *Data,
-			       const size_t DataSize);
+esp_err_t transmitCommandFrame(i2c_master_dev_handle_t Pn532I2cDev,
+                               const uint8_t *Data, const size_t DataSize);
 
 /**
  * Receive response frame to host controller and send ACK to PN532
