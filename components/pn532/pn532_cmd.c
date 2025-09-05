@@ -79,16 +79,11 @@ esp_err_t InListPassiveTarget(i2c_master_dev_handle_t pn532_i2c,
   uint8_t ReceivedData[32];
   receiveResponseFrame(pn532_i2c, &DataSize, ReceivedData);
 
-  for (size_t i = 0; i < DataSize; i++) {
-    ESP_LOGI("PN532", "Received data [%d] = 0x%X", i, ReceivedData[i]);
-  }
-
   // TODO: Rewrite parser
   // Assumming the card serial number is 4-bit
   // 5 = 1 (Tg) + 2 (SENS_RES) + 1 (SEL_RES) + 1 (NFCIDLength)
   // 4 bytes NFCID
   // 1 byte ATSLen
-
   *TargetListCount = ReceivedData[1];
   uint8_t *TargetData = ReceivedData + 2;
   for (size_t I = 0; I < *TargetListCount; I++) {
