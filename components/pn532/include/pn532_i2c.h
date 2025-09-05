@@ -5,6 +5,7 @@
 
 #define PN532_DEVICE_ADDRESS 0x24
 
-void pn532_init(i2c_master_bus_handle_t *bus_handle, i2c_master_dev_handle_t * dev_handle);
+void pn532_init(i2c_master_bus_handle_t *bus_handle,
+                i2c_master_dev_handle_t *dev_handle);
 
 #endif
