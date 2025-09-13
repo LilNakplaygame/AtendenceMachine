@@ -2,7 +2,6 @@
 #include "esp_log.h"
 
 static const char *TAG = "GPIO";
-static EventGroupHandle_t s_app_events = NULL;
 
 QueueHandle_t gpio_evt_queue = NULL;
 
@@ -31,32 +30,8 @@ static void IRAM_ATTR gpio_isr_handle(void *arg)
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
 
-static void gpio_task(void *arg)
+void gpio_init(void)
 {
-    gpio_event_t evt;
-    while (1)
-    {
-        if (xQueueReceive(gpio_evt_queue, &evt, portMAX_DELAY))
-        {
-            switch (evt.type)
-            {
-            case EVT_AS608:
-                xEventGroupSetBits(s_app_events, BIT_IRQ);
-                break;
-            case EVT_ENROLL:
-                xEventGroupSetBits(s_app_events, BIT_ENROLL);
-                break;
-            case EVT_EMPTY:
-                xEventGroupSetBits(s_app_events, BIT_EMPTY);
-                break;
-            }
-        }
-    }
-}
-
-void gpio_init(EventGroupHandle_t app_events)
-{
-    s_app_events = app_events;
 
     gpio_evt_queue = xQueueCreate(10, sizeof(gpio_event_t));
 
@@ -92,5 +67,4 @@ void gpio_init(EventGroupHandle_t app_events)
     gpio_isr_handler_add(AS608_IRQ_Pin, gpio_isr_handle, (void *)(uintptr_t)AS608_IRQ_Pin);
     gpio_isr_handler_add(ENROLL_PIN, gpio_isr_handle, (void *)(uintptr_t)ENROLL_PIN);
     gpio_isr_handler_add(EMPTY_PIN, gpio_isr_handle, (void *)(uintptr_t)EMPTY_PIN);
-    xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 5, NULL);
 }

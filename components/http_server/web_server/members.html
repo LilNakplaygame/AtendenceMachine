@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+    <meta charset="utf-8" />
+    <title>Members Manager</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
+    <link rel="stylesheet" href="style.css" />
+</head>
+
+<body>
+    <!-- Loader -->
+    <div id="loader">
+        <div class="loading"></div>
+    </div>
+
+    <!-- Top nav -->
+    <section class="topnav">
+        <div class="tabs-container">
+            <a class="tab" href="/">Wifi Config</a>
+            <a class="tab" href="/members">Members</a>
+            <span class="tab-slider slider-about"></span>
+        </div>
+    </section>
+
+    <!-- Members -->
+    <section class="wifi-config">
+        <div class="content">
+            <div class="card-grid">
+                <div class="card-wifi">
+                    <h2>Quản lý thành viên</h2>
+
+                    <!-- Action buttons -->
+                    <div class="actions">
+                        <p><a href="javascript:void(0)" id="btn-enroll">Enroll</a></p>
+                        <p><a href="javascript:void(0)" class="disabled">Delete</a></p>
+                        <p><a href="javascript:void(0)" class="disabled">Empty</a></p>
+                    </div>
+
+                    <div id="enroll-result" class="value"></div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Modal Enroll -->
+    <div id="enroll-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" data-close></div>
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3>Enroll thành viên</h3>
+                <button class="modal-close" data-close>&times;</button>
+            </div>
+
+            <form id="enrollForm" class="form-wifi" style="padding-top:0">
+                <label for="mssv">MSSV:</label>
+                <input type="text" id="mssv" name="mssv" required />
+
+                <label for="fullname">Họ tên:</label>
+                <input type="text" id="fullname" name="fullname" required />
+
+                <label for="clazz">Lớp:</label>
+                <input type="text" id="clazz" name="clazz" required />
+
+                <div class="modal-actions">
+                    <p><a href="javascript:void(0)" data-close>Hủy</a></p>
+                    <input type="submit" value="Enroll" />
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        const modal = document.getElementById('enroll-modal');
+        const openBtn = document.getElementById('btn-enroll');
+        const closeEls = document.querySelectorAll('[data-close]');
+        const enrollForm = document.getElementById('enrollForm');
+        const enrollResult = document.getElementById('enroll-result');
+
+        function openModal() { modal.classList.remove('hidden'); modal.setAttribute('aria-hidden', 'false'); }
+        function closeModal() { modal.classList.add('hidden'); modal.setAttribute('aria-hidden', 'true'); }
+
+        openBtn?.addEventListener('click', openModal);
+        closeEls.forEach(el => el.addEventListener('click', closeModal));
+
+        enrollForm?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const payload = {
+                mssv: document.getElementById('mssv').value.trim(),
+                fullname: document.getElementById('fullname').value.trim(),
+                clazz: document.getElementById('clazz').value.trim(),
+            };
+            if (!payload.mssv || !payload.fullname || !payload.clazz) return;
+
+            showLoader(true);
+
+            const req = new XMLHttpRequest();
+            req.onreadystatechange = function () {
+                if (req.readyState === 4) {
+                    showLoader(false);
+                    if (req.status === 200) {
+                        enrollResult.textContent = req.responseText || "Đã bắt đầu enroll. Vui lòng quét vân tay/đưa thẻ.";
+                    } else {
+                        enrollResult.textContent = "Enroll thất bại!";
+                    }
+                    closeModal();
+                    enrollForm.reset();
+                }
+            };
+            req.open("POST", "/enroll", true);
+            req.setRequestHeader("Content-Type", "application/json");
+            req.send(JSON.stringify(payload));
+        });
+    </script>
+</body>
+
+</html>

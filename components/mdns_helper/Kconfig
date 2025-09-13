@@ -1,0 +1,15 @@
+menu "mDNS Helper"
+
+config APP_MDNS_HOSTNAME
+    string "mDNS Hostname (without .local)"
+    default "att-machine"
+    help
+      Hostname dùng cho mDNS, ví dụ "att-machine" => att-machine.local
+
+config APP_MDNS_INSTANCE
+    string "mDNS Instance Name"
+    default "Attendance Machine"
+    help
+      Tên hiển thị thân thiện khi duyệt service (Bonjour/Discovery)
+
+endmenu

@@ -6,14 +6,14 @@
 #include "freertos/task.h"
 #include "driver/gpio.h"
 
-#define AS608_IRQ_Pin GPIO_NUM_18
+#define AS608_IRQ_Pin GPIO_NUM_27
 #define ENROLL_PIN GPIO_NUM_19
 #define EMPTY_PIN GPIO_NUM_21
 
 #define BIT_IRQ (1 << 0)
-#define BIT_ENROLL (1 << 1)
+#define BIT_ENROLL (1 << 1) // Dùng cho web server, không phải GPIO
 #define BIT_EMPTY (1 << 2)
-#define BIT_DIS_SEARCH (1 << 3)
+#define BIT_WIFI_WAKE_SYNC (1 << 4) // GPIO ENROLL button trigger này
 
 typedef enum
 {
@@ -30,6 +30,6 @@ typedef struct
 
 extern QueueHandle_t gpio_evt_queue;
 
-void gpio_init(EventGroupHandle_t app_events);
+void gpio_init(void);
 
 #endif

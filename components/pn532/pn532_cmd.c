@@ -2,9 +2,12 @@
 #include "esp_log.h"
 #include "pn532_packet.h"
 #include <stdlib.h>
+#include <string.h> // <-- thêm dòng này để có memcpy/memset/memcmp/strlen
 
-uint8_t from_sam_config_mode(enum SAMConfigMode cfg) {
-  switch (cfg) {
+uint8_t from_sam_config_mode(enum SAMConfigMode cfg)
+{
+  switch (cfg)
+  {
   case NormalMode:
     return 0x01;
   case VirtualCard:
@@ -17,8 +20,10 @@ uint8_t from_sam_config_mode(enum SAMConfigMode cfg) {
   return 0x00;
 }
 
-uint8_t from_baudrate_config(enum BaudrateConfig cfg) {
-  switch (cfg) {
+uint8_t from_baudrate_config(enum BaudrateConfig cfg)
+{
+  switch (cfg)
+  {
   case ISO_14443_A_106KBPS:
     return 0x00;
   case FELICA_212KBPS:
@@ -34,11 +39,13 @@ uint8_t from_baudrate_config(enum BaudrateConfig cfg) {
 }
 
 esp_err_t SAMConfiguration(i2c_master_dev_handle_t pn532_i2c,
-                           enum SAMConfigMode mode, uint8_t timeout, bool irq) {
+                           enum SAMConfigMode mode, uint8_t timeout, bool irq)
+{
   uint8_t send_data[4] = {0x14, 0x00, 0x00, 0x00};
   send_data[1] = from_sam_config_mode(mode);
   send_data[2] = timeout;
-  if (irq) {
+  if (irq)
+  {
     send_data[3] = 0x01;
   }
   transmitCommandFrame(pn532_i2c, send_data, 4);
@@ -48,7 +55,8 @@ esp_err_t SAMConfiguration(i2c_master_dev_handle_t pn532_i2c,
   transmitCommandFrame(pn532_i2c, send_data, 4);
   receiveResponseFrame(pn532_i2c, &data_size, received_data);
 
-  if (received_data[0] != 0x15) {
+  if (received_data[0] != 0x15)
+  {
     ESP_LOGE("PN532", "Invalid response, got: 0x%X, required: 0x%X",
              received_data[0], 0x15);
     return ESP_ERR_INVALID_RESPONSE;
@@ -60,14 +68,17 @@ esp_err_t SAMConfiguration(i2c_master_dev_handle_t pn532_i2c,
 esp_err_t InListPassiveTarget(i2c_master_dev_handle_t pn532_i2c,
                               uint8_t MaximumTarget, enum BaudrateConfig bcfg,
                               struct Iso14443ATarget *TargetInfoList,
-                              size_t *TargetListCount) {
-  if (bcfg != ISO_14443_A_106KBPS) {
+                              size_t *TargetListCount)
+{
+  if (bcfg != ISO_14443_A_106KBPS)
+  {
     ESP_LOGW("PN532", "Not Implemented");
     return ESP_OK;
   }
 
   uint8_t SendData[3] = {0x4A, 0x00, 0x00};
-  if (MaximumTarget > 2) {
+  if (MaximumTarget > 2)
+  {
     ESP_LOGE("PN532", "Maximum target must be smaller than 2");
     return ESP_ERR_INVALID_RESPONSE;
   }
@@ -86,7 +97,8 @@ esp_err_t InListPassiveTarget(i2c_master_dev_handle_t pn532_i2c,
   // 1 byte ATSLen
   *TargetListCount = ReceivedData[1];
   uint8_t *TargetData = ReceivedData + 2;
-  for (size_t I = 0; I < *TargetListCount; I++) {
+  for (size_t I = 0; I < *TargetListCount; I++)
+  {
     TargetInfoList[I].target_index = *TargetData++;
     TargetInfoList[I].SENS_RES[0] = *TargetData++;
     TargetInfoList[I].SENS_RES[1] = *TargetData++;

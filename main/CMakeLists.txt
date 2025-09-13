@@ -1,4 +1,5 @@
 idf_component_register(
                     SRCS "main.c"
                     INCLUDE_DIRS "."
-                    PRIV_REQUIRES pn532)
+                    REQUIRES uart as608 gpio mywifi http_client json http_server app_logic mdns_helper mdns littlefs_logger
+)
