@@ -8,6 +8,16 @@
 	"settings": {
 		"C_Cpp.intelliSenseEngine": "default",
 		"idf.portWin": "COM9",
-		"idf.flashType": "UART"
+		"idf.flashType": "UART",
+		"files.associations": {
+			"*.h": "c",
+			"*.c": "c"
+		},
+		"C_Cpp.default.compilerPath": "D:\\IDF\\tools\\xtensa-esp32-elf\\esp-13.2.0_20230928\\xtensa-esp32-elf\\bin\\xtensa-esp32-elf-gcc.exe",
+		"C_Cpp.default.includePath": [
+			"${workspaceFolder}/components/**",
+			"${workspaceFolder}/main/**",
+			"D:\\IDF\\esp\\v5.4.1\\esp-idf\\components/**"
+		]
 	}
 }

@@ -1,0 +1,80 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Build ESP32 Project",
+			"type": "shell",
+			"command": "python",
+			"args": [
+				"D:\\IDF\\esp\\v5.4.1\\esp-idf\\tools\\idf.py",
+				"build"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Build ESP32 Project",
+			"type": "shell",
+			"command": "python",
+			"args": [
+				"D:\\IDF\\esp\\v5.4.1\\esp-idf\\tools\\idf.py",
+				"build"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Build ESP32 Project",
+			"type": "shell",
+			"command": "python",
+			"args": [
+				"D:\\IDF\\esp\\v5.4.1\\esp-idf\\tools\\idf.py",
+				"build"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Build ESP32 Project",
+			"type": "shell",
+			"command": "python",
+			"args": [
+				"D:\\IDF\\esp\\v5.4.1\\esp-idf\\tools\\idf.py",
+				"build"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Build ESP32 Project",
+			"type": "shell",
+			"command": "python",
+			"args": [
+				"D:\\IDF\\esp\\v5.4.1\\esp-idf\\tools\\idf.py",
+				"build"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "ESP-IDF Build (export + idf.py build)",
+			"type": "shell",
+			"command": "cmd",
+			"args": [
+				"/d",
+				"/c",
+				"D:\\IDF\\esp\\v5.4.1\\esp-idf\\export.bat && idf.py build"
+			],
+			"isBackground": false,
+			"problemMatcher": [
+				"$gcc"
+			],
+			"group": "build"
+		}
+	]
+}
