@@ -1,18 +1,14 @@
 #include "as608.h"
-
 #include <string.h>
 #include <inttypes.h>
-
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/event_groups.h"
-
 #include "esp_err.h"
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_mac.h"
-
 #include "driver/uart.h"
 #include "sdkconfig.h"
 
@@ -68,6 +64,8 @@
         }                        \
     } while (0)
 
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+
 typedef struct
 {
     uint16_t status_req;
@@ -94,13 +92,35 @@ static inline void put_u32(uint8_t *p, uint32_t v)
 }
 
 static uart_port_t as608_uart = AS608_UART_NUM;
-static QueueHandle_t uart_queue;
-
+static QueueHandle_t uart_queue = NULL;
 static as608_sys_para sys_param;
-
 static const char *TAG = "AS608";
 
-// UART functions for AS608
+static SemaphoreHandle_t s_as608_irq_sem = NULL;
+static SemaphoreHandle_t s_as608_mutex = NULL;
+
+esp_err_t as608_session_begin(TickType_t timeout_ticks)
+{
+    if (!s_as608_mutex)
+        return ESP_ERR_INVALID_STATE;
+    return xSemaphoreTake(s_as608_mutex, timeout_ticks) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+void as608_session_end(void)
+{
+    if (s_as608_mutex)
+        xSemaphoreGive(s_as608_mutex);
+}
+
+bool as608_wait_irq(uint32_t timeout_ms)
+{
+    TickType_t ticks = (timeout_ms == portMAX_DELAY)
+                           ? portMAX_DELAY
+                           : pdMS_TO_TICKS(timeout_ms);
+
+    return xSemaphoreTake(s_as608_irq_sem, ticks) == pdTRUE;
+}
+
 static void as608_uart_init(void)
 {
     uart_config_t uart_config = {
@@ -112,7 +132,22 @@ static void as608_uart_init(void)
         .source_clk = UART_SCLK_APB};
     ESP_ERROR_CHECK(uart_param_config(AS608_UART_NUM, &uart_config));
     ESP_ERROR_CHECK(uart_set_pin(AS608_UART_NUM, AS608_UART_TX_PIN, AS608_UART_RX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
-    ESP_ERROR_CHECK(uart_driver_install(AS608_UART_NUM, AS608_UART_BUF_SIZE * 2, AS608_UART_BUF_SIZE * 2, 10, &uart_queue, 0));
+    ESP_ERROR_CHECK(uart_driver_install(AS608_UART_NUM, AS608_UART_BUF_SIZE * 2, AS608_UART_BUF_SIZE * 2, 20, &uart_queue, 0));
+
+    ESP_ERROR_CHECK(uart_set_rx_timeout(AS608_UART_NUM, 2));
+    ESP_ERROR_CHECK(uart_set_rx_full_threshold(AS608_UART_NUM, 32));
+    ESP_ERROR_CHECK(uart_enable_rx_intr(AS608_UART_NUM));
+
+    ESP_LOGI(TAG, "UART initialized with interrupt support");
+}
+
+static void IRAM_ATTR as608_isr_handler(void *arg)
+{
+    if (!s_as608_irq_sem)
+        return;
+    BaseType_t hp = pdFALSE;
+    xSemaphoreGiveFromISR(s_as608_irq_sem, &hp);
+    portYIELD_FROM_ISR(hp);
 }
 
 static void log_as608_error(uint8_t code)
@@ -290,65 +325,115 @@ static esp_err_t as608_send_packet(uint8_t cmd, const uint8_t *data, uint16_t da
 
 static esp_err_t as608_receive_ack(uint8_t *buffer, size_t buf_len, uint32_t timeout_ms)
 {
-    int total_len = 0;
-    uint32_t start = (uint32_t)(esp_timer_get_time() / 1000);
-    uart_event_t event;
-
-    while (((uint32_t)(esp_timer_get_time() / 1000) - start) < timeout_ms)
+    if (buffer == NULL || buf_len == 0)
     {
-        // Chờ sự kiện UART với timeout ngắn
-        if (xQueueReceive(uart_queue, &event, pdMS_TO_TICKS(50)) == pdTRUE)
-        {
-            if (event.type == UART_DATA)
-            {
-                // Đọc dữ liệu có sẵn
-                int len = uart_read_bytes(as608_uart, buffer + total_len, buf_len - total_len, 0);
-                if (len > 0)
-                {
-                    total_len += len;
-                }
-                // Kiểm tra nếu có đủ dữ liệu cho gói tin
-                if (total_len >= 12)
-                {
-                    if (buffer[0] != 0xEF || buffer[1] != 0x01)
-                    {
-                        ESP_LOGE(TAG, "Wrong header: 0x%02X 0x%02X", buffer[0], buffer[1]);
-                        return ESP_FAIL;
-                    }
-                    uint8_t type = buffer[6];
-                    uint8_t ret = buffer[9];
-                    log_as608_error(ret);
-                    if (type != AS608_PACKET_ACK || ret != 0x00)
-                    {
-                        return ESP_FAIL;
-                    }
-                    uint16_t packet_len = (uint16_t)((buffer[7] << 8) | buffer[8]);
-                    int need_len = packet_len + 9;
-                    if (total_len < need_len)
-                    {
-                        continue; // Chờ thêm dữ liệu
-                    }
-                    uint16_t calc = as608_checksum(buffer, 6, 9 + packet_len - 2);
-                    uint16_t recv = (uint16_t)((buffer[9 + packet_len - 2] << 8) | buffer[9 + packet_len - 1]);
-                    if (calc != recv)
-                    {
-                        ESP_LOGE(TAG, "Error checksum: calc = 0x%04" PRIX16 ", recv: 0x%04" PRIX16, calc, recv);
-                        return ESP_FAIL;
-                    }
-                    ESP_LOGI(TAG, "Nhan goi thanh cong, len = %d", total_len);
-                    return ESP_OK;
-                }
-            }
-            else if (event.type == UART_BUFFER_FULL || event.type == UART_FIFO_OVF)
-            {
-                ESP_LOGE(TAG, "UART buffer overflow");
-                uart_flush_input(as608_uart);
-                return ESP_FAIL;
-            }
-        }
+        return ESP_ERR_INVALID_ARG;
     }
-    ESP_LOG_BUFFER_HEXDUMP(TAG, buffer, total_len, ESP_LOG_INFO);
-    return ESP_ERR_TIMEOUT;
+
+    size_t total = 0;
+    uint64_t t0 = esp_timer_get_time() / 1000ULL;
+
+    // Step 1: Read 9-byte header
+    while (total < 9)
+    {
+        uint64_t now = esp_timer_get_time() / 1000ULL;
+        if (now - t0 >= timeout_ms)
+        {
+            ESP_LOGW(TAG, "Timeout reading header (%zu bytes received)", total);
+            return ESP_ERR_TIMEOUT;
+        }
+
+        TickType_t remain = pdMS_TO_TICKS(timeout_ms - (now - t0));
+        if (remain == 0)
+            remain = 1;
+
+        int r = uart_read_bytes(as608_uart, &buffer[total], 9 - total, remain);
+        if (r > 0)
+        {
+            total += r;
+        }
+        else if (r < 0)
+        {
+            ESP_LOGE(TAG, "UART read error");
+            return ESP_FAIL;
+        }
+
+        // ✅ FIX: THÊM DELAY ĐỂ TRÁNH HOG CPU
+        vTaskDelay(pdMS_TO_TICKS(10)); // ← QUAN TRỌNG!
+    }
+
+    // Verify header
+    if (buffer[0] != 0xEF || buffer[1] != 0x01)
+    {
+        ESP_LOGE(TAG, "Invalid header: 0x%02X%02X", buffer[0], buffer[1]);
+        return ESP_FAIL;
+    }
+
+    // Get packet length
+    uint16_t pkt_len = ((uint16_t)buffer[7] << 8) | buffer[8];
+    size_t need = 9 + pkt_len;
+
+    if (need > buf_len)
+    {
+        ESP_LOGE(TAG, "Buffer too small: need %zu, have %zu", need, buf_len);
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    // Step 2: Read remaining data
+    while (total < need)
+    {
+        uint64_t now = esp_timer_get_time() / 1000ULL;
+        if (now - t0 >= timeout_ms)
+        {
+            ESP_LOGW(TAG, "Timeout reading payload (%zu/%zu bytes)", total, need);
+            return ESP_ERR_TIMEOUT;
+        }
+
+        TickType_t remain = pdMS_TO_TICKS(timeout_ms - (now - t0));
+        if (remain == 0)
+            remain = 1;
+
+        int r = uart_read_bytes(as608_uart, &buffer[total], need - total, remain);
+        if (r > 0)
+        {
+            total += r;
+        }
+        else if (r < 0)
+        {
+            ESP_LOGE(TAG, "UART read error");
+            return ESP_FAIL;
+        }
+
+        // ✅ FIX: THÊM DELAY
+        vTaskDelay(pdMS_TO_TICKS(10)); // ← QUAN TRỌNG!
+    }
+
+    // Parse packet
+    uint8_t type = buffer[6];
+    uint8_t code = buffer[9];
+
+    log_as608_error(code);
+
+    if (type != AS608_PACKET_ACK || code != 0x00)
+    {
+        ESP_LOGW(TAG, "Packet type=0x%02X, code=0x%02X", type, code);
+        return ESP_FAIL;
+    }
+
+    // Verify checksum
+    uint16_t calc = as608_checksum(buffer, 6, need - 2);
+    uint16_t recv = ((uint16_t)buffer[need - 2] << 8) | buffer[need - 1];
+
+    if (calc != recv)
+    {
+        ESP_LOGE(TAG, "Checksum mismatch: calc=0x%04X recv=0x%04X", calc, recv);
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "Received valid packet (%d bytes)", total);
+    ESP_LOG_BUFFER_HEXDUMP(TAG, buffer, total, ESP_LOG_DEBUG);
+
+    return ESP_OK;
 }
 
 static esp_err_t as608_setaddress(uint32_t address)
@@ -492,7 +577,7 @@ static esp_err_t as608_empty(void)
 {
     CHECK(as608_send_packet(PS_EMPTY, NULL, 0));
     uint8_t ack[12];
-    return as608_receive_ack(ack, sizeof(ack), AS608_TIMEOUT_FAST);
+    return as608_receive_ack(ack, sizeof(ack), AS608_TIMEOUT_VERY_SLOW);
 }
 
 static esp_err_t as608_get_image(void)
@@ -588,14 +673,129 @@ static esp_err_t as608_enroll(uint16_t *finger_id)
     return ESP_OK;
 }
 
-static uint16_t as608_find_empty_id(void)
+esp_err_t as608_init(void)
+{
+    gpio_config_t as608_interrupt_cfg = {
+        .pin_bit_mask = 1ULL << AS608_IRQ_PIN,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+        .intr_type = GPIO_INTR_POSEDGE};
+
+    esp_err_t ret = gpio_config(&as608_interrupt_cfg);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to configure AS608 interrupt pin: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    ret = gpio_install_isr_service(0);
+    if (ret == ESP_ERR_INVALID_STATE)
+    {
+        ESP_LOGW(TAG, "Already installed (OK)");
+    }
+    else if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed...");
+        return ret;
+    }
+
+    ESP_LOGI(TAG, "AS608 IRQ initialized on GPIO_%d", AS608_IRQ_PIN);
+
+    ret = gpio_isr_handler_add(AS608_IRQ_PIN, as608_isr_handler, NULL);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to add AS608 ISR handler: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    ESP_LOGI(TAG, "AS608 IRQ initialized on GPIO_%d", AS608_IRQ_PIN);
+
+    as608_uart_init();
+
+    if (!s_as608_mutex)
+    {
+        s_as608_mutex = xSemaphoreCreateMutex();
+        if (!s_as608_mutex)
+        {
+            ESP_LOGE(TAG, "Failed to create AS608 mutex");
+            return ESP_FAIL;
+        }
+    }
+
+    if (s_as608_irq_sem == NULL)
+    {
+        s_as608_irq_sem = xSemaphoreCreateBinary();
+        configASSERT(s_as608_irq_sem);
+        while (xSemaphoreTake(s_as608_irq_sem, 0) == pdTRUE)
+        {
+        }
+    }
+
+    ESP_LOGI(TAG, "AS608 initialized successfully");
+    uint8_t tmp = (uint8_t)(AS608_BAUD_SETTTING / 9600);
+    ret = as608_setsyspara(0x04, tmp);
+    if (ret != ESP_OK)
+    {
+        ret = as608_auto_baudset(AS608_BAUD_SETTTING);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Failed to auto-set baudrate");
+            return ret;
+        }
+    }
+
+    tmp = (uint8_t)AS608_SEC_LEVEL;
+    vTaskDelay(pdMS_TO_TICKS(200));
+    ret = as608_setsyspara(0x05, tmp);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to set security level: %d", AS608_SEC_LEVEL);
+        return ret;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(200));
+    ret = as608_setaddress(AS608_ADDR);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to set device address: 0x%08" PRIX32, (unsigned long)(uint32_t)AS608_ADDR);
+        return ret;
+    }
+
+    tmp = (uint8_t)AS608_DATA_PACKET_SIZE;
+    vTaskDelay(pdMS_TO_TICKS(200));
+    ret = as608_setsyspara(0x06, tmp);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to set data packet size: %d", AS608_DATA_PACKET_SIZE);
+        return ret;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(200));
+    ret = as608_readsyspara();
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to read system parameters");
+        return ret;
+    }
+
+    ESP_LOGI(TAG, "AS608 initialized successfully");
+    ESP_LOGI(TAG, "Status: 0x%04" PRIX16, sys_param.status_req);
+    ESP_LOGI(TAG, "Fingerprints in library: %" PRIu16, sys_param.finger_lib_size);
+    ESP_LOGI(TAG, "Security level: %" PRIu16, sys_param.sec_level);
+    ESP_LOGI(TAG, "Device address: 0x%08" PRIX32, sys_param.dev_address);
+    ESP_LOGI(TAG, "Data packet size: %" PRIu16, sys_param.data_pac_size);
+    ESP_LOGI(TAG, "Baudrate: %" PRIu32, (uint32_t)(9600 * sys_param.bau_set));
+    return ESP_OK;
+}
+
+esp_err_t as608_find_empty_slot(uint16_t *finger_id)
 {
     uint8_t table[32];
     esp_err_t ret = as608_readindextable(0, table);
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "Error in as608_readindextable: %s", esp_err_to_name(ret));
-        return 0xFFFF;
+        ESP_LOGE(TAG, "Error reading index table: %s", esp_err_to_name(ret));
+        return ret;
     }
 
     for (int i = 0; i < 32; ++i)
@@ -604,147 +804,221 @@ static uint16_t as608_find_empty_id(void)
         {
             if ((table[i] & (1 << j)) == 0)
             {
-                return (uint16_t)(i * 8 + j);
+                *finger_id = (uint16_t)(i * 8 + j);
+                ESP_LOGI(TAG, "Found empty slot: ID=%d", *finger_id);
+                return ESP_OK;
             }
         }
     }
-    ESP_LOGE(TAG, "No empty slot available");
-    return 0xFFFF;
-}
 
-void as608_init(void)
-{
-    as608_uart_init();
-
-    uint8_t tmp = (uint8_t)(AS608_BAUD_SETTTING / 9600);
-    esp_err_t ret = as608_setsyspara(0x04, tmp);
-    if (ret != ESP_OK)
-    {
-        ret = as608_auto_baudset(AS608_BAUD_SETTTING);
-        if (ret != ESP_OK)
-        {
-            return;
-        }
-    }
-    tmp = (uint8_t)AS608_SEC_LEVEL;
-    vTaskDelay(pdMS_TO_TICKS(200));
-    ret = as608_setsyspara(0x05, tmp);
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Failed to set security level: %d", AS608_SEC_LEVEL);
-        ESP_LOGE(TAG, "UART write failed: %s", esp_err_to_name(ret));
-        return;
-    }
-    vTaskDelay(pdMS_TO_TICKS(200));
-    ret = as608_setaddress(AS608_ADDR);
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Failed to set device address: 0x%08" PRIX32, (unsigned long)(uint32_t)AS608_ADDR);
-        return;
-    }
-    tmp = (uint8_t)AS608_DATA_PACKET_SIZE;
-    vTaskDelay(pdMS_TO_TICKS(200));
-    ret = as608_setsyspara(0x06, tmp);
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Failed to set data packet size: %d", AS608_DATA_PACKET_SIZE);
-        return;
-    }
-    vTaskDelay(pdMS_TO_TICKS(200));
-    ret = as608_readsyspara();
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Failed to read system parameters");
-        return;
-    }
-    ESP_LOGW(TAG, "Status request: 0x%04" PRIX16, sys_param.status_req);
-    ESP_LOGW(TAG, "System identifier code: 0x%04" PRIX16, sys_param.sys_iden_code);
-    ESP_LOGW(TAG, "Number of fingerprints in library: %" PRIu16, sys_param.finger_lib_size);
-    ESP_LOGW(TAG, "Security level: %" PRIu16, sys_param.sec_level);
-    ESP_LOGW(TAG, "Device address: 0x%08" PRIX32, sys_param.dev_address);
-    ESP_LOGW(TAG, "Data packet size: %" PRIu16, sys_param.data_pac_size);
-    ESP_LOGW(TAG, "Baudrate (N): %" PRIu16 " (baud = %" PRIu32 ")", sys_param.bau_set, (uint32_t)(9600 * sys_param.bau_set));
+    ESP_LOGE(TAG, "No empty slot available (library full)");
+    return ESP_FAIL;
 }
 
 esp_err_t as608_do_enroll(uint16_t *id_out)
 {
-    esp_err_t ret;
-    uint16_t finger_id;
+    if (!id_out)
+        return ESP_ERR_INVALID_ARG;
 
-    ESP_LOGW(TAG, "Place finger for the first scan");
-    if ((ret = as608_get_image()) != ESP_OK)
+    // ✅ THÊM: Bắt đầu đếm thời gian tổng
+    uint64_t start_time = esp_timer_get_time() / 1000ULL; // milliseconds
+    uint32_t total_timeout = AS608_ENROLL_TIMEOUT_MS;     // 15 giây
+
+    if (as608_session_begin(pdMS_TO_TICKS(1000)) != ESP_OK)
     {
-        ESP_LOGE(TAG, "Error during get_image (first scan): %s", esp_err_to_name(ret));
-        return ret;
-    }
-    if ((ret = as608_image2Tz(1)) != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Error during image2Tz(slot=1): %s", esp_err_to_name(ret));
-        return ret;
+        ESP_LOGE(TAG, "Failed to acquire AS608 session");
+        return ESP_ERR_TIMEOUT;
     }
 
-    ESP_LOGW(TAG, "Place finger for the second scan");
-    if ((ret = as608_get_image()) != ESP_OK)
+    esp_err_t ret = ESP_FAIL;
+    uint16_t finger_id = 0;
+
+    ret = as608_find_empty_slot(&finger_id);
+    if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "Error during get_image (second scan): %s", esp_err_to_name(ret));
-        return ret;
-    }
-    if ((ret = as608_image2Tz(2)) != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Error during image2Tz(slot=2): %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "No empty slot found");
+        as608_session_end();
         return ret;
     }
 
-    if ((ret = as608_regModel()) != ESP_OK)
+    ESP_LOGI(TAG, "Found empty slot: %u", finger_id);
+    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "👆 FINGERPRINT ENROLLMENT");
+    ESP_LOGI(TAG, "⏱️  Total timeout: %lu seconds", (unsigned long)total_timeout / 1000);
+    ESP_LOGI(TAG, "========================================");
+
+    // ========================================
+    // STEP 1: Quét ngón tay lần 1
+    // ========================================
+    ESP_LOGI(TAG, "Place finger #1 on sensor...");
+
+    for (int retry = 0; retry < AS608_ENROLL_MAX_RETRIES; retry++)
     {
-        ESP_LOGE(TAG, "Error during regModel: %s", esp_err_to_name(ret));
+        // ✅ Check timeout tổng
+        uint64_t elapsed = (esp_timer_get_time() / 1000ULL) - start_time;
+        if (elapsed >= total_timeout)
+        {
+            ESP_LOGE(TAG, "Total timeout reached (%lu seconds)", (unsigned long)total_timeout / 1000);
+            as608_session_end();
+            return ESP_ERR_TIMEOUT;
+        }
+
+        // uint32_t remaining = total_timeout - (uint32_t)elapsed;
+        ret = as608_get_image();
+        if (ret == ESP_OK)
+        {
+            ESP_LOGI(TAG, "✅ Image captured (attempt %d)", retry + 1);
+            break;
+        }
+
+        if (retry < AS608_ENROLL_MAX_RETRIES - 1)
+        {
+            ESP_LOGW(TAG, "⚠️ Retry %d/%d...", retry + 1, AS608_ENROLL_MAX_RETRIES);
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "❌ Failed to capture image #1");
+        as608_session_end();
         return ret;
     }
 
-    finger_id = as608_find_empty_id();
-    if (finger_id == 0xFFFF)
+    ret = as608_image2Tz(1);
+    if (ret != ESP_OK)
     {
-        return ESP_FAIL;
-    }
-    if ((ret = as608_store(1, finger_id)) != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Error storing fingerprint id=%u: %s", finger_id, esp_err_to_name(ret));
+        ESP_LOGE(TAG, "❌ Failed to generate character file #1");
+        as608_session_end();
         return ret;
     }
 
-    ESP_LOGW(TAG, "Enroll success, saved id=%d", finger_id);
+    // ========================================
+    // STEP 2: Nhấc ngón tay
+    // ========================================
+    ESP_LOGI(TAG, "Remove finger...");
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    // ========================================
+    // STEP 3: Quét ngón tay lần 2
+    // ========================================
+    ESP_LOGI(TAG, "Place finger #2 on sensor...");
+
+    for (int retry = 0; retry < AS608_ENROLL_MAX_RETRIES; retry++)
+    {
+        // ✅ Check timeout tổng
+        uint64_t elapsed = (esp_timer_get_time() / 1000ULL) - start_time;
+        if (elapsed >= total_timeout)
+        {
+            ESP_LOGE(TAG, "❌ Total timeout reached (%lu seconds)", total_timeout / 1000);
+            as608_session_end();
+            return ESP_ERR_TIMEOUT;
+        }
+        ESP_LOGE(TAG, "❌ Total timeout reached (%lu seconds)", (unsigned long)(total_timeout / 1000));
+        ret = as608_get_image();
+        if (ret == ESP_OK)
+        {
+            ESP_LOGI(TAG, "✅ Image captured (attempt %d)", retry + 1);
+            break;
+        }
+
+        if (retry < AS608_ENROLL_MAX_RETRIES - 1)
+        {
+            ESP_LOGW(TAG, "⚠️ Retry %d/%d...", retry + 1, AS608_ENROLL_MAX_RETRIES);
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "❌ Failed to capture image #2");
+        as608_session_end();
+        return ret;
+    }
+
+    ret = as608_image2Tz(2);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "❌ Failed to generate character file #2");
+        as608_session_end();
+        return ret;
+    }
+
+    // ========================================
+    // STEP 4: Tạo model và lưu
+    // ========================================
+    ret = as608_regModel();
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "❌ Failed to create model");
+        as608_session_end();
+        return ret;
+    }
+
+    ret = as608_store(1, finger_id);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "❌ Failed to store template");
+        as608_session_end();
+        return ret;
+    }
+
     *id_out = finger_id;
+    as608_session_end();
+
+    uint64_t total_elapsed = (esp_timer_get_time() / 1000ULL) - start_time;
+    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "✅ Enrollment successful!");
+    ESP_LOGI(TAG, "Finger ID: %u", finger_id);
+    ESP_LOGI(TAG, "Time taken: %.1f seconds", total_elapsed / 1000.0f);
+    ESP_LOGI(TAG, "========================================");
+
     return ESP_OK;
 }
 
 esp_err_t as608_do_search(finger_data_t *out)
 {
+    if (!out)
+        return ESP_ERR_INVALID_ARG;
+
+    if (!as608_wait_irq(portMAX_DELAY))
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    esp_err_t ret = as608_session_begin(pdMS_TO_TICKS(100));
+    if (ret != ESP_OK)
+    {
+        ESP_LOGD(TAG, "AS608 busy");
+        return ret;
+    }
     uint16_t id, score;
-    esp_err_t ret;
 
-    ESP_LOGW(TAG, "Place finger to search");
-    if ((ret = as608_get_image()) != ESP_OK)
+    ret = as608_get_image();
+    if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "Error during get_image: %s", esp_err_to_name(ret));
+        as608_session_end();
         return ret;
     }
 
-    if ((ret = as608_image2Tz(1)) != ESP_OK)
+    ret = as608_image2Tz(1);
+    if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "Error during image2Tz(slot=1): %s", esp_err_to_name(ret));
+        as608_session_end();
         return ret;
     }
 
-    if ((ret = as608_search(1, 0, AS608_MAX_SEARCH, &id, &score)) != ESP_OK)
+    ret = as608_search(1, 0, AS608_MAX_SEARCH, &id, &score);
+    if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "Error during search: %s", esp_err_to_name(ret));
+        as608_session_end();
         return ret;
     }
 
     out->id = id;
     out->score = score;
-    ESP_LOGW(TAG, "Fingerprint found: id=%d, score=%d", id, score);
 
+    as608_session_end();
     return ESP_OK;
 }
 
@@ -767,12 +1041,26 @@ static esp_err_t as608_delete_char(uint16_t finger_id)
     return as608_receive_ack(ack, sizeof(ack), AS608_TIMEOUT_FAST);
 }
 
-esp_err_t as608_delete_finger(uint16_t finger_id)
+esp_err_t as608_delete_fingerprint(uint16_t finger_id)
 {
+    if (as608_session_begin(pdMS_TO_TICKS(1000)) != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to acquire AS608 session for delete operation");
+        return ESP_ERR_TIMEOUT;
+    }
+
     esp_err_t ret = as608_delete_char(finger_id);
+
+    as608_session_end();
+
     if (ret == ESP_OK)
-        ESP_LOGI(TAG, "Fingerprint ID %d deleted successfully", finger_id);
+    {
+        ESP_LOGI(TAG, "Fingerprint ID %u deleted successfully", finger_id);
+    }
     else
-        ESP_LOGE(TAG, "Failed to delete fingerprint ID %d", finger_id);
+    {
+        ESP_LOGE(TAG, "Failed to delete fingerprint ID %u: %s", finger_id, esp_err_to_name(ret));
+    }
+
     return ret;
 }

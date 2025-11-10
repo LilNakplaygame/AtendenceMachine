@@ -9,6 +9,16 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.8.2
+  garag/esp-idf-pn532:
+    component_hash: 72354942a2736b1bb95b23012c142e036732885af7b2a041484f1920cd835a8b
+    dependencies:
+    - name: idf
+      require: private
+      version: ^5.2
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 0.2.0
   idf:
     source:
       type: idf
@@ -25,7 +35,8 @@ dependencies:
     version: 1.20.1
 direct_dependencies:
 - espressif/mdns
+- garag/esp-idf-pn532
 - joltwallet/littlefs
-manifest_hash: a7dbda08c4d0d25b2676e066d322e44d2ed4330dcd64da79a2f146e81aefa61a
+manifest_hash: 2ef02df350eee631c018b934a6c8f94f4b74deb46455657f0be218d45d8c516b
 target: esp32
 version: 2.0.0

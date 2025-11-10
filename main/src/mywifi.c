@@ -1,5 +1,6 @@
 #include "mywifi.h"
 #include <string.h>
+#include <stdbool.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "esp_event.h"
@@ -26,6 +27,7 @@ static const char *TAG_NET = "WiFi_NET";
 static EventGroupHandle_t s_wifi_event_group;
 static esp_netif_t *s_netif_sta = NULL;
 static esp_netif_t *s_netif_ap = NULL;
+static bool s_wifi_started = false;
 static int s_retry = 0;
 
 /* ========= Event handler ========= */
@@ -56,13 +58,6 @@ static void wifi_event_handler(void *arg,
         xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
         xEventGroupSetBits(s_wifi_event_group, WIFI_DISCONNECTED_BIT);
 
-        // Stop mDNS khi disconnect
-        if (mdns_is_running())
-        {
-            ESP_LOGI(TAG_STA, "Stopping mDNS due to WiFi disconnect");
-            mdns_stop();
-        }
-
         if (s_retry < WIFI_MAX_RETRY)
         {
             s_retry++;
@@ -81,19 +76,6 @@ static void wifi_event_handler(void *arg,
         s_retry = 0;
         xEventGroupClearBits(s_wifi_event_group, WIFI_DISCONNECTED_BIT);
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
-
-        // Delay trước khi restart mDNS để đảm bảo network interface ổn định
-        vTaskDelay(pdMS_TO_TICKS(1000));
-
-        esp_err_t ret = mdns_restart();
-        if (ret == ESP_OK)
-        {
-            ESP_LOGI(TAG_STA, "mDNS updated for new network");
-        }
-        else
-        {
-            ESP_LOGW(TAG_STA, "Failed to update mDNS for new network: %s", esp_err_to_name(ret));
-        }
     }
 }
 
@@ -176,12 +158,51 @@ void wifi_init(void)
     wifi_setup_softap();
     wifi_setup_sta_from_nvs();
 
-    /* Start Wi-Fi */
-    ESP_ERROR_CHECK(esp_wifi_start());
-
     /* Outbound mặc định đi qua STA */
     if (s_netif_sta)
         esp_netif_set_default_netif(s_netif_sta);
+}
+
+esp_err_t wifi_start(void)
+{
+    if (s_wifi_started)
+    {
+        ESP_LOGI(TAG_NET, "WiFi already started");
+        return ESP_OK;
+    }
+
+    esp_err_t ret = esp_wifi_start();
+    if (ret == ESP_OK)
+    {
+        s_wifi_started = true;
+        ESP_LOGI(TAG_NET, "WiFi started");
+    }
+    else
+    {
+        ESP_LOGE(TAG_NET, "esp_wifi_start failed: %s", esp_err_to_name(ret));
+    }
+    return ret;
+}
+
+esp_err_t wifi_stop(void)
+{
+    if (!s_wifi_started)
+    {
+        ESP_LOGI(TAG_NET, "WiFi already stopped");
+        return ESP_OK;
+    }
+
+    esp_err_t ret = esp_wifi_stop();
+    if (ret == ESP_OK)
+    {
+        s_wifi_started = false;
+        ESP_LOGI(TAG_NET, "WiFi stopped");
+    }
+    else
+    {
+        ESP_LOGE(TAG_NET, "esp_wifi_stop failed: %s", esp_err_to_name(ret));
+    }
+    return ret;
 }
 
 /* ========= Public: connect new Wi-Fi (ghi NVS) ========= */
@@ -191,9 +212,6 @@ esp_err_t Connect_New_Wifi(const char *nssid, const char *npass)
         return ESP_ERR_INVALID_ARG;
     if (!s_netif_sta)
         s_netif_sta = esp_netif_create_default_wifi_sta();
-
-    // Stop mDNS trước khi đổi WiFi
-    mdns_stop();
 
     wifi_config_t new_cfg = {0};
     size_t ssid_len = strnlen(nssid, sizeof(new_cfg.sta.ssid) - 1);
@@ -239,7 +257,7 @@ esp_err_t Connect_New_Wifi(const char *nssid, const char *npass)
         /* Lưu WiFi config mới */
         ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &new_cfg));
         ESP_LOGI(TAG_STA, "Saved new WiFi credentials to flash");
-
+        mdns_restart();
         // mDNS sẽ được restart tự động trong IP_EVENT_STA_GOT_IP
         return ESP_OK;
     }
@@ -408,71 +426,85 @@ bool is_internet_connected(void)
     }
 }
 
-/* ========= Public: WiFi power management ========= */
-esp_err_t wifi_enter_sleep_mode(void)
+esp_err_t wifi_connect_blocking(uint32_t timeout_ms)
 {
-    ESP_LOGI(TAG_NET, "Entering WiFi sleep mode for power saving");
-
-    // Set WiFi to light sleep mode
-    esp_err_t ret = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    // 1. Đảm bảo WiFi driver đã start
+    esp_err_t ret = wifi_start();
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG_NET, "Failed to set WiFi power save mode: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG_NET, "wifi_start failed: %s", esp_err_to_name(ret));
         return ret;
     }
 
-    ESP_LOGI(TAG_NET, "WiFi entered sleep mode successfully");
-    return ESP_OK;
-}
+    // 2. Nếu đã có kết nối rồi thì thôi, khỏi chờ
+    EventBits_t bits_now = xEventGroupGetBits(s_wifi_event_group);
+    if (bits_now & WIFI_CONNECTED_BIT)
+    {
+        ESP_LOGI(TAG_NET, "WiFi already connected");
+        return ESP_OK;
+    }
 
-esp_err_t wifi_wake_up(void)
-{
-    ESP_LOGI(TAG_NET, "Waking up WiFi from sleep mode");
+    // 3. Chưa kết nối → clear cờ, chuẩn bị connect
+    xEventGroupClearBits(s_wifi_event_group,
+                         WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT);
 
-    // Disable power save mode
-    esp_err_t ret = esp_wifi_set_ps(WIFI_PS_NONE);
+    // Reset retry cho sạch (để handler STA_DISCONNECTED retry lại từ đầu nếu có)
+    s_retry = 0;
+
+    // 4. Đảm bảo trạng thái sạch rồi mới connect (kick 1 lần)
+    (void)esp_wifi_disconnect(); // ignore error nếu chưa từng connect
+    ret = esp_wifi_connect();
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG_NET, "Failed to wake up WiFi: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG_NET, "esp_wifi_connect failed: %s", esp_err_to_name(ret));
         return ret;
     }
 
-    // Wait a bit for WiFi to stabilize
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    // 5. Ngồi chờ tới khi CONNECTED hoặc hết timeout.
+    //    DISCONNECTED chỉ log, KHÔNG return sớm.
+    uint32_t waited_ms = 0;
+    const uint32_t step_ms = 1000;
 
-    ESP_LOGI(TAG_NET, "WiFi woke up successfully");
-    return ESP_OK;
-}
-
-esp_err_t wifi_enter_deep_sleep_until(int hour, int minute)
-{
-    ESP_LOGI(TAG_NET, "Preparing deep sleep until %02d:%02d", hour, minute);
-
-    // Calculate sleep duration
-    time_t now;
-    time(&now);
-    struct tm *timeinfo = localtime(&now);
-
-    // Calculate next wake time
-    struct tm wake_time = *timeinfo;
-    wake_time.tm_hour = hour;
-    wake_time.tm_min = minute;
-    wake_time.tm_sec = 0;
-
-    // If wake time is today but already passed, set for tomorrow
-    time_t wake_timestamp = mktime(&wake_time);
-    if (wake_timestamp <= now)
+    while (waited_ms < timeout_ms)
     {
-        wake_time.tm_mday += 1;
-        wake_timestamp = mktime(&wake_time);
+        uint32_t this_wait = timeout_ms - waited_ms;
+        if (this_wait > step_ms)
+            this_wait = step_ms;
+
+        EventBits_t bits = xEventGroupWaitBits(
+            s_wifi_event_group,
+            WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT,
+            pdTRUE,  // clear on exit
+            pdFALSE, // OR giữa 2 bit
+            pdMS_TO_TICKS(this_wait));
+
+        if (bits & WIFI_CONNECTED_BIT)
+        {
+            waited_ms += this_wait;
+            ESP_LOGI(TAG_NET,
+                     "wifi_connect_blocking: connected after %u ms",
+                     (unsigned)waited_ms);
+            return ESP_OK;
+        }
+
+        if (bits & WIFI_DISCONNECTED_BIT)
+        {
+            // Handler STA_DISCONNECTED sẽ tự esp_wifi_connect() retry cho m.
+            waited_ms += this_wait;
+            ESP_LOGW(TAG_NET,
+                     "wifi_connect_blocking: got DISCONNECTED while waiting (waited=%u/%u ms)",
+                     (unsigned)waited_ms, (unsigned)timeout_ms);
+            // không return, tiếp tục chờ tới khi timeout
+        }
+        else
+        {
+            // Không có event nào, chỉ là timeout của xEventGroupWaitBits cho step này
+            waited_ms += this_wait;
+        }
     }
 
-    uint64_t sleep_duration_us = (wake_timestamp - now) * 1000000ULL;
-
-    ESP_LOGI(TAG_NET, "Will sleep for %llu seconds until next sync", sleep_duration_us / 1000000);
-
-    // Configure timer wake up
-    esp_sleep_enable_timer_wakeup(sleep_duration_us);
-
-    return ESP_OK;
+    ESP_LOGW(TAG_NET,
+             "wifi_connect_blocking: TOTAL timeout after %u ms",
+             (unsigned)timeout_ms);
+    return ESP_ERR_TIMEOUT;
 }

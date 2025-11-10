@@ -1,38 +1,27 @@
-#ifndef GPIO_H
-#define GPIO_H
+#ifndef APP_GPIO_H
+#define APP_GPIO_H
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
-#include "freertos/task.h"
+#include <stdbool.h>
+#include "esp_err.h"
 #include "driver/gpio.h"
+#include "esp_sleep.h"
 
-#define AS608_IRQ_PIN GPIO_NUM_27
-#define WIFI_WAKE_SYNC_PIN GPIO_NUM_19
-#define EMPTY_PIN GPIO_NUM_21
-#define PN532_IRQ_PIN GPIO_NUM_33
+#define WAKE_BUTTON_GPIO GPIO_NUM_32
 
-#define BIT_IRQ_AS608 (1 << 0)
-#define BIT_ENROLL (1 << 1)
-#define BIT_EMPTY (1 << 2)
-#define BIT_WIFI_WAKE_SYNC (1 << 4)
-#define BIT_IRQ_PN532 (1 << 5)
+#define BUTTON_DEBOUNCE_MS 30
+#define BUTTON_LONG_MS 3000 // 3 giây
 
-typedef enum
-{
-    EVT_WIFI_WAKE_SYNC,
-    EVT_EMPTY,
-    EVT_AS608,
-    EVT_PN532
-} event_type_t;
+typedef void (*gpio_button_short_press_cb_t)(void);
+typedef void (*gpio_button_long_press_cb_t)(void);
 
-typedef struct
-{
-    event_type_t type;
-    uint32_t pin;
-} gpio_event_t;
+esp_err_t gpio_button_init(void);
 
-extern QueueHandle_t gpio_evt_queue;
+esp_err_t gpio_enable_ext0_wakeup_on_button(void);
 
-void gpio_init(void);
+void gpio_button_set_short_press_callback(gpio_button_short_press_cb_t cb);
 
-#endif
+void gpio_button_set_long_press_callback(gpio_button_long_press_cb_t cb);
+
+bool gpio_button_is_pressed(void);
+
+#endif // APP_GPIO_H

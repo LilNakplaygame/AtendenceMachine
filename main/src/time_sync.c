@@ -1,126 +1,198 @@
 #include "time_sync.h"
-#include "esp_sntp.h"
 #include "esp_log.h"
+#include "esp_sntp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <time.h>
-#include <stdbool.h>
 
 static const char *TAG = "TIME_SYNC";
 
-// Configuration constants
-#define TIME_SYNC_RETRY_COUNT 15
-#define TIME_SYNC_RETRY_DELAY_MS 2000
-#define TIME_SYNC_MIN_YEAR 2020
+#define TIME_VALID_THRESHOLD 1000000000  // ~2001-09-09, dưới là coi như "rác"
+#define TIME_MAX_AGE_SEC (3 * 24 * 3600) // optional: 3 ngày, tuỳ m dùng hay k
 
-// State tracking
-static bool is_time_synced = false;
+// Biến trạng thái trong RAM
+static bool s_time_synced = false;
+
+// Biến giữ lần NTP gần nhất trong RTC (sống qua deep sleep, mất khi mất nguồn thật)
+RTC_DATA_ATTR static time_t s_rtc_last_ntp_ts = 0;
 
 void time_sync_init(void)
 {
-    ESP_LOGI(TAG, "Initializing SNTP time synchronization");
-
-    // Use new ESP-IDF SNTP APIs with multiple servers
-    esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, "pool.ntp.org");
-    esp_sntp_setservername(1, "time.google.com");     // Backup server
-    esp_sntp_setservername(2, "time.cloudflare.com"); // Second backup
-    esp_sntp_init();
-
-    time_t now = 0;
-    struct tm timeinfo = {0};
-    int retry = 0;
-
-    while (timeinfo.tm_year < (TIME_SYNC_MIN_YEAR - 1900) && ++retry < TIME_SYNC_RETRY_COUNT)
-    {
-        ESP_LOGI(TAG, "Waiting for system time to be set... (%d/%d)", retry, TIME_SYNC_RETRY_COUNT);
-        vTaskDelay(pdMS_TO_TICKS(TIME_SYNC_RETRY_DELAY_MS));
-        time(&now);
-        localtime_r(&now, &timeinfo);
-    }
-
-    // Set timezone to Vietnam (GMT+7)
     setenv("TZ", "ICT-7", 1);
     tzset();
-
-    if (timeinfo.tm_year >= (TIME_SYNC_MIN_YEAR - 1900))
-    {
-        is_time_synced = true;
-        char buf[64];
-        strftime(buf, sizeof(buf), "%c", &timeinfo);
-        ESP_LOGI(TAG, "Time synced successfully: %s", buf);
-    }
-    else
-    {
-        ESP_LOGW(TAG, "Time sync failed after %d retries", TIME_SYNC_RETRY_COUNT);
-        is_time_synced = false;
-    }
 }
 
-void time_sync_get_timestamp(char *buf, size_t buf_size)
+static void sntp_sync_time_cb(struct timeval *tv)
 {
-    // Input validation
-    if (buf == NULL || buf_size == 0)
-    {
-        ESP_LOGE(TAG, "Invalid buffer parameters");
-        return;
-    }
+    s_time_synced = true;
 
-    time_t now;
+    time_t now = tv->tv_sec;
+    s_rtc_last_ntp_ts = now; // 🔹 Lưu lại vào RTC
+
+    char buf[64];
     struct tm timeinfo;
-    time(&now);
     localtime_r(&now, &timeinfo);
-
-    size_t written = strftime(buf, buf_size, "%Y-%m-%d %H:%M:%S", &timeinfo);
-
-    // Ensure null termination and check for errors
-    if (written == 0 && buf_size > 0)
-    {
-        buf[0] = '\0';
-        ESP_LOGW(TAG, "Failed to format timestamp - buffer too small");
-    }
+    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &timeinfo);
+    ESP_LOGI(TAG, "SNTP sync success, current time: %s", buf);
 }
 
-time_t time_sync_get_current_time(void)
+/*----------------------------------------------------
+ * Hàm NTP blocking
+ *----------------------------------------------------*/
+// Chỉ NTP nếu giờ đang rác / chưa hợp lệ
+esp_err_t time_sync_invalid(uint32_t timeout_ms)
 {
     time_t now;
     time(&now);
 
-    // Validate time is reasonable (after min year)
-    struct tm timeinfo;
-    localtime_r(&now, &timeinfo);
-
-    if (timeinfo.tm_year < (TIME_SYNC_MIN_YEAR - 1900))
+    if (now > TIME_VALID_THRESHOLD)
     {
-        ESP_LOGW(TAG, "Current time seems invalid (year: %d)", timeinfo.tm_year + 1900);
-        return 0; // Return 0 to indicate invalid time
+        ESP_LOGI(TAG, "Time already looks valid, skip NTP");
+        s_time_synced = true;
+        return ESP_OK;
     }
 
-    return now;
+    ESP_LOGI(TAG, "Starting SNTP sync (invalid time)...");
+
+    if (esp_sntp_enabled())
+    {
+        esp_sntp_stop();
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+
+    sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    sntp_setservername(0, "pool.ntp.org");
+    sntp_setservername(1, "time.google.com");
+    sntp_set_time_sync_notification_cb(sntp_sync_time_cb);
+    sntp_init();
+
+    uint32_t waited = 0;
+    const uint32_t step = 500;
+
+    while (waited < timeout_ms)
+    {
+        vTaskDelay(pdMS_TO_TICKS(step));
+        waited += step;
+
+        time(&now);
+        if (now > TIME_VALID_THRESHOLD)
+        {
+            s_time_synced = true;
+            s_rtc_last_ntp_ts = now;
+            ESP_LOGI(TAG, "Time sync done (invalid→valid)");
+            return ESP_OK;
+        }
+    }
+
+    ESP_LOGW(TAG, "Time sync timeout after %u ms", (unsigned)timeout_ms);
+    return ESP_ERR_TIMEOUT;
 }
 
-bool time_sync_is_synchronized(void)
+// Luôn cố gắng NTP, kể cả giờ đang "có vẻ hợp lý"
+esp_err_t time_sync_blocking(uint32_t timeout_ms)
 {
-    // First check cached state
-    if (!is_time_synced)
-    {
-        return false;
-    }
-
-    // Double check with current time to ensure it's still valid
     time_t now;
-    struct tm timeinfo;
     time(&now);
-    localtime_r(&now, &timeinfo);
 
-    // Verify time is still reasonable
-    bool time_valid = (timeinfo.tm_year >= (TIME_SYNC_MIN_YEAR - 1900));
+    ESP_LOGI(TAG, "Starting SNTP sync (force)...");
 
-    if (!time_valid)
+    if (esp_sntp_enabled())
     {
-        ESP_LOGW(TAG, "Time sync lost - current year: %d", timeinfo.tm_year + 1900);
-        is_time_synced = false; // Update cached state
+        esp_sntp_stop();
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 
-    return time_valid;
+    sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    sntp_setservername(0, "pool.ntp.org");
+    sntp_setservername(1, "time.google.com");
+    sntp_set_time_sync_notification_cb(sntp_sync_time_cb);
+    sntp_init();
+
+    uint32_t waited = 0;
+    const uint32_t step = 500;
+
+    while (waited < timeout_ms)
+    {
+        vTaskDelay(pdMS_TO_TICKS(step));
+        waited += step;
+
+        time(&now);
+        if (now > TIME_VALID_THRESHOLD)
+        {
+            s_time_synced = true;
+            s_rtc_last_ntp_ts = now;
+            ESP_LOGI(TAG, "Time sync done (force)");
+            return ESP_OK;
+        }
+    }
+
+    ESP_LOGW(TAG, "Time sync (force) timeout after %u ms", (unsigned)timeout_ms);
+    return ESP_ERR_TIMEOUT;
+}
+
+/*----------------------------------------------------
+ * Check đã sync trong phiên boot này chưa
+ *----------------------------------------------------*/
+bool time_sync_is_synced(void)
+{
+    if (s_time_synced)
+        return true;
+
+    time_t now;
+    time(&now);
+    if (now > TIME_VALID_THRESHOLD)
+    {
+        s_time_synced = true;
+        return true;
+    }
+    return false;
+}
+
+/*----------------------------------------------------
+ * Lấy timestamp lần NTP gần nhất (RTC)
+ *----------------------------------------------------*/
+time_t time_sync_get_last_ntp_ts(void)
+{
+    return s_rtc_last_ntp_ts; // 0 = chưa từng NTP hoặc mất nguồn
+}
+
+/*----------------------------------------------------
+ * Quyết định: lúc boot có cần bắt buộc NTP không?
+ *----------------------------------------------------*/
+bool time_sync_need_boot_sync(void)
+{
+    time_t now;
+    time(&now);
+
+    // 1) Nếu RTC chưa từng lưu NTP -> flash mới / mất nguồn thật
+    if (s_rtc_last_ntp_ts == 0)
+    {
+        ESP_LOGW(TAG, "last_ntp_ts == 0 -> first boot or power loss -> need NTP");
+        return true;
+    }
+
+    // 2) Nếu giờ hiện tại trông vẫn "rác"
+    if (now < TIME_VALID_THRESHOLD)
+    {
+        ESP_LOGW(TAG, "Current time invalid (< threshold) -> need NTP");
+        return true;
+    }
+
+    // 3) Nếu giờ chạy ngược (now < last_ntp) -> có gì đó sai sai
+    if (now < s_rtc_last_ntp_ts)
+    {
+        ESP_LOGW(TAG, "Current time < last_ntp_ts -> time jumped backwards -> need NTP");
+        return true;
+    }
+
+    // 4) Optional: nếu quá lâu không NTP lại (vd > 3 ngày) -> cưỡng ép sync
+    if ((now - s_rtc_last_ntp_ts) > TIME_MAX_AGE_SEC)
+    {
+        ESP_LOGI(TAG, "Last NTP too old (> %d sec), recommend NTP again", TIME_MAX_AGE_SEC);
+        return true;
+    }
+
+    // Nếu qua hết các check trên -> giờ coi như ok, không cần NTP bắt buộc khi boot
+    ESP_LOGI(TAG, "Boot time looks OK (last_ntp_ts=%ld), no need forced NTP", (long)s_rtc_last_ntp_ts);
+    return false;
 }

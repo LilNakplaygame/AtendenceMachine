@@ -48,7 +48,7 @@ esp_err_t mdns_start_once(void)
 
     if (mode == WIFI_MODE_APSTA || mode == WIFI_MODE_AP)
     {
-        ESP_LOGI(TAG, "mDNS enabled for AP interface (192.168.4.1)");
+        ESP_LOGI(TAG, "mDNS enabled for AP interface");
     }
 
     if (mode == WIFI_MODE_APSTA || mode == WIFI_MODE_STA)

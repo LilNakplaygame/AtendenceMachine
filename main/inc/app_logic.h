@@ -1,77 +1,45 @@
+
 #ifndef APP_LOGIC_H
 #define APP_LOGIC_H
 
 #include "esp_err.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/queue.h"
-#include "freertos/event_groups.h"
-#include "gpio.h"        // For event bits and gpio_event_t
-#include "http_client.h" // For HTTP_CLIENT_URL and HTTP_CLIENT_TIMEOUT
+#include <stdint.h>
+#include <stdbool.h>
 
-#define ENROLL_MAX_BODY 512
-#define ENROLL_MIN_LEN 2
-#define ENROLL_MAX_LEN 64
+typedef struct
+{
+    char name[64];
+    char student_id[32];
+    char class_name[32];
+} enroll_request_t;
 
-// Additional event bits not defined in gpio.h
-#define BIT_POST (1 << 3)
+typedef struct
+{
+    char mssv[32];       // student id
+    char name[64];       // full name
+    char class_name[32]; // class
+} member_update_request_t;
 
 typedef enum
 {
-    STATE_SEARCH,
-    STATE_ENROLL,
-    STATE_EMPTY
-} finger_state_t;
-
-// Fingerprint search result structure
-typedef struct
-{
-    uint16_t id;
-    uint16_t confidence;
-} fingerprint_search_t;
-
-// Queue item for enrollment requests with raw JSON
-typedef struct
-{
-    char json_data[1024]; // Raw JSON from HTTP request
-    uint16_t finger_id;   // Will be filled after enrollment
-} enroll_queue_item_t;
-
-// Queue item for HTTP POST requests
-typedef struct
-{
-    char *json_data; // Complete JSON to send (malloc'd)
-    size_t data_len; // Length of JSON data
-} http_post_queue_item_t;
+    ENROLL_STATUS_SUCCESS = 0,   // Thành công
+    ENROLL_STATUS_FINGER_FAILED, // Lỗi quét vân tay
+    ENROLL_STATUS_CARD_TIMEOUT,  // Timeout quét thẻ
+    ENROLL_STATUS_SEND_FAILED,   // Gửi GAS thất bại
+    ENROLL_STATUS_INVALID_INPUT  // Input không hợp lệ
+} enroll_status_t;
 
 typedef struct
 {
-    EventGroupHandle_t events;
-    QueueHandle_t q_enroll_in;  // Queue for enrollment requests (enroll_queue_item_t)
-    QueueHandle_t q_enroll_out; // Queue for HTTP POST (http_post_queue_item_t)
-    QueueHandle_t q_http_post;  // New queue for HTTP posting
-    TaskHandle_t finger_task_handle;
-    TaskHandle_t http_task_handle;
-} app_context_t;
-
-typedef struct
-{
-    char mssv[16];
-    char fullname[64];
-    char class[16];
-} enroll_infor;
-
-typedef struct
-{
-    char mssv[16];
-    char fullname[64];
-    char class[16];
+    enroll_status_t status;
     uint16_t finger_id;
-} enroll_final;
+    char card_uid[20];
+} enroll_result_t;
 
-void app_logic_init(void);
-void app_logic_system_init(void);                          // Initialize all system components
-void app_logic_trigger_manual_sync(void);                  // Debug function
-esp_err_t app_logic_request_enroll(const char *json_data); // Changed to accept raw JSON
+esp_err_t app_logic_init(void);
+esp_err_t app_members_list_json(char *out_json, size_t max_len);
+esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *result);
+esp_err_t app_delete_member(const char *mssv, int finger_id);
+esp_err_t app_update_member(const member_update_request_t *req);
 
 #endif

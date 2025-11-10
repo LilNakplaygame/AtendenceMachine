@@ -63,13 +63,18 @@ function handleList(shStu) {
 // 2) ENROLL: thêm/cập nhật sinh viên
 function handleEnroll(body, shStu) {
   try {
-    const mssv = (body.mssv || "").trim();
-    const fullname = (body.fullname || "").trim();
-    const clazz = (body.class || "").trim();
+    // Hỗ trợ cả fullname/name và clazz/class
+    const mssv      = (body.mssv || "").trim();
+    const fullname  = (body.fullname || body.name || "").trim();
+    const clazz     = (body.clazz || body.class || "").trim();
     const finger_id = body.finger_id;
+    const rfid_uid  = (body.rfid_uid || "").trim();
 
     if (!mssv || !fullname || !clazz || finger_id === undefined) {
-      return jsonOut_({ result: "error", message: "Missing required fields: mssv, fullname, class, finger_id" });
+      return jsonOut_({
+        result: "error",
+        message: "Missing required fields: mssv, fullname/name, class/clazz, finger_id"
+      });
     }
 
     const lock = LockService.getScriptLock();
@@ -80,16 +85,35 @@ function handleEnroll(body, shStu) {
         const rows = shStu.getRange(2, 1, last - 1, 6).getValues();
         for (let i = 0; i < rows.length; i++) {
           const rowIdx = 2 + i;
-          if (String(rows[i][0]).trim() === mssv) {
-            // Cập nhật name, class, finger_id
-            shStu.getRange(rowIdx, 2, 1, 3).setValues([[fullname, clazz, finger_id]]);
-            return jsonOut_({ result: "success", message: "Student updated", mssv, finger_id });
+          const rowMssv = String(rows[i][0] || "").trim();
+
+          if (rowMssv === mssv) {
+            // Cập nhật name, class, finger_id, rfid_uid
+            shStu.getRange(rowIdx, 2, 1, 4)
+                 .setValues([[fullname, clazz, finger_id, rfid_uid]]);
+
+            return jsonOut_({
+              result: "success",
+              message: "Student updated",
+              mssv,
+              finger_id,
+              rfid_uid
+            });
           }
         }
       }
-      // Thêm mới
-      shStu.getRange(shStu.getLastRow() + 1, 1, 1, 6).setValues([[mssv, fullname, clazz, finger_id, "", "active"]]);
-      return jsonOut_({ result: "success", message: "Student enrolled successfully", mssv, finger_id });
+
+      // Thêm mới: mssv, name, class, finger_id, rfid_uid, status
+      shStu.getRange(shStu.getLastRow() + 1, 1, 1, 6)
+           .setValues([[mssv, fullname, clazz, finger_id, rfid_uid, "active"]]);
+
+      return jsonOut_({
+        result: "success",
+        message: "Student enrolled successfully",
+        mssv,
+        finger_id,
+        rfid_uid
+      });
 
     } finally {
       lock.releaseLock();

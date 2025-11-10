@@ -1,8 +1,8 @@
 menu "App config"
 config APP_MDNS_HOSTNAME
     string "mDNS hostname"
-    default "attendance"
-config APP_MDNS_INSTANCE
+    default "attendance-device"
+config APP_MDNS_INSTANCE    
     string "mDNS instance name"
     default "Attendance Device"
 endmenu

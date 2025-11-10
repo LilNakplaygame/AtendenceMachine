@@ -1,784 +1,568 @@
 #include "app_logic.h"
+#include "mypn532.h"
 #include "as608.h"
-#include "http_client.h"
-#include "cJSON.h"
-#include "esp_log.h"
-#include "time_sync.h"
-#include "gpio.h"
 #include "littlefs_logger.h"
-#include "mywifi.h"
-#include "driver/uart.h"
-#include "http_server.h"
-#include "mdns_helper.h"
-#include "nvs_flash.h"
-#include "mywifi.h"
-
-#define MAX_ENROLL_RETRY 3
-#define ENROLL_WAIT_IRQ_MS 5000
-#define HTTP_POST_INTERVAL 5000
-#define HTTP_BUFFER_MAX 20
-#define WIFI_SLEEP_TIMEOUT_MS 900000 // 15 minutes (900 seconds) timeout to sleep WiFi
-#define DAILY_SYNC_HOUR 23           // Daily sync at 23:30 (11:30 PM) - for log sync only
-#define DAILY_SYNC_MINUTE 30
-#define DAILY_WAKE_HOUR 5 // Daily wake at 5:00 AM for NTP sync
-#define DAILY_WAKE_MINUTE 0
+#include "http_client.h"
+#include "esp_log.h"
+#include "esp_task_wdt.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <time.h>
+#include <string.h>
+#include "cJSON.h"
+#include "esp_mac.h"
+#include "gpio.h"
+#include "web_portal.h"
 
 static const char *TAG = "APP_LOGIC";
 
-static app_context_t app_ctx;
-static TickType_t g_last_wifi_activity = 0;
+static void on_button_short_press(void);
+static void on_button_long_press(void);
 
-// Function declarations
-static void daily_sync_timer_task(void *param);
-static void sync_operation_task(void *param);
-static void finger_task(void *param);
-static void http_post_task(void *param);
-static void gpio_task(void *param);
-static void wifi_management_task(void *param);
-
-static esp_err_t create_attendance_json(uint16_t finger_id, const char *type, char *json_buffer, size_t buffer_size);
-
-static time_t get_synchronized_time(void)
+static time_t get_current_time(void)
 {
-    // Always use ESP32 RTC time (updated daily via NTP at 5 AM)
-    time_t current_time;
-    time(&current_time);
+    time_t now;
+    time(&now);
 
-    ESP_LOGD(TAG, "Using ESP32 RTC time: %lld", (long long)current_time);
-    return current_time;
-}
-
-// New helper function to perform complete sync operation
-static esp_err_t perform_full_sync_operation(void)
-{
-    ESP_LOGI(TAG, "Starting full sync operation: WiFi wake + NTP sync + Log sync");
-
-    // Step 1: Wait for WiFi connection with retry
-    bool has_internet = false;
-    int wifi_retry = 0;
-    const int max_wifi_retries = 12; // 12 retries = 60 seconds total
-
-    while (!has_internet && wifi_retry < max_wifi_retries)
+    if (now < 1000000000)
     {
-        has_internet = is_internet_connected();
-        if (!has_internet)
-        {
-            ESP_LOGI(TAG, "WiFi not ready, waiting... (attempt %d/%d)", wifi_retry + 1, max_wifi_retries);
-            vTaskDelay(pdMS_TO_TICKS(5000)); // Wait 5 seconds
-            wifi_retry++;
-        }
-        else
-        {
-            ESP_LOGI(TAG, "WiFi connected successfully");
-            break;
-        }
+        ESP_LOGW(TAG, "RTC not synchronized yet - using fallback time");
+        return 0;
     }
 
-    if (!has_internet)
+    return now;
+}
+
+esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *result)
+{
+    memset(result, 0, sizeof(*result));
+
+    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "🚀 STARTING ENROLLMENT");
+    ESP_LOGI(TAG, "========================================");
+
+    // ===== VALIDATE INPUT =====
+    if (!request || request->name[0] == '\0' || request->student_id[0] == '\0')
     {
-        ESP_LOGW(TAG, "WiFi connection failed after %d seconds", max_wifi_retries * 5);
+        ESP_LOGE(TAG, "❌ Invalid input parameters");
+        result->status = ENROLL_STATUS_INVALID_INPUT;
         return ESP_FAIL;
     }
 
-    // Step 2: Sync time with NTP → Update ESP32 RTC
-    ESP_LOGI(TAG, "Synchronizing RTC with NTP server");
+    ESP_LOGI(TAG, "Name: %s", request->name);
+    ESP_LOGI(TAG, "Student ID: %s", request->student_id);
+    ESP_LOGI(TAG, "Class: %s", request->class_name);
 
-    // Force NTP sync by reinitializing time sync
-    time_sync_init();
+    esp_err_t ret = ESP_FAIL;
+    uint16_t finger_id = 0;
 
-    // Wait for sync to complete
-    vTaskDelay(pdMS_TO_TICKS(5000)); // 5 seconds for NTP sync
+    // ========================================
+    // STEP 1: FINGERPRINT ENROLLMENT
+    // ========================================
+    ESP_LOGI(TAG, "");
+    ESP_LOGI(TAG, "📌 STEP 1: FINGERPRINT ENROLLMENT");
+    ESP_LOGI(TAG, "----------------------------------------");
 
-    if (time_sync_is_synchronized())
+    ESP_LOGI(TAG, "Calling as608_do_enroll()...");
+    ret = as608_do_enroll(&finger_id);
+
+    ESP_LOGI(TAG, "as608_do_enroll() returned: 0x%X (%s)", ret, esp_err_to_name(ret));
+
+    if (ret != ESP_OK)
     {
-        time_t current_time = time_sync_get_current_time();
-        ESP_LOGI(TAG, "NTP time synchronized successfully");
-
-        // Update system time (which updates ESP32 RTC)
-        struct timeval tv;
-        tv.tv_sec = current_time;
-        tv.tv_usec = 0;
-        settimeofday(&tv, NULL);
-        ESP_LOGI(TAG, "ESP32 RTC updated with NTP time");
+        ESP_LOGE(TAG, "❌ STEP 1 FAILED: Fingerprint enrollment failed!");
+        ESP_LOGE(TAG, "Error: %s", esp_err_to_name(ret));
+        result->status = ENROLL_STATUS_FINGER_FAILED;
+        return ret;
     }
-    else
+
+    result->finger_id = finger_id;
+    ESP_LOGI(TAG, "✅ STEP 1 SUCCESS: Fingerprint ID = %d", finger_id);
+
+    // ========================================
+    // STEP 2: RFID CARD SCANNING
+    // ========================================
+    ESP_LOGI(TAG, "");
+    ESP_LOGI(TAG, "📌 STEP 2: RFID CARD SCANNING");
+    ESP_LOGI(TAG, "----------------------------------------");
+
+    uint8_t uid[10] = {0};
+    uint8_t uid_len = 0;
+
+    ret = mypn532_read_mifare_card_for_enroll(
+        uid,
+        &uid_len,
+        PN532_ENROLL_MAX_RETRIES,
+        PN532_ENROLL_TIMEOUT_MS);
+
+    if (ret != ESP_OK || uid_len == 0)
     {
-        ESP_LOGW(TAG, "NTP sync failed - continuing with existing RTC time");
-    }
+        ESP_LOGE(TAG, "❌ STEP 2 FAILED: Card scan timeout (15s)");
+        ESP_LOGW(TAG, "Rolling back fingerprint ID %d...", finger_id);
 
-    // Step 3: Sync all logs from LittleFS to GAS
-    ESP_LOGI(TAG, "Starting log synchronization to GAS");
-
-    uint32_t log_count = 0;
-    littlefs_logger_get_count(&log_count);
-    ESP_LOGI(TAG, "Found %lu logs in LittleFS to sync", log_count);
-
-    if (log_count > 0)
-    {
-        char logs_json[4096] = {0};
-        esp_err_t read_result = littlefs_read_all_logs(logs_json, sizeof(logs_json));
-        if (read_result == ESP_OK && strlen(logs_json) > 0)
+        esp_err_t del_ret = as608_delete_fingerprint(finger_id);
+        if (del_ret == ESP_OK)
         {
-            // Initialize HTTP client and post logs
-            esp_err_t init_result = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
-            if (init_result == ESP_OK)
-            {
-                esp_err_t post_result = http_client_post(logs_json);
-                if (post_result == ESP_OK)
-                {
-                    ESP_LOGI(TAG, "All logs sent to GAS successfully - clearing LittleFS");
-                    littlefs_logger_clear_all();
-                }
-                else
-                {
-                    ESP_LOGW(TAG, "Failed to send logs to GAS - keeping in LittleFS for retry");
-                }
-                http_client_cleanup();
-            }
-            else
-            {
-                ESP_LOGW(TAG, "HTTP client init failed - keeping logs in LittleFS");
-            }
+            ESP_LOGI(TAG, "✅ Fingerprint rolled back successfully");
         }
         else
         {
-            ESP_LOGW(TAG, "Failed to read logs from LittleFS");
-        }
-    }
-    else
-    {
-        ESP_LOGI(TAG, "No logs to sync");
-    }
-
-    ESP_LOGI(TAG, "Full sync operation completed successfully");
-    return ESP_OK;
-}
-
-static void daily_sync_timer_task(void *param)
-{
-    bool sync_completed_today = false;
-    int last_sync_day = -1; // Track which day we last synced
-
-    while (1)
-    {
-        // Get time from ESP32 RTC (not NTP during normal operation)
-        time_t now = get_synchronized_time();
-        struct tm timeinfo;
-        localtime_r(&now, &timeinfo);
-
-        // Reset sync flag if it's a new day
-        if (timeinfo.tm_mday != last_sync_day)
-        {
-            sync_completed_today = false;
-            last_sync_day = timeinfo.tm_mday;
-            ESP_LOGD(TAG, "New day detected - resetting sync flag");
+            ESP_LOGE(TAG, "❌ Failed to rollback fingerprint: %s", esp_err_to_name(del_ret));
         }
 
-        // Check if it's within 5:00-5:30 AM window and we haven't synced today
-        if (!sync_completed_today &&
-            timeinfo.tm_hour == DAILY_WAKE_HOUR &&
-            timeinfo.tm_min >= DAILY_WAKE_MINUTE &&
-            timeinfo.tm_min <= DAILY_WAKE_MINUTE + 30)
-        {
-            ESP_LOGI(TAG, "Daily 5:00-5:30 AM wake window - triggering sync operation");
-
-            // Trigger event instead of direct call
-            xEventGroupSetBits(app_ctx.events, BIT_WIFI_WAKE_SYNC);
-
-            sync_completed_today = true;
-            ESP_LOGI(TAG, "Daily sync triggered");
-
-            // Wait 2 minutes to avoid multiple triggers within the window
-            vTaskDelay(pdMS_TO_TICKS(120000)); // 2 minutes
-        }
-
-        // Adaptive check interval based on time
-        if (timeinfo.tm_hour == DAILY_WAKE_HOUR &&
-            timeinfo.tm_min >= DAILY_WAKE_MINUTE - 1 &&
-            timeinfo.tm_min <= DAILY_WAKE_MINUTE + 31)
-        {
-            // During wake window (4:59-5:31 AM) - check every 30 seconds for precision
-            ESP_LOGD(TAG, "In wake window - checking every 30 seconds");
-            vTaskDelay(pdMS_TO_TICKS(30000));
-        }
-        else
-        {
-            // Normal time - check every 5 minutes to save CPU
-            ESP_LOGD(TAG, "Normal time - checking every 5 minutes");
-            vTaskDelay(pdMS_TO_TICKS(300000)); // 5 minutes
-        }
-    }
-}
-
-static void sync_operation_task(void *param)
-{
-    while (1)
-    {
-        EventBits_t bits = xEventGroupWaitBits(app_ctx.events,
-                                               BIT_WIFI_WAKE_SYNC,
-                                               pdTRUE,
-                                               pdFALSE,
-                                               portMAX_DELAY);
-
-        if (bits & BIT_WIFI_WAKE_SYNC)
-        {
-            ESP_LOGI(TAG, "Sync operation triggered - starting full sync");
-
-            // Mark WiFi activity and wake WiFi
-            g_last_wifi_activity = xTaskGetTickCount();
-            ESP_LOGI(TAG, "Waking WiFi for sync operation");
-            wifi_wake_up();
-            vTaskDelay(pdMS_TO_TICKS(3000)); // Wait for WiFi to stabilize
-
-            // Perform full sync operation
-            esp_err_t sync_result = perform_full_sync_operation();
-
-            if (sync_result == ESP_OK)
-            {
-                ESP_LOGI(TAG, "Sync operation completed successfully");
-            }
-            else
-            {
-                ESP_LOGW(TAG, "Sync operation failed");
-            }
-        }
-    }
-}
-
-static void wifi_management_task(void *param)
-{
-    bool wifi_sleeping = false;
-    g_last_wifi_activity = xTaskGetTickCount();
-
-    while (1)
-    {
-        vTaskDelay(pdMS_TO_TICKS(30000));
-
-        TickType_t current_time = xTaskGetTickCount();
-        TickType_t time_since_last_activity = current_time - g_last_wifi_activity;
-
-        // Remove BIT_WIFI_WAKE_SYNC handling - now handled by sync_operation_task
-
-        // Sleep WiFi after 15 minutes of inactivity
-        if (!wifi_sleeping && time_since_last_activity > pdMS_TO_TICKS(WIFI_SLEEP_TIMEOUT_MS))
-        {
-            ESP_LOGI(TAG, "WiFi inactive for 15 minutes - putting WiFi to sleep");
-            wifi_enter_sleep_mode();
-            wifi_sleeping = true;
-            ESP_LOGI(TAG, "WiFi sleeping - will wake at 5 AM or manual button");
-        }
-
-        // Debug status every 5 minutes
-        static int debug_counter = 0;
-        debug_counter++;
-        if (debug_counter >= 10) // 10 * 30s = 5 minutes
-        {
-            ESP_LOGI(TAG, "WiFi Status: %s, Time since activity: %lu seconds",
-                     wifi_sleeping ? "SLEEPING" : "ACTIVE",
-                     (unsigned long)(time_since_last_activity / (1000 / portTICK_PERIOD_MS)));
-            debug_counter = 0;
-        }
-    }
-}
-
-static void finger_task(void *param)
-{
-    finger_state_t state = STATE_SEARCH;
-    esp_err_t ret;
-    uint16_t enroll_finger_id = 0;
-    int enroll_step = 0;
-    int enroll_retry_count = 0;
-
-    while (1)
-    {
-        EventBits_t bits = xEventGroupWaitBits(app_ctx.events,
-                                               BIT_ENROLL | BIT_EMPTY | BIT_IRQ_AS608,
-                                               pdTRUE, pdFALSE, portMAX_DELAY);
-
-        if (bits & BIT_ENROLL)
-        {
-            state = STATE_ENROLL;
-            enroll_step = 0;
-            enroll_retry_count = 0;
-            ESP_LOGI(TAG, "Starting enrollment process");
-        }
-
-        if (bits & BIT_EMPTY)
-        {
-            ESP_LOGI(TAG, "Emptying fingerprint database");
-            ret = as608_do_empty();
-            if (ret == ESP_OK)
-            {
-                ESP_LOGI(TAG, "Fingerprint database cleared successfully");
-                // Also clear local logs
-                littlefs_logger_clear_all();
-                ESP_LOGI(TAG, "Local logs cleared");
-            }
-            else
-            {
-                ESP_LOGE(TAG, "Failed to clear fingerprint database");
-            }
-            continue;
-        }
-
-        if (bits & BIT_IRQ_AS608)
-        {
-            switch (state)
-            {
-            case STATE_SEARCH:
-            {
-                finger_data_t tmp;
-                ret = as608_do_search(&tmp);
-                if (ret == ESP_OK)
-                {
-                    ESP_LOGI(TAG, "Fingerprint found - ID: %d, confidence: %d", tmp.id, tmp.score);
-
-                    // Create JSON with "search" type
-                    char attendance_json[512] = {0};
-                    esp_err_t json_result = create_attendance_json(tmp.id, "search", attendance_json, sizeof(attendance_json));
-
-                    if (json_result == ESP_OK)
-                    {
-                        // Log to LittleFS with synchronized timestamp
-                        time_t synced_time = get_synchronized_time();
-                        esp_err_t log_result = littlefs_logger_add_entry(tmp.id, synced_time);
-                        if (log_result == ESP_OK)
-                        {
-                            ESP_LOGI(TAG, "Attendance logged to LittleFS: ID=%d", tmp.id);
-
-                            // Debug: Check total log count
-                            uint32_t total_logs = 0;
-                            if (littlefs_logger_get_count(&total_logs) == ESP_OK)
-                            {
-                                ESP_LOGI(TAG, "Total logs in LittleFS: %lu", total_logs);
-                            }
-                        }
-                        else
-                        {
-                            ESP_LOGE(TAG, "Failed to log attendance to LittleFS");
-                        }
-
-                        // Search logs will be sent via bulk sync only
-                        ESP_LOGI(TAG, "Attendance logged - will sync during bulk operation");
-                    }
-                    else
-                    {
-                        ESP_LOGE(TAG, "Failed to create attendance JSON");
-                    }
-                }
-                else
-                {
-                    ESP_LOGW(TAG, "No fingerprint match found");
-                }
-                break;
-            }
-
-            case STATE_ENROLL:
-            {
-                // Get enrollment request from queue
-                enroll_queue_item_t enroll_item;
-                if (xQueueReceive(app_ctx.q_enroll_in, &enroll_item, 0) != pdTRUE)
-                {
-                    ESP_LOGW(TAG, "No enrollment request in queue");
-                    state = STATE_SEARCH;
-                    break;
-                }
-
-                ESP_LOGI(TAG, "Processing enrollment request - Place finger on sensor");
-
-                ret = as608_do_enroll(&enroll_finger_id);
-                if (ret == ESP_OK)
-                {
-                    ESP_LOGI(TAG, "Enrollment successful! Finger ID: %d", enroll_finger_id);
-
-                    // Parse the original JSON and add finger_id
-                    cJSON *json = cJSON_Parse(enroll_item.json_data);
-                    if (json != NULL)
-                    {
-                        // Add enrollment specific fields
-                        cJSON_AddStringToObject(json, "type", "enroll");
-                        cJSON_AddNumberToObject(json, "finger_id", enroll_finger_id);
-
-                        // Convert to string for HTTP posting
-                        char *complete_json = cJSON_Print(json);
-                        if (complete_json != NULL)
-                        {
-                            // Create HTTP POST queue item
-                            http_post_queue_item_t post_item;
-                            post_item.json_data = complete_json; // Will be freed by http_post_task
-                            post_item.data_len = strlen(complete_json);
-
-                            // Send to HTTP POST queue
-                            if (xQueueSend(app_ctx.q_http_post, &post_item, pdMS_TO_TICKS(1000)) == pdTRUE)
-                            {
-                                ESP_LOGI(TAG, "Enrollment data queued for HTTP POST");
-                            }
-                            else
-                            {
-                                ESP_LOGE(TAG, "Failed to queue HTTP POST - freeing memory");
-                                free(complete_json);
-                            }
-                        }
-
-                        cJSON_Delete(json);
-                    }
-                    else
-                    {
-                        ESP_LOGE(TAG, "Failed to parse enrollment JSON");
-                    }
-
-                    // Reset to search mode
-                    state = STATE_SEARCH;
-                    enroll_step = 0;
-                    enroll_retry_count = 0;
-                    ESP_LOGI(TAG, "Enrollment completed, returning to search mode");
-                }
-                else
-                {
-                    enroll_retry_count++;
-                    ESP_LOGW(TAG, "Enrollment failed, retry %d/%d", enroll_retry_count, MAX_ENROLL_RETRY);
-
-                    if (enroll_retry_count >= MAX_ENROLL_RETRY)
-                    {
-                        ESP_LOGE(TAG, "Enrollment failed after %d retries, returning to search mode", MAX_ENROLL_RETRY);
-                        state = STATE_SEARCH;
-                        enroll_step = 0;
-                        enroll_retry_count = 0;
-                    }
-                    else
-                    {
-                        ESP_LOGI(TAG, "Please remove finger and try again");
-
-                        // Put the item back into queue for retry
-                        if (xQueueSendToFront(app_ctx.q_enroll_in, &enroll_item, 0) != pdTRUE)
-                        {
-                            ESP_LOGE(TAG, "Failed to requeue enrollment item for retry");
-                            state = STATE_SEARCH;
-                            enroll_step = 0;
-                            enroll_retry_count = 0;
-                        }
-                        vTaskDelay(pdMS_TO_TICKS(1000)); // Wait 1 second before next attempt
-                    }
-                }
-                break;
-            }
-
-            case STATE_EMPTY:
-                // Empty state - do nothing, already handled above
-                ESP_LOGW(TAG, "Received IRQ in EMPTY state - ignoring");
-                break;
-
-            default:
-                ESP_LOGW(TAG, "Unknown fingerprint state: %d", state);
-                state = STATE_SEARCH; // Reset to safe state
-                break;
-            }
-        }
-    }
-}
-
-static void http_post_task(void *param)
-{
-    while (1)
-    {
-        // Wait for either queue data or event bits
-        http_post_queue_item_t post_item;
-        EventBits_t bits = 0;
-
-        // Check for queue data first (enrollment data)
-        if (xQueueReceive(app_ctx.q_http_post, &post_item, pdMS_TO_TICKS(100)) == pdTRUE)
-        {
-            ESP_LOGI(TAG, "HTTP POST task - processing enrollment data from queue");
-
-            // Skip internet check - try POST directly
-            esp_err_t init_result = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
-            if (init_result == ESP_OK)
-            {
-                esp_err_t err = http_client_post(post_item.json_data);
-                if (err == ESP_OK)
-                {
-                    ESP_LOGI(TAG, "Enrollment data posted successfully");
-                }
-                else
-                {
-                    ESP_LOGE(TAG, "Failed to post enrollment data");
-
-                    // TODO: Optionally save to LittleFS for retry later
-                    // littlefs_logger_add_raw_json(post_item.json_data);
-                }
-                http_client_cleanup();
-            }
-            else
-            {
-                ESP_LOGE(TAG, "Failed to initialize HTTP client for enrollment");
-            }
-
-            // Free the malloc'd JSON data
-            free(post_item.json_data);
-            continue;
-        }
-
-        // No immediate attendance log posting - all logs go through bulk sync only
-
-        // Small delay to prevent busy waiting
-        vTaskDelay(pdMS_TO_TICKS(50));
-    }
-}
-
-static void gpio_task(void *param)
-{
-    gpio_event_t evt;
-    while (1)
-    {
-        if (xQueueReceive(gpio_evt_queue, &evt, portMAX_DELAY))
-        {
-            ESP_LOGI(TAG, "GPIO event received: type=%d, pin=%lu", evt.type, evt.pin);
-
-            switch (evt.type)
-            {
-            case EVT_AS608:
-                ESP_LOGI(TAG, "AS608 interrupt triggered");
-                xEventGroupSetBits(app_ctx.events, BIT_IRQ_AS608);
-                break;
-
-            case EVT_WIFI_WAKE_SYNC:
-                ESP_LOGI(TAG, "Manual sync button pressed - triggering sync operation");
-
-                // Just trigger event - non-blocking
-                xEventGroupSetBits(app_ctx.events, BIT_WIFI_WAKE_SYNC);
-                break;
-
-            case EVT_EMPTY:
-                ESP_LOGI(TAG, "Empty button pressed");
-                xEventGroupSetBits(app_ctx.events, BIT_EMPTY);
-                break;
-
-            default:
-                ESP_LOGW(TAG, "Unknown GPIO event type: %d", evt.type);
-                break;
-            }
-        }
-    }
-}
-
-void app_logic_init(void)
-{
-    ESP_LOGI(TAG, "Initializing app logic");
-
-    app_ctx.events = xEventGroupCreate();
-    if (app_ctx.events == NULL)
-    {
-        ESP_LOGE(TAG, "Failed to create event group");
-        return;
-    }
-
-    // Create queues for new enrollment system
-    app_ctx.q_enroll_in = xQueueCreate(5, sizeof(enroll_queue_item_t));
-    app_ctx.q_http_post = xQueueCreate(10, sizeof(http_post_queue_item_t));
-
-    if (app_ctx.q_enroll_in == NULL || app_ctx.q_http_post == NULL)
-    {
-        ESP_LOGE(TAG, "Failed to create queues");
-        return;
-    }
-
-    ESP_LOGI(TAG, "Queues created successfully");
-
-    // Create tasks
-    xTaskCreate(finger_task, "finger_task", 4096, NULL, 5, NULL);
-    xTaskCreate(http_post_task, "http_post_task", 10240, NULL, 4, NULL);
-    xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 3, NULL);
-    xTaskCreate(wifi_management_task, "wifi_mgmt_task", 4096, NULL, 2, NULL);
-    xTaskCreate(sync_operation_task, "sync_operation", 8192, NULL, 2, NULL);
-    xTaskCreate(daily_sync_timer_task, "daily_sync_timer", 4096, NULL, 1, NULL);
-
-    ESP_LOGI(TAG, "App logic initialized successfully");
-}
-
-void app_logic_system_init(void)
-{
-    ESP_LOGI(TAG, "==== SYSTEM INITIALIZATION START ====");
-
-    // 1. Initialize NVS (required for WiFi)
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
-    {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(ret);
-    ESP_LOGI(TAG, "NVS initialized");
-
-    // 2. Initialize LittleFS Logger
-    ret = littlefs_logger_init();
-    if (ret == ESP_OK)
-    {
-        ESP_LOGI(TAG, "LittleFS Logger initialized successfully");
-        uint32_t count;
-        if (littlefs_logger_get_count(&count) == ESP_OK)
-        {
-            ESP_LOGI(TAG, "Total log entries: %lu", count);
-        }
-    }
-    else
-    {
-        ESP_LOGE(TAG, "Failed to initialize LittleFS Logger");
-    }
-
-    // 3. Initialize GPIO
-    gpio_init();
-    ESP_LOGI(TAG, "GPIO initialized");
-
-    // 4. Initialize UART for AS608 (AS608 tự init UART với queue)
-    // uart_init_with_queue(AS608_UART_NUM, AS608_UART_TX_PIN, AS608_UART_RX_PIN, AS608_UART_BAUDRATE, &as608_get_queue());
-    ESP_LOGI(TAG, "UART will be initialized by AS608 component");
-
-    // 5. Initialize AS608 fingerprint sensor
-    as608_init();
-    ESP_LOGI(TAG, "AS608 fingerprint sensor initialized");
-
-    // 6. Initialize WiFi
-    wifi_init();
-    ESP_LOGI(TAG, "WiFi initialized");
-
-    // 7. Initialize time synchronization (after WiFi)
-    time_sync_init();
-    ESP_LOGI(TAG, "Time synchronization initialized");
-
-    // 8. Initialize and start web server
-    ret = start_webserver();
-    if (ret == ESP_OK)
-    {
-        ESP_LOGI(TAG, "Web server started successfully");
-
-        // Start mDNS service
-        ret = mdns_start_once();
-        if (ret == ESP_OK)
-        {
-            // Advertise HTTP service
-            ret = mdns_advertise_service_http(80);
-            if (ret == ESP_OK)
-            {
-                ESP_LOGI(TAG, "mDNS service ready");
-            }
-            else
-            {
-                ESP_LOGW(TAG, "Failed to advertise HTTP service");
-            }
-        }
-        else
-        {
-            ESP_LOGW(TAG, "Failed to start mDNS service");
-        }
-    }
-    else
-    {
-        ESP_LOGE(TAG, "Failed to start web server");
-    }
-
-    // 10. Initialize app logic (tasks, event groups, etc.)
-    app_logic_init();
-    ESP_LOGI(TAG, "App logic initialized");
-
-    ESP_LOGI(TAG, "==== ALL COMPONENTS INITIALIZED ====");
-    ESP_LOGI(TAG, "System ready");
-}
-
-void app_logic_trigger_manual_sync(void)
-{
-    ESP_LOGI(TAG, "Manual sync triggered from debug function");
-    g_last_wifi_activity = xTaskGetTickCount(); // Mark WiFi activity
-    xEventGroupSetBits(app_ctx.events, BIT_WIFI_WAKE_SYNC);
-}
-
-// New function that accepts raw JSON
-esp_err_t app_logic_request_enroll(const char *json_data)
-{
-    if (json_data == NULL)
-    {
-        ESP_LOGE(TAG, "Invalid JSON data parameter");
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    ESP_LOGI(TAG, "Enroll request received - Raw JSON: %s", json_data);
-
-    // Create enroll queue item with raw JSON
-    enroll_queue_item_t item = {0};
-    size_t json_len = strlen(json_data);
-    if (json_len >= sizeof(item.json_data))
-    {
-        ESP_LOGE(TAG, "JSON data too large: %d bytes (max: %d)", json_len, sizeof(item.json_data) - 1);
-        return ESP_ERR_INVALID_SIZE;
-    }
-
-    // Copy raw JSON data
-    strcpy(item.json_data, json_data);
-    item.finger_id = 0; // Will be filled later
-
-    // Send to enrollment queue
-    if (xQueueSend(app_ctx.q_enroll_in, &item, pdMS_TO_TICKS(1000)) != pdTRUE)
-    {
-        ESP_LOGE(TAG, "Failed to queue enrollment request - system busy");
+        result->status = ENROLL_STATUS_CARD_TIMEOUT;
         return ESP_ERR_TIMEOUT;
     }
 
-    // Trigger enrollment process
-    xEventGroupSetBits(app_ctx.events, BIT_ENROLL);
-    ESP_LOGI(TAG, "Enrollment request queued successfully");
+    // Chuyển UID sang hex string
+    size_t need = (size_t)uid_len * 2;
+    if (need >= sizeof(result->card_uid))
+        need = sizeof(result->card_uid) - 1;
+
+    for (size_t i = 0; i < need / 2; i++)
+    {
+        snprintf(result->card_uid + (i * 2), 3, "%02X", uid[i]);
+    }
+
+    ESP_LOGI(TAG, "✅ STEP 2 SUCCESS: Card UID = %s", result->card_uid);
+
+    // ========================================
+    // STEP 3: SEND TO SERVER (GAS)
+    // ========================================
+    ESP_LOGI(TAG, "");
+    ESP_LOGI(TAG, "📌 STEP 3: SENDING TO SERVER");
+    ESP_LOGI(TAG, "----------------------------------------");
+
+    // ✅ Tạo JSON payload
+    cJSON *root = cJSON_CreateObject();
+    if (!root)
+    {
+        ESP_LOGE(TAG, "Failed to create JSON object");
+        as608_delete_fingerprint(finger_id);
+        result->status = ENROLL_STATUS_SEND_FAILED;
+        return ESP_FAIL;
+    }
+
+    cJSON_AddStringToObject(root, "type", "enroll");
+    cJSON_AddStringToObject(root, "fullname", request->name);
+    cJSON_AddStringToObject(root, "mssv", request->student_id);
+    cJSON_AddStringToObject(root, "clazz", request->class_name);
+    cJSON_AddNumberToObject(root, "finger_id", finger_id);
+    cJSON_AddStringToObject(root, "rfid_uid", result->card_uid);
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (!json_str)
+    {
+        ESP_LOGE(TAG, "Failed to serialize JSON");
+        as608_delete_fingerprint(finger_id);
+        result->status = ENROLL_STATUS_SEND_FAILED;
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "JSON payload: %s", json_str);
+
+    // ✅ INIT → POST → CLEANUP trong 1 lần
+    ESP_LOGI(TAG, "Initializing HTTP client...");
+    ret = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
+
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "❌ Failed to initialize HTTP client: %s", esp_err_to_name(ret));
+        free(json_str);
+        as608_delete_fingerprint(finger_id);
+        result->status = ENROLL_STATUS_SEND_FAILED;
+        return ret;
+    }
+
+    ESP_LOGI(TAG, "Posting to GAS...");
+    ret = http_client_post(json_str);
+
+    // ✅ Cleanup ngay sau khi POST (dù thành công hay thất bại)
+    http_client_cleanup();
+
+    free(json_str);
+
+    ESP_LOGI(TAG, "HTTP POST result: 0x%X (%s)", ret, esp_err_to_name(ret));
+
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "❌ STEP 3 FAILED: HTTP POST failed");
+        ESP_LOGW(TAG, "Rolling back fingerprint ID %d...", finger_id);
+
+        as608_delete_fingerprint(finger_id);
+        result->status = ENROLL_STATUS_SEND_FAILED;
+        return ret;
+    }
+
+    ESP_LOGI(TAG, "✅ STEP 3 SUCCESS: Data sent to server");
+
+    ESP_LOGI(TAG, "");
+    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "✅✅✅ ENROLLMENT COMPLETED! ✅✅✅");
+    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "Name: %s", request->name);
+    ESP_LOGI(TAG, "Student ID: %s", request->student_id);
+    ESP_LOGI(TAG, "Finger ID: %d", finger_id);
+    ESP_LOGI(TAG, "Card UID: %s", result->card_uid);
+    ESP_LOGI(TAG, "========================================");
+
+    ESP_LOGI(TAG, "⚠️ PLEASE REMOVE YOUR CARD NOW!");
+    ESP_LOGI(TAG, "Waiting 5 seconds for card removal...");
+
+    vTaskDelay(pdMS_TO_TICKS(5000)); // Đợi 5 giây
+
+    ESP_LOGI(TAG, "✅ Card removal time completed");
+    ESP_LOGI(TAG, "System ready for attendance scanning");
+
+    result->status = ENROLL_STATUS_SUCCESS;
+    return ESP_OK;
+}
+
+void pn532_task(void *pvParameters)
+{
+    ESP_LOGI(TAG, "Card Scanner Ready - Waiting for cards...");
+    esp_err_t ret;
+
+    for (;;)
+    {
+        uint8_t uid[10] = {0};
+        uint8_t uid_len = 0;
+
+        ret = mypn532_read_mifare_card(uid, &uid_len);
+
+        if (ret == ESP_OK && uid_len > 0)
+        {
+            char uid_str[2 * sizeof(uid) + 1] = {0};
+            for (int i = 0; i < uid_len; i++)
+            {
+                snprintf(uid_str + (i * 2), 3, "%02X", uid[i]);
+            }
+
+            time_t current_time = get_current_time();
+            ESP_LOGI(TAG, "Card Detected - UID: %s (%d bytes)", uid_str, uid_len);
+
+            attendance_record_t record = {
+                .type = ATTENDANCE_TYPE_CARD,
+                .timestamp = current_time,
+            };
+            strncpy(record.data.card.uid, uid_str, sizeof(record.data.card.uid) - 1);
+            record.data.card.uid_len = uid_len;
+
+            esp_err_t log_ret = littlefs_logger_log_attendance(&record);
+            if (log_ret == ESP_OK)
+            {
+                ESP_LOGI(TAG, "Card attendance logged successfully");
+            }
+            else
+            {
+                ESP_LOGE(TAG, "Failed to log card attendance: %s", esp_err_to_name(log_ret));
+            }
+
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+        else
+        {
+            vTaskDelay(pdMS_TO_TICKS(200));
+        }
+    }
+}
+
+static void as608_task(void *pvParameters)
+{
+    ESP_LOGI(TAG, "Fingerprint Scanner Ready");
+    finger_data_t finger_data;
+    esp_err_t ret;
+    while (1)
+    {
+        ret = as608_do_search(&finger_data);
+        if (ret == ESP_OK)
+        {
+            time_t current_time = get_current_time();
+            attendance_record_t record = {
+                .type = ATTENDANCE_TYPE_FINGERPRINT,
+                .timestamp = current_time,
+                .data.fingerprint = {
+                    .finger_id = finger_data.id,
+                    .match_score = finger_data.score}};
+            esp_err_t log_ret = littlefs_logger_log_attendance(&record);
+            if (log_ret == ESP_OK)
+            {
+                ESP_LOGI(TAG, "Fingerprint attendance logged successfully");
+            }
+            else
+            {
+                ESP_LOGE(TAG, "Failed to log fingerprint attendance");
+            }
+        }
+        else
+        {
+            ESP_LOGW(TAG, "Fingerprint not found");
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+
+static void create_tasks(void)
+{
+    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "Creating Tasks");
+    ESP_LOGI(TAG, "========================================");
+
+    // ===== PN532 TASK - CPU 0 =====
+    BaseType_t ret1 = xTaskCreatePinnedToCore(
+        pn532_task,
+        "pn532_task",
+        8192,
+        NULL,
+        5,
+        NULL,
+        0 // ← CPU 0
+    );
+
+    if (ret1 == pdPASS)
+    {
+        ESP_LOGI(TAG, "✅ PN532 task created on CPU 0");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "❌ Failed to create PN532 task!");
+        return;
+    }
+
+    // ===== AS608 TASK - CPU 1 =====
+    BaseType_t ret2 = xTaskCreatePinnedToCore(
+        as608_task,
+        "as608_task",
+        8196,
+        NULL,
+        3,
+        NULL,
+        1 // ← CPU 1 (KHÁC với PN532)
+    );
+
+    if (ret2 == pdPASS)
+    {
+        ESP_LOGI(TAG, "✅ AS608 task created on CPU 1");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "❌ Failed to create AS608 task!");
+        return;
+    }
+
+    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "✅ All tasks created successfully");
+    ESP_LOGI(TAG, "CPU 0: pn532_task");
+    ESP_LOGI(TAG, "CPU 1: as608_task");
+    ESP_LOGI(TAG, "========================================");
+}
+
+esp_err_t app_logic_init(void)
+{
+    esp_err_t ret;
+
+    littlefs_logger_init();
+    ESP_LOGI(TAG, "LittleFS initialized");
+
+    // ===== Init web portal timer =====
+    ESP_ERROR_CHECK(web_portal_init());
+
+    // ===== Init button (short/long press) =====
+    ESP_ERROR_CHECK(gpio_button_init());
+    gpio_button_set_short_press_callback(on_button_short_press);
+    gpio_button_set_long_press_callback(on_button_long_press);
+
+    // ===== Initialize PN532 =====
+    ret = mypn532_init();
+    ESP_LOGI(TAG, "PN532 initialized");
+
+    // ===== Initialize AS608 =====
+    ret = as608_init();
+    ESP_LOGI(TAG, "AS608 initialized");
+
+    // ===== Create tasks (PN532 + AS608) =====
+    create_tasks();
+
+    ESP_LOGI(TAG, "App logic initialized successfully");
+    return ESP_OK;
+}
+
+esp_err_t app_members_list_json(char *out_json, size_t max_len)
+{
+    if (!out_json || max_len == 0)
+        return ESP_ERR_INVALID_ARG;
+
+    char body[4096]; // buffer tạm để đọc từ GAS (tùy m, miễn đủ lớn)
+    esp_err_t err = http_client_get(body, sizeof(body));
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "app_members_list_json: http_client_get failed: %s", esp_err_to_name(err));
+        // Cho web vẫn chạy được: trả mảng rỗng
+        strncpy(out_json, "[]", max_len);
+        out_json[max_len - 1] = '\0';
+        return err;
+    }
+
+    size_t body_len = strlen(body);
+    ESP_LOGI(TAG, "app_members_list_json: body len=%d", (int)body_len);
+
+    // 🔎 Tìm đoạn JSON dạng [ .... ]
+    char *start = strchr(body, '[');
+    char *end = NULL;
+    if (start)
+    {
+        end = strrchr(start, ']'); // tìm dấu ']' cuối cùng sau '['
+    }
+
+    if (!start || !end || end <= start)
+    {
+        ESP_LOGW(TAG, "app_members_list_json: JSON array not found in body");
+        strncpy(out_json, "[]", max_len);
+        out_json[max_len - 1] = '\0';
+        return ESP_OK;
+    }
+
+    size_t json_len = (size_t)(end - start + 1);
+    if (json_len >= max_len)
+        json_len = max_len - 1;
+
+    memcpy(out_json, start, json_len);
+    out_json[json_len] = '\0';
+
+    ESP_LOGI(TAG, "app_members_list_json: extracted JSON: %s", out_json);
+    return ESP_OK;
+}
+
+esp_err_t app_delete_member(const char *mssv, int finger_id)
+{
+    esp_err_t err;
+
+    if (finger_id >= 0)
+    {
+        ESP_LOGI(TAG, "Deleting fingerprint id=%d on AS608", finger_id);
+        // Xóa template vân tay
+        err = as608_delete_fingerprint((uint16_t)finger_id);
+        if (err != ESP_OK)
+        {
+            ESP_LOGE(TAG, "as608_delete_fingerprint failed: %s", esp_err_to_name(err));
+            return err; // ❌ nếu xóa trên sensor fail thì khỏi đụng tới GAS
+        }
+
+        ESP_LOGI(TAG, "AS608: delete fingerprint %d OK", finger_id);
+    }
+    else
+    {
+        ESP_LOGW(TAG, "finger_id < 0, skip AS608 delete");
+    }
+
+    /*--------------------------------------------------
+     * 2) Gửi DELETE lên GAS để xóa trong Google Sheet
+     *--------------------------------------------------*/
+    char payload[256];
+    int n = snprintf(payload, sizeof(payload),
+                     "{\"type\":\"delete\",\"mssv\":\"%s\",\"finger_id\":%d}",
+                     mssv ? mssv : "", finger_id);
+
+    if (n <= 0 || n >= (int)sizeof(payload))
+    {
+        ESP_LOGE(TAG, "payload too long");
+        return ESP_ERR_NO_MEM;
+    }
+
+    ESP_LOGI(TAG, "Posting DELETE to GAS: %s", payload);
+
+    err = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "http_client_init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    err = http_client_post(payload);
+    http_client_cleanup();
+
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "http_client_post(delete) failed: %s", esp_err_to_name(err));
+        return err; // lúc này sensor đã xóa rồi, sheet chưa xóa → lệch, nhưng đúng ý m là ưu tiên sensor trước
+    }
+
+    ESP_LOGI(TAG, "GAS delete OK (mssv=%s, finger_id=%d)", mssv ? mssv : "", finger_id);
+    ESP_LOGI(TAG, "Delete member OK (mssv=%s, finger_id=%d)", mssv ? mssv : "", finger_id);
 
     return ESP_OK;
 }
 
-static esp_err_t create_attendance_json(uint16_t finger_id, const char *type, char *json_buffer, size_t buffer_size)
+esp_err_t app_update_member(const member_update_request_t *req)
 {
-    if (json_buffer == NULL || type == NULL)
+    if (!req)
     {
+        ESP_LOGE(TAG, "app_update_member: req is NULL");
         return ESP_ERR_INVALID_ARG;
     }
 
-    cJSON *json = cJSON_CreateObject();
-    if (json == NULL)
+    if (req->mssv[0] == '\0' || req->name[0] == '\0' || req->class_name[0] == '\0')
     {
-        ESP_LOGE(TAG, "Failed to create JSON object");
+        ESP_LOGE(TAG, "app_update_member: missing fields (mssv/name/class)");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    char payload[256];
+    int n = snprintf(payload, sizeof(payload),
+                     "{\"type\":\"update\",\"mssv\":\"%s\",\"fullname\":\"%s\",\"clazz\":\"%s\"}",
+                     req->mssv, req->name, req->class_name);
+
+    if (n <= 0 || n >= (int)sizeof(payload))
+    {
+        ESP_LOGE(TAG, "app_update_member: payload too long");
         return ESP_ERR_NO_MEM;
     }
 
-    // Add type field (search/enroll)
-    cJSON_AddStringToObject(json, "type", type);
-
-    // Add fingerprint data
-    cJSON_AddNumberToObject(json, "finger_id", finger_id);
-
-    // Add synchronized timestamp
-    time_t synced_time = get_synchronized_time();
-    cJSON_AddNumberToObject(json, "timestamp", (double)synced_time);
-
-    // Convert to string
-    char *json_string = cJSON_Print(json);
-    if (json_string == NULL)
+    ESP_LOGI(TAG, "Posting UPDATE to GAS: %s", payload);
+    esp_err_t err = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
+    if (err != ESP_OK)
     {
-        cJSON_Delete(json);
-        ESP_LOGE(TAG, "Failed to print JSON");
-        return ESP_ERR_NO_MEM;
+        ESP_LOGE(TAG, "http_client_init failed: %s", esp_err_to_name(err));
+        return err;
     }
 
-    // Copy to buffer
-    if (strlen(json_string) >= buffer_size)
+    err = http_client_post(payload);
+    http_client_cleanup();
+
+    if (err != ESP_OK)
     {
-        free(json_string);
-        cJSON_Delete(json);
-        ESP_LOGE(TAG, "JSON buffer too small");
-        return ESP_ERR_INVALID_SIZE;
+        ESP_LOGE(TAG, "http_client_post(update) failed: %s", esp_err_to_name(err));
+        return err;
     }
 
-    strcpy(json_buffer, json_string);
+    ESP_LOGI(TAG, "Update member OK (mssv=%s, name=%s, class=%s)",
+             req->mssv, req->name, req->class_name);
 
-    // Cleanup
-    free(json_string);
-    cJSON_Delete(json);
-
-    ESP_LOGI(TAG, "Created %s JSON: %s", type, json_buffer);
     return ESP_OK;
 }
 
-// Helper function to create enrollment JSON with student info
+static void on_button_short_press(void)
+{
+    ESP_LOGI(TAG, "BUTTON SHORT PRESS (hiện chưa làm gì)");
+    // m thích thì sau này làm gì đó: bật LCD menu, in log, v.v.
+}
+
+static void on_button_long_press(void)
+{
+    ESP_LOGI(TAG, "BUTTON LONG PRESS -> toggle web portal");
+
+    if (web_portal_is_open())
+    {
+        web_portal_close();
+    }
+    else
+    {
+        esp_err_t err = web_portal_open();
+        if (err != ESP_OK)
+        {
+            ESP_LOGW(TAG, "web_portal_open failed: %s", esp_err_to_name(err));
+        }
+    }
+}

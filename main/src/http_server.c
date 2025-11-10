@@ -1,7 +1,5 @@
 #include "http_server.h"
 #include "app_logic.h"
-#include "as608.h"
-#include "http_client.h"
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
@@ -11,6 +9,9 @@
 #include "cJSON.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "web_auth.h"
+#include "sync_service.h"
+#include "web_portal.h"
 
 static const char *TAG = "HTTP_SERVER";
 
@@ -20,7 +21,8 @@ static httpd_handle_t s_server = NULL;
 static esp_err_t enroll_post_handler(httpd_req_t *req);
 static esp_err_t members_list_handler(httpd_req_t *req);
 static esp_err_t members_delete_handler(httpd_req_t *req);
-static esp_err_t members_empty_handler(httpd_req_t *req);
+static esp_err_t members_update_handler(httpd_req_t *req);
+static esp_err_t sync_handler(httpd_req_t *req);
 
 extern const uint8_t wifi_manager_html_start[] asm("_binary_wifi_manager_html_start");
 extern const uint8_t wifi_manager_html_end[] asm("_binary_wifi_manager_html_end");
@@ -114,24 +116,36 @@ static bool form_get_value(const char *body, const char *key, char *out, size_t 
 
 static esp_err_t root_handler(httpd_req_t *req)
 {
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK; // chưa login → không kick
+    }
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     return httpd_resp_send(req, (const char *)wifi_manager_html_start, wifi_manager_html_end - wifi_manager_html_start);
 }
 
 static esp_err_t css_handler(httpd_req_t *req)
 {
+    web_portal_kick();
     httpd_resp_set_type(req, "text/css; charset=utf-8");
     return httpd_resp_send(req, (const char *)style_css_start, style_css_end - style_css_start);
 }
 
 static esp_err_t favicon_handler(httpd_req_t *req)
 {
+    web_portal_kick();
     httpd_resp_set_type(req, "image/x-icon");
     return httpd_resp_send(req, (const char *)favicon_icon_start, favicon_icon_end - favicon_icon_start);
 }
 
 static esp_err_t members_handler(httpd_req_t *req)
 {
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK; // chưa login → không kick
+    }
     set_no_cache(req);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     return httpd_resp_send(req, (const char *)members_html_start, members_html_end - members_html_start);
@@ -139,6 +153,11 @@ static esp_err_t members_handler(httpd_req_t *req)
 
 static esp_err_t get_ssid_handler(httpd_req_t *req)
 {
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK; // chưa login → không kick
+    }
     set_no_cache(req);
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     char ssid[64];
@@ -152,6 +171,11 @@ static esp_err_t get_ssid_handler(httpd_req_t *req)
 
 static esp_err_t scan_handler(httpd_req_t *req)
 {
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK; // chưa login → không kick
+    }
     set_no_cache(req);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     char *buf = (char *)malloc(4096);
@@ -172,6 +196,11 @@ static esp_err_t scan_handler(httpd_req_t *req)
 
 static esp_err_t cfgwifi_handler(httpd_req_t *req)
 {
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK; // chưa login → không kick
+    }
     set_no_cache(req);
     const int total = req->content_len;
     if (total <= 0 || total > 1024)
@@ -219,71 +248,85 @@ static esp_err_t cfgwifi_handler(httpd_req_t *req)
 
 esp_err_t start_webserver(void)
 {
-    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.server_port = 80;
-    cfg.stack_size = 8192;
-    cfg.uri_match_fn = httpd_uri_match_wildcard;
-    ESP_LOGI(TAG, "Starting HTTP server on: %d", cfg.server_port);
-    esp_err_t ret = httpd_start(&s_server, &cfg);
-    if (ret != ESP_OK)
+    if (s_server != NULL)
     {
-        return ret;
+        ESP_LOGW(TAG, "Server already running");
+        return ESP_OK;
     }
-    httpd_uri_t uri_root =
-        {
-            .uri = "/",
-            .method = HTTP_GET,
-            .handler = root_handler};
-    httpd_uri_t uri_css =
-        {
-            .uri = "/style.css",
-            .method = HTTP_GET,
-            .handler = css_handler};
-    httpd_uri_t uri_ico =
-        {
-            .uri = "/favicon.ico",
-            .method = HTTP_GET,
-            .handler = favicon_handler};
-    httpd_uri_t uri_members =
-        {
-            .uri = "/members",
-            .method = HTTP_GET,
-            .handler = members_handler};
-    httpd_uri_t uri_getSsid =
-        {
-            .uri = "/getSsid",
-            .method = HTTP_GET,
-            .handler = get_ssid_handler};
-    httpd_uri_t uri_scan =
-        {
-            .uri = "/scan",
-            .method = HTTP_GET,
-            .handler = scan_handler};
-    httpd_uri_t uri_cfg =
-        {
-            .uri = "/cfgwifi",
-            .method = HTTP_POST,
-            .handler = cfgwifi_handler};
-    httpd_uri_t uri_enroll =
-        {
-            .uri = "/enroll",
-            .method = HTTP_POST,
-            .handler = enroll_post_handler};
-    httpd_uri_t uri_members_list =
-        {
-            .uri = "/members/list",
-            .method = HTTP_GET,
-            .handler = members_list_handler};
-    httpd_uri_t uri_members_delete =
-        {
-            .uri = "/members/delete",
-            .method = HTTP_POST,
-            .handler = members_delete_handler};
-    httpd_uri_t uri_members_empty =
-        {
-            .uri = "/members/empty",
-            .method = HTTP_POST,
-            .handler = members_empty_handler};
+
+    ESP_ERROR_CHECK_WITHOUT_ABORT(web_auth_init());
+
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+
+    // ===== QUAN TRỌNG: Tăng số URI handlers =====
+    config.max_uri_handlers = 20;
+    config.stack_size = 10240;
+    config.recv_wait_timeout = 10;
+    config.send_wait_timeout = 10;
+    config.lru_purge_enable = true;
+
+    ESP_LOGI(TAG, "Starting HTTP server with %d max URI handlers", config.max_uri_handlers);
+
+    // LƯU VÀO s_server thay vì biến local
+    if (httpd_start(&s_server, &config) != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to start HTTP server");
+        s_server = NULL;
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "HTTP server started successfully");
+
+    // Register handlers...
+    httpd_uri_t uri_root = {
+        .uri = "/",
+        .method = HTTP_GET,
+        .handler = root_handler};
+    httpd_uri_t uri_css = {
+        .uri = "/style.css",
+        .method = HTTP_GET,
+        .handler = css_handler};
+    httpd_uri_t uri_ico = {
+        .uri = "/favicon.ico",
+        .method = HTTP_GET,
+        .handler = favicon_handler};
+    httpd_uri_t uri_members = {
+        .uri = "/members",
+        .method = HTTP_GET,
+        .handler = members_handler};
+    httpd_uri_t uri_getSsid = {
+        .uri = "/getSsid",
+        .method = HTTP_GET,
+        .handler = get_ssid_handler};
+    httpd_uri_t uri_scan = {
+        .uri = "/scan",
+        .method = HTTP_GET,
+        .handler = scan_handler};
+    httpd_uri_t uri_cfg = {
+        .uri = "/cfgwifi",
+        .method = HTTP_POST,
+        .handler = cfgwifi_handler};
+    httpd_uri_t uri_enroll = {
+        .uri = "/enroll",
+        .method = HTTP_POST,
+        .handler = enroll_post_handler};
+    httpd_uri_t uri_members_list = {
+        .uri = "/members/list",
+        .method = HTTP_GET,
+        .handler = members_list_handler};
+    httpd_uri_t uri_members_delete = {
+        .uri = "/members/delete",
+        .method = HTTP_POST,
+        .handler = members_delete_handler};
+    httpd_uri_t uri_members_update = {
+        .uri = "/members/update",
+        .method = HTTP_POST,
+        .handler = members_update_handler};
+    httpd_uri_t uri_sync = {
+        .uri = "/sync",
+        .method = HTTP_POST,
+        .handler = sync_handler};
+
     httpd_register_uri_handler(s_server, &uri_root);
     httpd_register_uri_handler(s_server, &uri_css);
     httpd_register_uri_handler(s_server, &uri_ico);
@@ -294,9 +337,12 @@ esp_err_t start_webserver(void)
     httpd_register_uri_handler(s_server, &uri_enroll);
     httpd_register_uri_handler(s_server, &uri_members_list);
     httpd_register_uri_handler(s_server, &uri_members_delete);
-    httpd_register_uri_handler(s_server, &uri_members_empty);
+    httpd_register_uri_handler(s_server, &uri_members_update);
+    httpd_register_uri_handler(s_server, &uri_sync);
+    ESP_LOGI(TAG, "All URI handlers registered successfully");
     return ESP_OK;
 }
+
 void stop_webserver(void)
 {
     if (s_server)
@@ -329,391 +375,465 @@ static inline bool content_type_is_json(const char *ctype)
     return true;
 }
 
-static inline bool valid_len(const char *s)
+esp_err_t enroll_post_handler(httpd_req_t *req)
 {
-    size_t n = s ? strlen(s) : 0;
-    return (n >= ENROLL_MIN_LEN && n < ENROLL_MAX_LEN);
-}
-
-static bool parse_enroll_json(const char *buf, int len, enroll_infor *out)
-{
-    if (!buf || !out)
-        return false;
-    bool ok = false;
-    cJSON *root = cJSON_ParseWithLength(buf, len);
-    if (!root)
-        return false;
-
-    cJSON *j_mssv = cJSON_GetObjectItemCaseSensitive(root, "mssv");
-    cJSON *j_fullname = cJSON_GetObjectItemCaseSensitive(root, "fullname");
-    cJSON *j_class = cJSON_GetObjectItemCaseSensitive(root, "clazz");
-
-    if (cJSON_IsString(j_mssv) && cJSON_IsString(j_fullname) && cJSON_IsString(j_class) &&
-        valid_len(j_mssv->valuestring) && valid_len(j_fullname->valuestring) && valid_len(j_class->valuestring))
+    web_portal_kick();
+    if (!web_auth_check(req))
     {
-        memset(out, 0, sizeof(*out));
-        snprintf(out->mssv, sizeof(out->mssv), "%s", j_mssv->valuestring);
-        snprintf(out->fullname, sizeof(out->fullname), "%s", j_fullname->valuestring);
-        snprintf(out->class, sizeof(out->class), "%s", j_class->valuestring);
-        ok = true;
+        return ESP_OK;
     }
+    // (khuyến nghị) không cache
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    httpd_resp_set_hdr(req, "Pragma", "no-cache");
+    httpd_resp_set_hdr(req, "Expires", "0");
 
-    cJSON_Delete(root);
-    return ok;
-}
-
-// Helper trả lỗi text ngắn gọn
-static inline void send_text(httpd_req_t *req, int code, const char *msg)
-{
-    char status[32];
-    snprintf(status, sizeof(status), "%d %s", code,
-             (code == 200) ? "OK" : (code == 400) ? "Bad Request"
-                                : (code == 413)   ? "Payload Too Large"
-                                : (code == 415)   ? "Unsupported Media Type"
-                                : (code == 503)   ? "Service Unavailable"
-                                                  : "");
-    httpd_resp_set_status(req, status);
-    httpd_resp_set_type(req, "text/plain; charset=utf-8");
-    httpd_resp_sendstr(req, msg ? msg : "");
-}
-
-static esp_err_t enroll_post_handler(httpd_req_t *req)
-{
-    set_no_cache(req);
-
-    // 1) Content-Type
     char ctype[64] = {0};
-    size_t need = httpd_req_get_hdr_value_len(req, "Content-Type");
-    if (need == 0 || need >= sizeof(ctype))
+    size_t len = httpd_req_get_hdr_value_len(req, "Content-Type");
+    if (len > 0 && len < sizeof(ctype))
     {
-        ESP_LOGW(TAG, "Missing/too long Content-Type (len=%u)", (unsigned)need);
-        send_text(req, 415, "Expect application/json");
-        return ESP_OK;
-    }
-    httpd_req_get_hdr_value_str(req, "Content-Type", ctype, sizeof(ctype));
-    if (!content_type_is_json(ctype))
-    {
-        ESP_LOGW(TAG, "Unsupported Content-Type: %s", ctype);
-        send_text(req, 415, "Expect application/json");
-        return ESP_OK;
-    }
-
-    // 2) Body length (ESP-IDF httpd không hỗ trợ chunked → content_len phải hợp lệ)
-    int total = req->content_len;
-    if (total <= 0 || total > ENROLL_MAX_BODY)
-    {
-        ESP_LOGW(TAG, "Bad body len=%d (max=%d)", total, ENROLL_MAX_BODY);
-        send_text(req, (total > ENROLL_MAX_BODY) ? 413 : 400,
-                  (total > ENROLL_MAX_BODY) ? "Payload too large" : "Bad body");
-        return ESP_OK;
-    }
-
-    // 3) Đọc body
-    char *buf = (char *)malloc((size_t)total + 1);
-    if (!buf)
-    {
-        send_text(req, 500, "No memory");
-        return ESP_OK;
-    }
-
-    int cur = 0;
-    while (cur < total)
-    {
-        int r = httpd_req_recv(req, buf + cur, total - cur);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT)
-            continue; // cho phép client gửi tiếp
-        if (r <= 0)
+        httpd_req_get_hdr_value_str(req, "Content-Type", ctype, sizeof(ctype));
+        if (!content_type_is_json(ctype))
         {
-            ESP_LOGW(TAG, "recv body fail r=%d after %d/%d", r, cur, total);
-            free(buf);
-            send_text(req, 400, "Failed to read body");
-            return ESP_OK;
+            httpd_resp_set_type(req, "application/json; charset=utf-8");
+            httpd_resp_sendstr(req, "{\"status\":\"fail\"}");
+            return ESP_FAIL;
         }
-        cur += r;
     }
-    buf[cur] = '\0';
-
-    // 4) Validate JSON format only (no parsing to struct)
-    cJSON *test = cJSON_Parse(buf);
-    if (!test)
+    else
     {
-        ESP_LOGW(TAG, "Invalid JSON format");
-        free(buf);
-        send_text(req, 400, "Invalid JSON format");
-        return ESP_OK;
+        // Không có header → coi như fail (tuỳ bạn có thể cho qua)
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        httpd_resp_sendstr(req, "{\"status\":\"fail\"}");
+        return ESP_FAIL;
     }
 
-    // Basic validation - check required fields exist
-    cJSON *j_mssv = cJSON_GetObjectItemCaseSensitive(test, "mssv");
-    cJSON *j_fullname = cJSON_GetObjectItemCaseSensitive(test, "fullname");
-    cJSON *j_class = cJSON_GetObjectItemCaseSensitive(test, "clazz");
-
-    if (!cJSON_IsString(j_mssv) || !cJSON_IsString(j_fullname) || !cJSON_IsString(j_class))
-    {
-        ESP_LOGW(TAG, "Missing required fields: mssv, fullname, clazz");
-        cJSON_Delete(test);
-        free(buf);
-        send_text(req, 400, "Missing required fields");
-        return ESP_OK;
-    }
-
-    ESP_LOGI(TAG, "Enroll request received - JSON: %s", buf);
-    cJSON_Delete(test);
-
-    // 5) Send raw JSON to app_logic (no struct conversion)
-    esp_err_t r = app_logic_request_enroll(buf);
-    free(buf);
-
-    if (r != ESP_OK)
-    {
-        httpd_resp_set_hdr(req, "Retry-After", "3");
-        send_text(req, 503, "System busy, try again later");
-        return ESP_OK;
-    }
-
-    // 6) Phản hồi nhanh cho UI
-    send_text(req, 200, "Enroll request accepted. Please place your finger on the sensor.");
-    return ESP_OK;
-}
-
-// Handler for GET /members/list - Lấy danh sách members từ Google Sheets
-static esp_err_t members_list_handler(httpd_req_t *req)
-{
-    set_no_cache(req);
-
-    ESP_LOGI(TAG, "Members list requested");
-
-    // Initialize HTTP client for GAS request
-    esp_err_t err = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
-    if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Failed to init HTTP client: %s", esp_err_to_name(err));
-        send_text(req, 500, "Failed to connect to server");
-        return ESP_OK;
-    }
-
-    // Create request to get member list
-    cJSON *request_json = cJSON_CreateObject();
-    cJSON_AddStringToObject(request_json, "action", "list");
-
-    char *json_string = cJSON_Print(request_json);
-    cJSON_Delete(request_json);
-
-    if (!json_string)
-    {
-        http_client_cleanup();
-        send_text(req, 500, "JSON creation failed");
-        return ESP_OK;
-    }
-
-    // Send POST request to GAS
-    ESP_LOGI(TAG, "Sending request to GAS: %s", json_string);
-    err = http_client_post(json_string);
-    free(json_string);
-    http_client_cleanup();
-
-    if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "HTTP POST failed: %s", esp_err_to_name(err));
-        send_text(req, 500, "Failed to get member list");
-        return ESP_OK;
-    }
-
-    // TODO: Parse response from GAS and return it
-    // For now, return mock data
-    const char *mock_data = "["
-                            "{\"mssv\":\"CT012345\",\"fullname\":\"Nguyen Van A\",\"clazz\":\"CNTT-K61\",\"finger_id\":1},"
-                            "{\"mssv\":\"CT012346\",\"fullname\":\"Tran Thi B\",\"clazz\":\"CNTT-K62\",\"finger_id\":2}"
-                            "]";
-
-    httpd_resp_set_type(req, "application/json; charset=utf-8");
-    return httpd_resp_sendstr(req, mock_data);
-}
-
-// Handler for POST /members/delete - Xóa member và vân tay
-static esp_err_t members_delete_handler(httpd_req_t *req)
-{
-    set_no_cache(req);
-
-    // 1) Kiểm tra Content-Type
-    char ctype[64] = {0};
-    size_t need = httpd_req_get_hdr_value_len(req, "Content-Type");
-    if (need == 0 || need >= sizeof(ctype))
-    {
-        send_text(req, 415, "Expect application/json");
-        return ESP_OK;
-    }
-    httpd_req_get_hdr_value_str(req, "Content-Type", ctype, sizeof(ctype));
-    if (!content_type_is_json(ctype))
-    {
-        send_text(req, 415, "Expect application/json");
-        return ESP_OK;
-    }
-
-    // 2) Đọc body
     int total = req->content_len;
-    if (total <= 0 || total > 512)
+    if (total <= 0 || total > 4096)
     {
-        send_text(req, (total > 512) ? 413 : 400, "Bad body size");
-        return ESP_OK;
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        httpd_resp_sendstr(req, "{\"status\":\"fail\"}");
+        return ESP_FAIL;
     }
-
-    char *buf = (char *)malloc((size_t)total + 1);
-    if (!buf)
+    char *body = (char *)malloc(total + 1);
+    if (!body)
     {
-        send_text(req, 500, "No memory");
-        return ESP_OK;
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        httpd_resp_sendstr(req, "{\"status\":\"fail\"}");
+        return ESP_ERR_NO_MEM;
     }
-
-    int cur = 0;
-    while (cur < total)
+    int rec = 0;
+    while (rec < total)
     {
-        int r = httpd_req_recv(req, buf + cur, total - cur);
+        int r = httpd_req_recv(req, body + rec, total - rec);
         if (r == HTTPD_SOCK_ERR_TIMEOUT)
             continue;
         if (r <= 0)
         {
-            free(buf);
-            send_text(req, 400, "Failed to read body");
-            return ESP_OK;
+            free(body);
+            httpd_resp_set_type(req, "application/json; charset=utf-8");
+            httpd_resp_sendstr(req, "{\"status\":\"fail\"}");
+            return ESP_FAIL;
         }
-        cur += r;
+        rec += r;
     }
-    buf[cur] = '\0';
+    body[rec] = '\0';
 
-    // 3) Parse JSON để lấy mssv và finger_id
-    cJSON *root = cJSON_Parse(buf);
-    free(buf);
+    // Parse JSON đầu vào
+    enroll_request_t request = {0};
+    cJSON *root = cJSON_Parse(body);
+    free(body);
     if (!root)
     {
-        send_text(req, 400, "Invalid JSON format");
-        return ESP_OK;
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        httpd_resp_sendstr(req, "{\"status\":\"fail\"}");
+        return ESP_FAIL;
     }
-
-    cJSON *j_mssv = cJSON_GetObjectItemCaseSensitive(root, "mssv");
-    cJSON *j_finger_id = cJSON_GetObjectItemCaseSensitive(root, "finger_id");
-
-    if (!cJSON_IsString(j_mssv) || !cJSON_IsNumber(j_finger_id))
-    {
-        cJSON_Delete(root);
-        send_text(req, 400, "Missing mssv or finger_id");
-        return ESP_OK;
-    }
-
-    const char *mssv = j_mssv->valuestring;
-    int finger_id = (int)j_finger_id->valuedouble;
-
-    ESP_LOGI(TAG, "Delete request: MSSV=%s, Finger ID=%d", mssv, finger_id);
-
+    cJSON *name_item = cJSON_GetObjectItem(root, "name");
+    cJSON *sid_item = cJSON_GetObjectItem(root, "student_id");
+    cJSON *class_item = cJSON_GetObjectItem(root, "class");
+    if (cJSON_IsString(name_item))
+        strncpy(request.name, name_item->valuestring, sizeof(request.name) - 1);
+    if (cJSON_IsString(sid_item))
+        strncpy(request.student_id, sid_item->valuestring, sizeof(request.student_id) - 1);
+    if (cJSON_IsString(class_item))
+        strncpy(request.class_name, class_item->valuestring, sizeof(request.class_name) - 1);
     cJSON_Delete(root);
 
-    // 4) Delete fingerprint from AS608 sensor
-    ESP_LOGI(TAG, "Deleting fingerprint ID %d from sensor", finger_id);
-    esp_err_t as608_result = as608_delete_finger((uint16_t)finger_id);
-    if (as608_result != ESP_OK)
+    // Gọi logic enroll
+    enroll_result_t result = {0};
+    esp_err_t err = app_enroll_member(&request, &result);
+
+    // Trả về TỐI GIẢN: chỉ success/fail
+    const bool ok = (err == ESP_OK && result.status == ENROLL_STATUS_SUCCESS);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    if (ok)
     {
-        ESP_LOGE(TAG, "Failed to delete fingerprint from sensor: %s", esp_err_to_name(as608_result));
-        send_text(req, 500, "Failed to delete fingerprint from sensor");
+        // 200 OK + {"status":"success"}
+        httpd_resp_sendstr(req, "{\"status\":\"success\"}");
         return ESP_OK;
     }
-
-    // 5) Delete from Google Apps Script
-    ESP_LOGI(TAG, "Deleting member %s from Google Sheets", mssv);
-    esp_err_t http_err = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
-    if (http_err != ESP_OK)
+    else
     {
-        ESP_LOGE(TAG, "Failed to init HTTP client: %s", esp_err_to_name(http_err));
-        send_text(req, 500, "Failed to connect to server");
+        // (tuỳ chọn) có thể trả 200 luôn cho đơn giản UI
+        // httpd_resp_set_status(req, "200 OK");
+        httpd_resp_sendstr(req, "{\"status\":\"fail\"}");
         return ESP_OK;
     }
+}
 
-    // Create delete request JSON
-    cJSON *delete_json = cJSON_CreateObject();
-    cJSON_AddStringToObject(delete_json, "action", "delete");
-    cJSON_AddStringToObject(delete_json, "mssv", mssv);
-    cJSON_AddNumberToObject(delete_json, "finger_id", finger_id);
-
-    char *json_string = cJSON_Print(delete_json);
-    cJSON_Delete(delete_json);
-
-    if (!json_string)
+esp_err_t members_list_handler(httpd_req_t *req)
+{
+    web_portal_kick();
+    if (!web_auth_check(req))
     {
-        http_client_cleanup();
-        send_text(req, 500, "JSON creation failed");
-        return ESP_OK;
+        return ESP_OK; // chưa login → không kick
+    }
+    ESP_LOGI(TAG, "members_list_handler called");
+
+    set_no_cache(req);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+
+    // Buffer tạm để nhận JSON từ app_logic
+    const size_t BUF_SIZE = 4096;
+    char *buf = malloc(BUF_SIZE);
+    if (!buf)
+    {
+        ESP_LOGE(TAG, "No memory for members list");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no mem");
+        return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "Sending delete request to GAS: %s", json_string);
-    http_err = http_client_post(json_string);
-    free(json_string);
-    http_client_cleanup();
-
-    if (http_err != ESP_OK)
+    esp_err_t err = app_members_list_json(buf, BUF_SIZE);
+    if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "HTTP POST to GAS failed: %s", esp_err_to_name(http_err));
-        send_text(req, 500, "Failed to delete from database");
-        return ESP_OK;
+        ESP_LOGE(TAG, "app_members_list_json failed: %s", esp_err_to_name(err));
+        free(buf);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "list failed");
+        return err;
     }
 
-    ESP_LOGI(TAG, "Member %s deleted successfully", mssv);
-    send_text(req, 200, "Member deleted successfully");
+    // Đảm bảo null-terminate
+    buf[BUF_SIZE - 1] = '\0';
+
+    ESP_LOGI(TAG, "Sending members list JSON (len=%d)", (int)strlen(buf));
+    httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+    free(buf);
     return ESP_OK;
 }
 
-// Handler for POST /members/empty - Xóa tất cả members và vân tay
-static esp_err_t members_empty_handler(httpd_req_t *req)
+esp_err_t members_delete_handler(httpd_req_t *req)
 {
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK; // chưa login → không kick
+    }
+    ESP_LOGI(TAG, "members_delete_handler called");
+
     set_no_cache(req);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
 
-    ESP_LOGI(TAG, "Empty all members requested");
-
-    // 1) Empty all fingerprints from AS608 sensor
-    ESP_LOGI(TAG, "Clearing all fingerprints from sensor");
-    esp_err_t as608_result = as608_do_empty();
-    if (as608_result != ESP_OK)
+    // 1) Đọc body JSON
+    int total = req->content_len;
+    if (total <= 0 || total > 1024)
     {
-        ESP_LOGE(TAG, "Failed to clear fingerprints from sensor: %s", esp_err_to_name(as608_result));
-        send_text(req, 500, "Failed to clear fingerprints from sensor");
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"bad body\"}");
+        return ESP_FAIL;
+    }
+
+    char *body = malloc(total + 1);
+    if (!body)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"no mem\"}");
+        return ESP_ERR_NO_MEM;
+    }
+
+    int rec = 0;
+    while (rec < total)
+    {
+        int r = httpd_req_recv(req, body + rec, total - rec);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT)
+            continue;
+        if (r <= 0)
+        {
+            free(body);
+            httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"recv error\"}");
+            return ESP_FAIL;
+        }
+        rec += r;
+    }
+    body[rec] = '\0';
+
+    ESP_LOGI(TAG, "DELETE body: %s", body);
+
+    // 2) Parse JSON
+    cJSON *root = cJSON_Parse(body);
+    free(body);
+    if (!root)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"invalid json\"}");
+        return ESP_FAIL;
+    }
+
+    cJSON *mssv_item = cJSON_GetObjectItem(root, "mssv");
+    cJSON *fid_item = cJSON_GetObjectItem(root, "finger_id");
+
+    char mssv[32] = {0};
+    int finger_id = -1;
+
+    if (cJSON_IsString(mssv_item))
+        strncpy(mssv, mssv_item->valuestring, sizeof(mssv) - 1);
+
+    if (cJSON_IsNumber(fid_item))
+        finger_id = fid_item->valueint;
+    else if (cJSON_IsString(fid_item))
+        finger_id = atoi(fid_item->valuestring);
+
+    cJSON_Delete(root);
+
+    if (mssv[0] == '\0' && finger_id < 0)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"missing mssv/finger_id\"}");
+        return ESP_FAIL;
+    }
+
+    // 3) Gọi logic xóa
+    esp_err_t err = app_delete_member(mssv, finger_id);
+    if (err == ESP_OK)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"success\"}");
+        return ESP_OK;
+    }
+    else
+    {
+        ESP_LOGE(TAG, "app_delete_member failed: %s", esp_err_to_name(err));
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"delete failed\"}");
+        return ESP_FAIL;
+    }
+}
+
+static esp_err_t members_update_handler(httpd_req_t *req)
+{
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK;
+    }
+    ESP_LOGI(TAG, "members_update_handler called");
+
+    set_no_cache(req);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+
+    int total = req->content_len;
+    if (total <= 0 || total > 1024)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"bad body\"}");
+        return ESP_FAIL;
+    }
+
+    char *body = malloc(total + 1);
+    if (!body)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"no mem\"}");
+        return ESP_ERR_NO_MEM;
+    }
+
+    int rec = 0;
+    while (rec < total)
+    {
+        int r = httpd_req_recv(req, body + rec, total - rec);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT)
+            continue;
+        if (r <= 0)
+        {
+            free(body);
+            httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"recv error\"}");
+            return ESP_FAIL;
+        }
+        rec += r;
+    }
+    body[rec] = '\0';
+
+    ESP_LOGI(TAG, "UPDATE body: %s", body);
+
+    cJSON *root = cJSON_Parse(body);
+    free(body);
+    if (!root)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"invalid json\"}");
+        return ESP_FAIL;
+    }
+
+    cJSON *mssv_item = cJSON_GetObjectItem(root, "mssv");
+    cJSON *name_item = cJSON_GetObjectItem(root, "name");
+    cJSON *class_item = cJSON_GetObjectItem(root, "class");
+
+    member_update_request_t req_info = {0};
+
+    if (cJSON_IsString(mssv_item))
+        strncpy(req_info.mssv, mssv_item->valuestring,
+                sizeof(req_info.mssv) - 1);
+    if (cJSON_IsString(name_item))
+        strncpy(req_info.name, name_item->valuestring,
+                sizeof(req_info.name) - 1);
+    if (cJSON_IsString(class_item))
+        strncpy(req_info.class_name, class_item->valuestring,
+                sizeof(req_info.class_name) - 1);
+
+    cJSON_Delete(root);
+
+    if (req_info.mssv[0] == '\0' ||
+        req_info.name[0] == '\0' ||
+        req_info.class_name[0] == '\0')
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"missing fields\"}");
+        return ESP_FAIL;
+    }
+
+    esp_err_t err = app_update_member(&req_info);
+    if (err == ESP_OK)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"success\"}");
+        return ESP_OK;
+    }
+    else
+    {
+        ESP_LOGE(TAG, "app_update_member failed: %s", esp_err_to_name(err));
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"update failed\"}");
+        return ESP_FAIL;
+    }
+}
+
+static esp_err_t auth_change_password_handler(httpd_req_t *req)
+{
+    if (!web_auth_check(req))
+    {
         return ESP_OK;
     }
 
-    // 2) Clear all data from Google Apps Script
-    ESP_LOGI(TAG, "Clearing all members from Google Sheets");
-    esp_err_t http_err = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
-    if (http_err != ESP_OK)
+    set_no_cache(req);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+
+    int total = req->content_len;
+    if (total <= 0 || total > 512)
     {
-        ESP_LOGE(TAG, "Failed to init HTTP client: %s", esp_err_to_name(http_err));
-        send_text(req, 500, "Failed to connect to server");
-        return ESP_OK;
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"bad body\"}");
+        return ESP_FAIL;
     }
 
-    // Create empty request JSON
-    cJSON *empty_json = cJSON_CreateObject();
-    cJSON_AddStringToObject(empty_json, "action", "empty");
-
-    char *json_string = cJSON_Print(empty_json);
-    cJSON_Delete(empty_json);
-
-    if (!json_string)
+    char *body = malloc(total + 1);
+    if (!body)
     {
-        http_client_cleanup();
-        send_text(req, 500, "JSON creation failed");
-        return ESP_OK;
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"no mem\"}");
+        return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "Sending empty request to GAS: %s", json_string);
-    http_err = http_client_post(json_string);
-    free(json_string);
-    http_client_cleanup();
-
-    if (http_err != ESP_OK)
+    int rec = 0;
+    while (rec < total)
     {
-        ESP_LOGE(TAG, "HTTP POST to GAS failed: %s", esp_err_to_name(http_err));
-        send_text(req, 500, "Failed to clear database");
-        return ESP_OK;
+        int r = httpd_req_recv(req, body + rec, total - rec);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT)
+        {
+            continue;
+        }
+        if (r <= 0)
+        {
+            free(body);
+            httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"recv error\"}");
+            return ESP_FAIL;
+        }
+        rec += r;
+    }
+    body[rec] = '\0';
+
+    ESP_LOGI(TAG, "change_password body: %s", body);
+
+    cJSON *root = cJSON_Parse(body);
+    free(body);
+    if (!root)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"invalid json\"}");
+        return ESP_FAIL;
     }
 
-    ESP_LOGI(TAG, "All members deleted successfully");
-    send_text(req, 200, "All members deleted successfully");
-    return ESP_OK;
+    cJSON *old_item = cJSON_GetObjectItem(root, "old");
+    cJSON *new_item = cJSON_GetObjectItem(root, "new");
+
+    const char *old_pass = cJSON_IsString(old_item) ? old_item->valuestring : NULL;
+    const char *new_pass = cJSON_IsString(new_item) ? new_item->valuestring : NULL;
+
+    if (!old_pass || !new_pass)
+    {
+        cJSON_Delete(root);
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"missing fields\"}");
+        return ESP_FAIL;
+    }
+
+    esp_err_t err = web_auth_change_password(old_pass, new_pass);
+    cJSON_Delete(root);
+
+    if (err == ESP_OK)
+    {
+        // Sau khi đổi pass, các request tiếp theo với pass cũ sẽ bị 401 → browser hỏi lại pass mới
+        httpd_resp_sendstr(req, "{\"status\":\"success\"}");
+        return ESP_OK;
+    }
+    else if (err == ESP_ERR_INVALID_ARG)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"wrong_old_pass_or_invalid\"}");
+        return ESP_FAIL;
+    }
+    else if (err == ESP_ERR_INVALID_SIZE)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"new_pass_too_long_or_empty\"}");
+        return ESP_FAIL;
+    }
+    else
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"nvs_error\"}");
+        return ESP_FAIL;
+    }
+}
+
+static esp_err_t sync_handler(httpd_req_t *req)
+{
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK; // chưa login
+    }
+
+    set_no_cache(req);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+
+    // Nếu front-end có gửi body (dù là "{}") thì đọc bỏ để không ảnh hưởng request sau
+    int total = req->content_len;
+    while (total > 0)
+    {
+        char tmp[64];
+        int r = httpd_req_recv(req, tmp, sizeof(tmp));
+        if (r == HTTPD_SOCK_ERR_TIMEOUT)
+            continue;
+        if (r <= 0)
+            break;
+        total -= r;
+    }
+
+    esp_err_t err = sync_service_force_now();
+    if (err == ESP_OK)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"success\"}");
+        return ESP_OK;
+    }
+    else if (err == ESP_ERR_INVALID_STATE)
+    {
+        // đang sync rồi, tránh double-click
+        httpd_resp_sendstr(req, "{\"status\":\"busy\"}");
+        return ESP_OK;
+    }
+    else
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\"}");
+        return ESP_FAIL;
+    }
 }

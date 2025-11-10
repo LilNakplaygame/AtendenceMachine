@@ -6,6 +6,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/event_groups.h"
 #include "driver/gpio.h"
 
 #define AS608_UART_NUM UART_NUM_2
@@ -22,9 +23,16 @@
 #define AS608_UART_RX_PIN 16
 #define AS608_UART_BAUDRATE 115200
 #define AS608_UART_BUF_SIZE 1024
+#define AS608_IRQ_PIN 27
 
-// AS608 interrupt pin
-#define AS608_IRQ_PIN GPIO_NUM_27
+// AS608 event bits
+#define BIT_AS608_FINGER_DETECTED (1 << 0)
+
+#define AS608_SEARCH_TIMEOUT_MS 4000
+
+#define AS608_ENROLL_TIMEOUT_MS 15000
+#define AS608_ENROLL_FINGER_TIMEOUT_MS 7000 // 7 giây cho mỗi lần đặt ngón tay
+#define AS608_ENROLL_MAX_RETRIES 3
 
 typedef struct
 {
@@ -32,11 +40,16 @@ typedef struct
     uint16_t score;
 } finger_data_t;
 
-// Singleton-style init using predefined macros (AS608_SEC_LEVEL, AS608_ADDR, AS608_DATA_PACKET_SIZE, AS608_BAUD_SETTTING)
-void as608_init(void); // Updated to reflect new signature without parameters
+esp_err_t as608_session_begin(TickType_t timeout_ticks);
+void as608_session_end(void);
+void as608_register_notify_task(TaskHandle_t t);
+bool as608_wait_irq(uint32_t timeout_ms);
+
+esp_err_t as608_init(void);
 esp_err_t as608_do_enroll(uint16_t *id_out);
 esp_err_t as608_do_search(finger_data_t *out);
 esp_err_t as608_do_empty(void);
-esp_err_t as608_delete_finger(uint16_t finger_id);
+esp_err_t as608_delete_fingerprint(uint16_t finger_id);
+esp_err_t as608_find_empty_slot(uint16_t *finger_id);
 
 #endif

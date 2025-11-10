@@ -260,14 +260,20 @@ img {
 }
 
 #loader {
-  position: absolute;
-  width: 100%;
-  height: 150%;
+  position: fixed;
+  /* phủ toàn màn hình */
+  inset: 0;
+  /* top/right/bottom/left: 0 */
   display: none;
+  /* showLoader(true) -> flex */
   justify-content: center;
   align-items: center;
-  background-color: #317b8d65;
+  background-color: rgba(49, 123, 141, .40);
+  /* overlay mờ */
+  z-index: 10000;
+  /* cao hơn .modal (9999) */
 }
+
 
 #debuger {
   position: absolute;
@@ -466,4 +472,104 @@ input:checked+.slider:before {
 
 .btn-delete-member:hover {
   background: #cc0000;
+}
+
+.modal-actions.single {
+  justify-content: center;
+}
+
+.modal-dialog-list {
+  max-width: 900px;
+  /* nới ngang */
+  width: 80%;
+  padding: 24px;
+}
+
+/* Bảng trong modal LIST */
+.modal-dialog-list .table-members {
+  margin: 0 auto;
+  /* căn giữa theo chiều ngang */
+  width: 100%;
+  /* chiếm hết chiều rộng modal */
+  border-collapse: collapse;
+}
+
+/* Ghi đè lại rule table cũ cho bảng members */
+.table-members {
+  margin-left: 0;
+  /* không bị lệch trái */
+}
+
+.modal-dialog-list .table-members th,
+.modal-dialog-list .table-members td {
+  padding: 10px 16px;
+  /* giảm từ 20px xuống 10px cho đỡ cao */
+  vertical-align: middle;
+  /* nội dung nằm giữa theo chiều dọc */
+}
+
+/* ===== Members list modal ===== */
+
+.modal-dialog-list {
+  max-width: 90%;
+  width: 90%;
+}
+
+.table-members {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table-members th,
+.table-members td {
+  padding: 16px 20px;
+  text-align: left;
+  border-bottom: 1px solid #eee;
+}
+
+.table-members thead th {
+  font-weight: 600;
+}
+
+/* Nút Delete (m đã có, để đảm bảo) */
+.btn-delete-member {
+  background: #ff4444;
+  color: #fff;
+  border: none;
+  padding: 6px 14px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  margin-left: 6px;
+}
+
+.btn-delete-member:hover {
+  background: #cc0000;
+}
+
+/* Nút Update màu vàng */
+.btn-update-member {
+  background: #ffc107;
+  color: #333;
+  border: none;
+  padding: 6px 14px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  margin-right: 6px;
+}
+
+.btn-update-member:hover {
+  background: #e0a800;
+}
+
+.btn-update-member {
+  display: inline-block;
+  /* phần còn lại giữ nguyên */
+}
+
+input[readonly] {
+  background-color: #f3f4f6;
+  color: #6b7280;
+  cursor: not-allowed;
 }

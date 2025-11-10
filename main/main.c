@@ -1,38 +1,65 @@
-#include "pn532.h"
+#include <stdio.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "nvs_flash.h"
+#include "mdns.h"
+#include "mywifi.h"
+#include "http_server.h"
+#include "mdns_helper.h"
+#include "time_sync.h"
+#include "gpio.h"
+#include "app_logic.h"
+#include "http_client.h"
+#include "cJSON.h"
+#include "sync_service.h"
+#include "time_sync.h"
+#include "as608.h"
 
 static const char *TAG = "MAIN";
 
-int app_main(void)
+void app_main(void)
 {
-    ESP_LOGI(TAG, "Initializing PN532 NFC reader...");
+    time_sync_init();
+    app_logic_init();
+    sync_service_init();
+    wifi_init();
+    wifi_connect_blocking(15000);
 
-    // Khởi tạo PN532
-    esp_err_t ret = pn532_i2c_init();
-    if (ret != ESP_OK)
+    esp_err_t err = mdns_start_once();
+
+    if (err == ESP_OK)
     {
-        ESP_LOGE(TAG, "Failed to initialize PN532: %s", esp_err_to_name(ret));
-        ESP_LOGE(TAG, "Please check hardware connections and try again");
-        return -1;
+        // Quảng bá HTTP server luôn (ví dụ port 80)
+        mdns_advertise_service_http(80);
     }
 
-    // Đợi thêm thời gian sau khi init thành công
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    // Đọc phiên bản firmware
-    uint32_t ver;
-    ret = pn532_i2c_get_firmware_version(&ver);
-    if (ret != ESP_OK)
+    // 5. Khởi động HTTP Server - Sử dụng start_webserver
+    esp_err_t server_err = start_webserver(); // ← Đúng kiểu esp_err_t
+    if (server_err == ESP_OK)                 // ← Check esp_err_t thay vì NULL
     {
-        ESP_LOGE(TAG, "Failed to get firmware version: %s", esp_err_to_name(ret));
-        ESP_LOGE(TAG, "PN532 may be connected but not responding properly");
-        return -1;
+        ESP_LOGI(TAG, " HTTP Server started");
+
+        // Hiển thị thông tin kết nối
+        char ssid[33] = {0};
+        char ip[16] = {0};
+        Get_SSID(ssid, sizeof(ssid));
+        Get_IP(ip, sizeof(ip));
+
+        ESP_LOGI(TAG, "========================================");
+        ESP_LOGI(TAG, "Access Points:");
+        ESP_LOGI(TAG, "  AP Mode: http://192.168.4.1");
+        if (strlen(ssid) > 0)
+        {
+            ESP_LOGI(TAG, "  STA Mode (WiFi: %s): http://%s", ssid, ip);
+        }
+        ESP_LOGI(TAG, "  mDNS: http://attendance-device.local");
+        ESP_LOGI(TAG, "========================================");
     }
-
-    ESP_LOGI(TAG, "PN532 Firmware version: %d.%d", (int)((ver >> 16) & 0xFF), (int)((ver >> 8) & 0xFF));
-    ESP_LOGI(TAG, "NFC reader initialized successfully!");
-
-    return 0;
+    else
+    {
+        ESP_LOGE(TAG, "[✗] HTTP Server failed: %s", esp_err_to_name(server_err));
+    }
+    vTaskDelay(pdMS_TO_TICKS(10000));
 }

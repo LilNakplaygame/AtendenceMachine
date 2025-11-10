@@ -1,153 +1,282 @@
 #include "gpio.h"
 #include "esp_log.h"
 
-static const char *TAG = "GPIO";
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
 
-QueueHandle_t gpio_evt_queue = NULL;
+static const char *TAG = "APP_GPIO";
 
-static void IRAM_ATTR gpio_isr_handle(void *arg)
+/* ========= Kiểu event cho nút ========= */
+typedef enum
 {
-    gpio_event_t evt;
-    evt.pin = (uint32_t)(uintptr_t)arg;
+    BUTTON_EVT_PRESS,
+    BUTTON_EVT_RELEASE,
+    BUTTON_EVT_LONG_TIMEOUT
+} button_evt_type_t;
 
-    if (evt.pin == AS608_IRQ_PIN)
-    {
-        evt.type = EVT_AS608;
-    }
-    else if (evt.pin == WIFI_WAKE_SYNC_PIN)
-    {
-        evt.type = EVT_WIFI_WAKE_SYNC;
-    }
-    else if (evt.pin == EMPTY_PIN)
-    {
-        evt.type = EVT_EMPTY;
-    }
-    else if (evt.pin == PN532_IRQ_PIN)
-    {
-        evt.type = EVT_PN532;
-    }
-    else
-    {
-        return; // Unknown pin, ignore
-    }
+typedef struct
+{
+    button_evt_type_t type;
+} button_evt_t;
+
+/* ========= Static state ========= */
+static QueueHandle_t s_button_evt_queue = NULL;
+static esp_timer_handle_t s_button_long_timer = NULL;
+static bool s_button_pressed = false;
+static bool s_long_fired = false;
+
+static gpio_button_short_press_cb_t s_short_press_cb = NULL;
+static gpio_button_long_press_cb_t s_long_press_cb = NULL;
+
+static bool s_isr_service_installed = false;
+static TaskHandle_t s_button_task_handle = NULL;
+static TickType_t s_last_edge_tick = 0; // cho debounce
+
+/* ========= Internal helpers ========= */
+
+bool gpio_button_is_pressed(void)
+{
+    int level = gpio_get_level(WAKE_BUTTON_GPIO);
+    // Nút kéo xuống GND khi nhấn: nhấn = 0
+    return (level == 0);
+}
+
+/* ISR: chỉ đẩy event vào queue */
+static void IRAM_ATTR button_isr_handler(void *arg)
+{
+    int level = gpio_get_level(WAKE_BUTTON_GPIO);
+    button_evt_t evt;
+
+    evt.type = (level == 0) ? BUTTON_EVT_PRESS : BUTTON_EVT_RELEASE;
 
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-    xQueueSendFromISR(gpio_evt_queue, &evt, &xHigherPriorityTaskWoken);
-    if (xHigherPriorityTaskWoken == pdTRUE)
+    if (s_button_evt_queue)
+    {
+        xQueueSendFromISR(s_button_evt_queue, &evt, &xHigherPriorityTaskWoken);
+    }
+
+    if (xHigherPriorityTaskWoken)
     {
         portYIELD_FROM_ISR();
     }
 }
 
-void gpio_init(void)
+/* Timer: hết BUTTON_LONG_MS nếu vẫn còn nhấn */
+static void button_long_timer_cb(void *arg)
 {
-    esp_err_t ret;
-
-    // Create GPIO event queue
-    gpio_evt_queue = xQueueCreate(10, sizeof(gpio_event_t));
-    if (!gpio_evt_queue)
+    button_evt_t evt = {.type = BUTTON_EVT_LONG_TIMEOUT};
+    if (s_button_evt_queue)
     {
-        ESP_LOGE(TAG, "Failed to create GPIO event queue");
-        return;
+        xQueueSend(s_button_evt_queue, &evt, 0); // non-blocking
     }
-    ESP_LOGI(TAG, "GPIO event queue created successfully");
+}
 
-    // Configure AS608 interrupt pin (finger detection)
-    gpio_config_t as608_interrupt_cfg = {
-        .pin_bit_mask = 1ULL << AS608_IRQ_PIN,
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_ENABLE,
-        .intr_type = GPIO_INTR_POSEDGE};
-    ret = gpio_config(&as608_interrupt_cfg);
-    if (ret != ESP_OK)
+/* Task xử lý event + debounce + short/long press */
+static void button_event_task(void *arg)
+{
+    button_evt_t evt;
+    ESP_LOGI(TAG, "button_event_task started, long-press=%d ms, debounce=%d ms",
+             BUTTON_LONG_MS, BUTTON_DEBOUNCE_MS);
+
+    while (1)
     {
-        ESP_LOGE(TAG, "Failed to configure AS608 interrupt pin: %s", esp_err_to_name(ret));
-        return;
+        if (xQueueReceive(s_button_evt_queue, &evt, portMAX_DELAY) != pdTRUE)
+        {
+            continue;
+        }
+
+        // Debounce theo thời gian
+        TickType_t now = xTaskGetTickCount();
+        uint32_t diff_ms = (now - s_last_edge_tick) * portTICK_PERIOD_MS;
+        if (diff_ms < BUTTON_DEBOUNCE_MS && evt.type != BUTTON_EVT_LONG_TIMEOUT)
+        {
+            // Bỏ qua PRESS/RELEASE đến quá sát nhau (bounce)
+            continue;
+        }
+        s_last_edge_tick = now;
+
+        switch (evt.type)
+        {
+        case BUTTON_EVT_PRESS:
+            ESP_LOGD(TAG, "BUTTON: PRESS");
+            s_button_pressed = true;
+            s_long_fired = false;
+
+            if (s_button_long_timer)
+            {
+                esp_timer_stop(s_button_long_timer); // cho chắc
+                esp_timer_start_once(s_button_long_timer,
+                                     (uint64_t)BUTTON_LONG_MS * 1000ULL);
+            }
+            break;
+
+        case BUTTON_EVT_RELEASE:
+            ESP_LOGD(TAG, "BUTTON: RELEASE");
+            s_button_pressed = false;
+
+            if (s_button_long_timer)
+            {
+                esp_timer_stop(s_button_long_timer);
+            }
+
+            // Nếu chưa long-press -> đây là short press
+            if (!s_long_fired && s_short_press_cb)
+            {
+                ESP_LOGI(TAG, "BUTTON: SHORT PRESS");
+                s_short_press_cb();
+            }
+            break;
+
+        case BUTTON_EVT_LONG_TIMEOUT:
+            if (s_button_pressed && !s_long_fired)
+            {
+                s_long_fired = true;
+                ESP_LOGI(TAG, "BUTTON: LONG PRESS detected (%d ms)", BUTTON_LONG_MS);
+
+                if (s_long_press_cb)
+                {
+                    s_long_press_cb();
+                }
+            }
+            break;
+
+        default:
+            break;
+        }
+    }
+}
+
+/* ========= Public API ========= */
+
+esp_err_t gpio_button_init(void)
+{
+    esp_err_t err;
+
+    // Không init lại nhiều lần
+    if (s_button_task_handle != NULL)
+    {
+        ESP_LOGW(TAG, "gpio_button_init called multiple times, ignoring");
+        return ESP_OK;
     }
 
-    // Configure WiFi wake sync pin
-    gpio_config_t wifi_wake_cfg = {
-        .pin_bit_mask = 1ULL << WIFI_WAKE_SYNC_PIN,
+    // 1) Cấu hình GPIO input + pull-up (nút kéo xuống GND)
+    gpio_config_t io_conf = {
+        .pin_bit_mask = 1ULL << WAKE_BUTTON_GPIO,
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_NEGEDGE};
-    ret = gpio_config(&wifi_wake_cfg);
-    if (ret != ESP_OK)
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+
+    err = gpio_config(&io_conf);
+    if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "Failed to configure WiFi wake pin: %s", esp_err_to_name(ret));
-        return;
+        ESP_LOGE(TAG, "gpio_config failed for GPIO %d: %s",
+                 WAKE_BUTTON_GPIO, esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "Button GPIO %d initialized (input + pull-up)", WAKE_BUTTON_GPIO);
+
+    // 2) Tạo queue
+    if (!s_button_evt_queue)
+    {
+        s_button_evt_queue = xQueueCreate(10, sizeof(button_evt_t));
+        if (!s_button_evt_queue)
+        {
+            ESP_LOGE(TAG, "Failed to create button event queue");
+            return ESP_ERR_NO_MEM;
+        }
     }
 
-    // Configure empty button pin
-    gpio_config_t empty_cfg = {
-        .pin_bit_mask = 1ULL << EMPTY_PIN,
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_NEGEDGE};
-    ret = gpio_config(&empty_cfg);
-    if (ret != ESP_OK)
+    // 3) Tạo timer long-press
+    if (!s_button_long_timer)
     {
-        ESP_LOGE(TAG, "Failed to configure empty button pin: %s", esp_err_to_name(ret));
-        return;
+        const esp_timer_create_args_t targs = {
+            .callback = button_long_timer_cb,
+            .arg = NULL,
+            .name = "btn_long"};
+        err = esp_timer_create(&targs, &s_button_long_timer);
+        if (err != ESP_OK)
+        {
+            ESP_LOGE(TAG, "esp_timer_create failed: %s", esp_err_to_name(err));
+            return err;
+        }
     }
 
-    // Configure PN532 interrupt pin
-    gpio_config_t pn532_interrupt_cfg = {
-        .pin_bit_mask = 1ULL << PN532_IRQ_PIN,
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_ENABLE,
-        .intr_type = GPIO_INTR_POSEDGE};
-    ret = gpio_config(&pn532_interrupt_cfg);
-    if (ret != ESP_OK)
+    // 4) Cài ISR service (chỉ 1 lần)
+    if (!s_isr_service_installed)
     {
-        ESP_LOGE(TAG, "Failed to configure PN532 interrupt pin: %s", esp_err_to_name(ret));
-        return;
+        err = gpio_install_isr_service(0);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
+        {
+            ESP_LOGE(TAG, "gpio_install_isr_service failed: %s", esp_err_to_name(err));
+            return err;
+        }
+        s_isr_service_installed = true;
     }
 
-    // Install GPIO ISR service
-    ret = gpio_install_isr_service(0);
-    if (ret != ESP_OK)
+    // 5) Bật interrupt cạnh cho chân nút
+    err = gpio_set_intr_type(WAKE_BUTTON_GPIO, GPIO_INTR_ANYEDGE);
+    if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "Failed to install GPIO ISR service: %s", esp_err_to_name(ret));
-        return;
+        ESP_LOGE(TAG, "gpio_set_intr_type failed: %s", esp_err_to_name(err));
+        return err;
     }
 
-    // Add ISR handlers for each pin
-    ret = gpio_isr_handler_add(AS608_IRQ_PIN, gpio_isr_handle, (void *)(uintptr_t)AS608_IRQ_PIN);
-    if (ret != ESP_OK)
+    err = gpio_isr_handler_add(WAKE_BUTTON_GPIO, button_isr_handler, NULL);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
     {
-        ESP_LOGE(TAG, "Failed to add AS608 ISR handler: %s", esp_err_to_name(ret));
-        return;
+        ESP_LOGE(TAG, "gpio_isr_handler_add failed: %s", esp_err_to_name(err));
+        return err;
     }
 
-    ret = gpio_isr_handler_add(WIFI_WAKE_SYNC_PIN, gpio_isr_handle, (void *)(uintptr_t)WIFI_WAKE_SYNC_PIN);
-    if (ret != ESP_OK)
+    // 6) Tạo task xử lý event
+    if (!s_button_task_handle)
     {
-        ESP_LOGE(TAG, "Failed to add WiFi wake ISR handler: %s", esp_err_to_name(ret));
-        return;
+        BaseType_t ok = xTaskCreate(
+            button_event_task,
+            "button_event_task",
+            4096,
+            NULL,
+            5,
+            &s_button_task_handle);
+        if (ok != pdPASS)
+        {
+            ESP_LOGE(TAG, "Failed to create button_event_task");
+            s_button_task_handle = NULL;
+            return ESP_FAIL;
+        }
     }
 
-    ret = gpio_isr_handler_add(EMPTY_PIN, gpio_isr_handle, (void *)(uintptr_t)EMPTY_PIN);
-    if (ret != ESP_OK)
+    ESP_LOGI(TAG, "gpio_button_init done");
+    return ESP_OK;
+}
+
+esp_err_t gpio_enable_ext0_wakeup_on_button(void)
+{
+    // EXT0 wakeup: wake khi GPIO = LOW (nút nhấn)
+    esp_err_t err = esp_sleep_enable_ext0_wakeup(WAKE_BUTTON_GPIO, 0);
+    if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "Failed to add empty button ISR handler: %s", esp_err_to_name(ret));
-        return;
+        ESP_LOGE(TAG, "esp_sleep_enable_ext0_wakeup failed for GPIO %d: %s",
+                 WAKE_BUTTON_GPIO, esp_err_to_name(err));
+        return err;
     }
 
-    ret = gpio_isr_handler_add(PN532_IRQ_PIN, gpio_isr_handle, (void *)(uintptr_t)PN532_IRQ_PIN);
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Failed to add PN532 ISR handler: %s", esp_err_to_name(ret));
-        return;
-    }
+    ESP_LOGI(TAG,
+             "EXT0 wakeup enabled on GPIO %d (wake when level=0 / button pressed)",
+             WAKE_BUTTON_GPIO);
+    return ESP_OK;
+}
 
-    ESP_LOGI(TAG, "All GPIO pins configured successfully:");
-    ESP_LOGI(TAG, "  AS608 IRQ: GPIO_%d", AS608_IRQ_PIN);
-    ESP_LOGI(TAG, "  WiFi Wake: GPIO_%d", WIFI_WAKE_SYNC_PIN);
-    ESP_LOGI(TAG, "  Empty Button: GPIO_%d", EMPTY_PIN);
-    ESP_LOGI(TAG, "  PN532 IRQ: GPIO_%d", PN532_IRQ_PIN);
+void gpio_button_set_short_press_callback(gpio_button_short_press_cb_t cb)
+{
+    s_short_press_cb = cb;
+}
+
+void gpio_button_set_long_press_callback(gpio_button_long_press_cb_t cb)
+{
+    s_long_press_cb = cb;
 }
