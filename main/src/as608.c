@@ -54,6 +54,9 @@
 #define AS608_TIMEOUT_SLOW 3000
 #define AS608_TIMEOUT_VERY_SLOW 7000
 
+#define AS608_SEARCH_TIMEOUT_MS PORTMAXDELAY
+#define AS608_ENROLL_TIMEOUT_MS 15000
+
 #define CHECK(call_)             \
     do                           \
     {                            \
@@ -820,10 +823,6 @@ esp_err_t as608_do_enroll(uint16_t *id_out)
     if (!id_out)
         return ESP_ERR_INVALID_ARG;
 
-    // ✅ THÊM: Bắt đầu đếm thời gian tổng
-    uint64_t start_time = esp_timer_get_time() / 1000ULL; // milliseconds
-    uint32_t total_timeout = AS608_ENROLL_TIMEOUT_MS;     // 15 giây
-
     if (as608_session_begin(pdMS_TO_TICKS(1000)) != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to acquire AS608 session");
@@ -844,40 +843,18 @@ esp_err_t as608_do_enroll(uint16_t *id_out)
     ESP_LOGI(TAG, "Found empty slot: %u", finger_id);
     ESP_LOGI(TAG, "========================================");
     ESP_LOGI(TAG, "👆 FINGERPRINT ENROLLMENT");
-    ESP_LOGI(TAG, "⏱️  Total timeout: %lu seconds", (unsigned long)total_timeout / 1000);
     ESP_LOGI(TAG, "========================================");
 
-    // ========================================
-    // STEP 1: Quét ngón tay lần 1
-    // ========================================
-    ESP_LOGI(TAG, "Place finger #1 on sensor...");
+    ESP_LOGI(TAG, "Place finger on sensor...");
 
-    for (int retry = 0; retry < AS608_ENROLL_MAX_RETRIES; retry++)
+    if (!as608_wait_irq(AS608_ENROLL_TIMEOUT_MS))
     {
-        // ✅ Check timeout tổng
-        uint64_t elapsed = (esp_timer_get_time() / 1000ULL) - start_time;
-        if (elapsed >= total_timeout)
-        {
-            ESP_LOGE(TAG, "Total timeout reached (%lu seconds)", (unsigned long)total_timeout / 1000);
-            as608_session_end();
-            return ESP_ERR_TIMEOUT;
-        }
-
-        // uint32_t remaining = total_timeout - (uint32_t)elapsed;
-        ret = as608_get_image();
-        if (ret == ESP_OK)
-        {
-            ESP_LOGI(TAG, "✅ Image captured (attempt %d)", retry + 1);
-            break;
-        }
-
-        if (retry < AS608_ENROLL_MAX_RETRIES - 1)
-        {
-            ESP_LOGW(TAG, "⚠️ Retry %d/%d...", retry + 1, AS608_ENROLL_MAX_RETRIES);
-            vTaskDelay(pdMS_TO_TICKS(1000));
-        }
+        ESP_LOGE(TAG, "Timeout: No finger detected in 15 seconds");
+        as608_session_end();
+        return ESP_ERR_TIMEOUT;
     }
-
+    ESP_LOGI(TAG, "✅ Finger detected!");
+    ret = as608_get_image();
     if (ret != ESP_OK)
     {
         ESP_LOGE(TAG, "❌ Failed to capture image #1");
@@ -893,45 +870,10 @@ esp_err_t as608_do_enroll(uint16_t *id_out)
         return ret;
     }
 
-    // ========================================
-    // STEP 2: Nhấc ngón tay
-    // ========================================
-    ESP_LOGI(TAG, "Remove finger...");
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    // ========================================
-    // STEP 3: Quét ngón tay lần 2
-    // ========================================
-    ESP_LOGI(TAG, "Place finger #2 on sensor...");
-
-    for (int retry = 0; retry < AS608_ENROLL_MAX_RETRIES; retry++)
-    {
-        // ✅ Check timeout tổng
-        uint64_t elapsed = (esp_timer_get_time() / 1000ULL) - start_time;
-        if (elapsed >= total_timeout)
-        {
-            ESP_LOGE(TAG, "❌ Total timeout reached (%lu seconds)", total_timeout / 1000);
-            as608_session_end();
-            return ESP_ERR_TIMEOUT;
-        }
-        ESP_LOGE(TAG, "❌ Total timeout reached (%lu seconds)", (unsigned long)(total_timeout / 1000));
-        ret = as608_get_image();
-        if (ret == ESP_OK)
-        {
-            ESP_LOGI(TAG, "✅ Image captured (attempt %d)", retry + 1);
-            break;
-        }
-
-        if (retry < AS608_ENROLL_MAX_RETRIES - 1)
-        {
-            ESP_LOGW(TAG, "⚠️ Retry %d/%d...", retry + 1, AS608_ENROLL_MAX_RETRIES);
-            vTaskDelay(pdMS_TO_TICKS(1000));
-        }
-    }
-
+    ret = as608_get_image();
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "❌ Failed to capture image #2");
+        ESP_LOGE(TAG, "❌ Failed to capture image #1");
         as608_session_end();
         return ret;
     }
@@ -939,14 +881,11 @@ esp_err_t as608_do_enroll(uint16_t *id_out)
     ret = as608_image2Tz(2);
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "❌ Failed to generate character file #2");
+        ESP_LOGE(TAG, "❌ Failed to generate character file #1");
         as608_session_end();
         return ret;
     }
 
-    // ========================================
-    // STEP 4: Tạo model và lưu
-    // ========================================
     ret = as608_regModel();
     if (ret != ESP_OK)
     {
@@ -966,11 +905,9 @@ esp_err_t as608_do_enroll(uint16_t *id_out)
     *id_out = finger_id;
     as608_session_end();
 
-    uint64_t total_elapsed = (esp_timer_get_time() / 1000ULL) - start_time;
     ESP_LOGI(TAG, "========================================");
     ESP_LOGI(TAG, "✅ Enrollment successful!");
     ESP_LOGI(TAG, "Finger ID: %u", finger_id);
-    ESP_LOGI(TAG, "Time taken: %.1f seconds", total_elapsed / 1000.0f);
     ESP_LOGI(TAG, "========================================");
 
     return ESP_OK;
@@ -981,7 +918,7 @@ esp_err_t as608_do_search(finger_data_t *out)
     if (!out)
         return ESP_ERR_INVALID_ARG;
 
-    if (!as608_wait_irq(portMAX_DELAY))
+    if (!as608_wait_irq(AS608_SEARCH_TIMEOUT_MS))
     {
         return ESP_ERR_TIMEOUT;
     }

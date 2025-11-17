@@ -172,7 +172,6 @@ bool web_auth_check(httpd_req_t *req)
         return false;
     }
 
-    // OK
     return true;
 }
 

@@ -12,17 +12,25 @@
 #include "web_auth.h"
 #include "sync_service.h"
 #include "web_portal.h"
+#include "nvs.h"
+#include "http_client.h"
+#include "lwip/sockets.h"
+#include "esp_timer.h"
+
+#define IP_LOCK_TIMEOUT 300
 
 static const char *TAG = "HTTP_SERVER";
 
 static httpd_handle_t s_server = NULL;
 
-// Forward declarations
 static esp_err_t enroll_post_handler(httpd_req_t *req);
 static esp_err_t members_list_handler(httpd_req_t *req);
 static esp_err_t members_delete_handler(httpd_req_t *req);
 static esp_err_t members_update_handler(httpd_req_t *req);
 static esp_err_t sync_handler(httpd_req_t *req);
+static esp_err_t config_gas_url_handler(httpd_req_t *req);
+static esp_err_t settings_handler(httpd_req_t *req);
+static esp_err_t settings_change_password_handler(httpd_req_t *req);
 
 extern const uint8_t wifi_manager_html_start[] asm("_binary_wifi_manager_html_start");
 extern const uint8_t wifi_manager_html_end[] asm("_binary_wifi_manager_html_end");
@@ -32,6 +40,65 @@ extern const uint8_t style_css_start[] asm("_binary_style_css_start");
 extern const uint8_t style_css_end[] asm("_binary_style_css_end");
 extern const uint8_t favicon_icon_start[] asm("_binary_favicon_ico_start");
 extern const uint8_t favicon_icon_end[] asm("_binary_favicon_ico_end");
+extern const uint8_t settings_html_start[] asm("_binary_settings_html_start");
+extern const uint8_t settings_html_end[] asm("_binary_settings_html_end");
+
+static uint32_t s_active_ip = 0;
+static int64_t s_active_ts = 0;
+
+static bool http_check_operator(httpd_req_t *req)
+{
+    int sock = httpd_req_to_sockfd(req);
+
+    struct sockaddr_in addr;
+    socklen_t addr_len = sizeof(addr);
+    if (getpeername(sock, (struct sockaddr *)&addr, &addr_len) < 0)
+    {
+        ESP_LOGW(TAG, "getpeername failed");
+        return false;
+    }
+
+    uint32_t ip4 = addr.sin_addr.s_addr; // IPv4, network order
+
+    int64_t now_us = esp_timer_get_time();
+    int64_t now_s = now_us / 1000000;
+
+    if (s_active_ip != 0 && (now_s - s_active_ts) > IP_LOCK_TIMEOUT)
+    {
+        ESP_LOGW(TAG, "Operator lock timeout, clear");
+        s_active_ip = 0;
+    }
+
+    if (s_active_ip == 0)
+    {
+        s_active_ip = ip4;
+        s_active_ts = now_s;
+        ESP_LOGI(TAG, "Lock operator to IP=0x%08x", (unsigned)ip4);
+        return true;
+    }
+
+    if (ip4 == s_active_ip)
+    {
+        // đúng IP đã lock → cho xài + update time
+        s_active_ts = now_s;
+        return true;
+    }
+
+    // IP khác → không cho
+    return false;
+}
+
+static bool http_guard_operator(httpd_req_t *req)
+{
+    if (!http_check_operator(req))
+    {
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"another_operator\"}");
+        return false;
+    }
+    return true;
+}
 
 static void set_no_cache(httpd_req_t *req)
 {
@@ -201,6 +268,10 @@ static esp_err_t cfgwifi_handler(httpd_req_t *req)
     {
         return ESP_OK; // chưa login → không kick
     }
+    if (!http_guard_operator(req))
+    {
+        return ESP_OK;
+    }
     set_no_cache(req);
     const int total = req->content_len;
     if (total <= 0 || total > 1024)
@@ -307,7 +378,7 @@ esp_err_t start_webserver(void)
         .method = HTTP_POST,
         .handler = cfgwifi_handler};
     httpd_uri_t uri_enroll = {
-        .uri = "/enroll",
+        .uri = "/members/enroll",
         .method = HTTP_POST,
         .handler = enroll_post_handler};
     httpd_uri_t uri_members_list = {
@@ -323,9 +394,21 @@ esp_err_t start_webserver(void)
         .method = HTTP_POST,
         .handler = members_update_handler};
     httpd_uri_t uri_sync = {
-        .uri = "/sync",
+        .uri = "/members/sync",
         .method = HTTP_POST,
         .handler = sync_handler};
+    httpd_uri_t uri_config_gas_url = {
+        .uri = "/members/url", // trùng với URL trên front-end
+        .method = HTTP_POST,
+        .handler = config_gas_url_handler};
+    httpd_uri_t uri_settings = {
+        .uri = "/settings",
+        .method = HTTP_GET,
+        .handler = settings_handler};
+    httpd_uri_t uri_change_pass = {
+        .uri = "/settings/change_password",
+        .method = HTTP_POST,
+        .handler = settings_change_password_handler};
 
     httpd_register_uri_handler(s_server, &uri_root);
     httpd_register_uri_handler(s_server, &uri_css);
@@ -339,6 +422,10 @@ esp_err_t start_webserver(void)
     httpd_register_uri_handler(s_server, &uri_members_delete);
     httpd_register_uri_handler(s_server, &uri_members_update);
     httpd_register_uri_handler(s_server, &uri_sync);
+    httpd_register_uri_handler(s_server, &uri_config_gas_url);
+    httpd_register_uri_handler(s_server, &uri_settings);
+    httpd_register_uri_handler(s_server, &uri_change_pass);
+
     ESP_LOGI(TAG, "All URI handlers registered successfully");
     return ESP_OK;
 }
@@ -379,6 +466,10 @@ esp_err_t enroll_post_handler(httpd_req_t *req)
 {
     web_portal_kick();
     if (!web_auth_check(req))
+    {
+        return ESP_OK;
+    }
+    if (!http_guard_operator(req))
     {
         return ESP_OK;
     }
@@ -488,6 +579,7 @@ esp_err_t members_list_handler(httpd_req_t *req)
     {
         return ESP_OK; // chưa login → không kick
     }
+
     ESP_LOGI(TAG, "members_list_handler called");
 
     set_no_cache(req);
@@ -527,6 +619,10 @@ esp_err_t members_delete_handler(httpd_req_t *req)
     if (!web_auth_check(req))
     {
         return ESP_OK; // chưa login → không kick
+    }
+    if (!http_guard_operator(req))
+    {
+        return ESP_OK;
     }
     ESP_LOGI(TAG, "members_delete_handler called");
 
@@ -619,6 +715,10 @@ static esp_err_t members_update_handler(httpd_req_t *req)
     {
         return ESP_OK;
     }
+    if (!http_guard_operator(req))
+    {
+        return ESP_OK;
+    }
     ESP_LOGI(TAG, "members_update_handler called");
 
     set_no_cache(req);
@@ -704,13 +804,35 @@ static esp_err_t members_update_handler(httpd_req_t *req)
     }
 }
 
-static esp_err_t auth_change_password_handler(httpd_req_t *req)
+static esp_err_t settings_handler(httpd_req_t *req)
 {
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK; // chưa login → không kick portal
+    }
+    if (!http_guard_operator(req))
+    {
+        return ESP_OK;
+    }
+    set_no_cache(req);
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req,
+                           (const char *)settings_html_start,
+                           settings_html_end - settings_html_start);
+}
+
+static esp_err_t settings_change_password_handler(httpd_req_t *req)
+{
+    web_portal_kick();
     if (!web_auth_check(req))
     {
         return ESP_OK;
     }
-
+    if (!http_guard_operator(req))
+    {
+        return ESP_OK;
+    }
     set_no_cache(req);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
 
@@ -819,7 +941,7 @@ static esp_err_t sync_handler(httpd_req_t *req)
         total -= r;
     }
 
-    esp_err_t err = sync_service_force_now();
+    esp_err_t err = sync_service();
     if (err == ESP_OK)
     {
         httpd_resp_sendstr(req, "{\"status\":\"success\"}");
@@ -836,4 +958,117 @@ static esp_err_t sync_handler(httpd_req_t *req)
         httpd_resp_sendstr(req, "{\"status\":\"fail\"}");
         return ESP_FAIL;
     }
+}
+
+static esp_err_t config_gas_url_handler(httpd_req_t *req)
+{
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        return ESP_OK;
+    }
+    if (!http_guard_operator(req))
+    {
+        return ESP_OK;
+    }
+    set_no_cache(req);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+
+    int total = req->content_len;
+    if (total <= 0 || total > 512)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"bad body\"}");
+        return ESP_FAIL;
+    }
+
+    char *body = malloc(total + 1);
+    if (!body)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"no mem\"}");
+        return ESP_ERR_NO_MEM;
+    }
+
+    int rec = 0;
+    while (rec < total)
+    {
+        int r = httpd_req_recv(req, body + rec, total - rec);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT)
+            continue;
+        if (r <= 0)
+        {
+            free(body);
+            httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"recv error\"}");
+            return ESP_FAIL;
+        }
+        rec += r;
+    }
+    body[rec] = '\0';
+
+    cJSON *root = cJSON_Parse(body);
+    free(body);
+    if (!root)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"invalid json\"}");
+        return ESP_FAIL;
+    }
+
+    cJSON *url_item = cJSON_GetObjectItem(root, "gas_url");
+    const char *url = cJSON_IsString(url_item) ? url_item->valuestring : NULL;
+    if (!url || !url[0])
+    {
+        cJSON_Delete(root);
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"missing gas_url\"}");
+        return ESP_FAIL;
+    }
+
+    esp_err_t err = http_client_update_url(url);
+    cJSON_Delete(root);
+
+    if (err == ESP_OK)
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"success\"}");
+        return ESP_OK;
+    }
+    else
+    {
+        httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"update_failed\"}");
+        return ESP_FAIL;
+    }
+}
+
+static esp_err_t deep_sleep_handler(httpd_req_t *req)
+{
+    web_portal_kick();
+    if (!web_auth_check(req))
+    {
+        // chưa login -> không làm gì
+        return ESP_OK;
+    }
+
+    set_no_cache(req);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+
+    // Đọc & bỏ body (nếu có) cho sạch socket giống sync_handler
+    int total = req->content_len;
+    while (total > 0)
+    {
+        char tmp[64];
+        int r = httpd_req_recv(req, tmp, sizeof(tmp));
+        if (r == HTTPD_SOCK_ERR_TIMEOUT)
+            continue;
+        if (r <= 0)
+            break;
+        total -= r;
+    }
+
+    // Trả response trước cho browser
+    httpd_resp_sendstr(req, "{\"status\":\"ok\"}");
+
+    // GỢI Ý: nên cho deep sleep chạy sau 1 task khác / delay 1 chút
+    // để response kịp gửi xong rồi mới tắt Wi-Fi.
+
+    vTaskDelay(pdMS_TO_TICKS(500));
+    deep_sleep_service();
+
+    return ESP_OK;
 }

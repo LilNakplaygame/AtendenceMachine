@@ -44,7 +44,7 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
     // ===== VALIDATE INPUT =====
     if (!request || request->name[0] == '\0' || request->student_id[0] == '\0')
     {
-        ESP_LOGE(TAG, "❌ Invalid input parameters");
+        ESP_LOGE(TAG, "Invalid input parameters");
         result->status = ENROLL_STATUS_INVALID_INPUT;
         return ESP_FAIL;
     }
@@ -165,24 +165,9 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
 
     // ✅ INIT → POST → CLEANUP trong 1 lần
     ESP_LOGI(TAG, "Initializing HTTP client...");
-    ret = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
-
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "❌ Failed to initialize HTTP client: %s", esp_err_to_name(ret));
-        free(json_str);
-        as608_delete_fingerprint(finger_id);
-        result->status = ENROLL_STATUS_SEND_FAILED;
-        return ret;
-    }
 
     ESP_LOGI(TAG, "Posting to GAS...");
     ret = http_client_post(json_str);
-
-    // ✅ Cleanup ngay sau khi POST (dù thành công hay thất bại)
-    http_client_cleanup();
-
-    free(json_str);
 
     ESP_LOGI(TAG, "HTTP POST result: 0x%X (%s)", ret, esp_err_to_name(ret));
 
@@ -196,11 +181,11 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
         return ret;
     }
 
-    ESP_LOGI(TAG, "✅ STEP 3 SUCCESS: Data sent to server");
+    ESP_LOGI(TAG, "STEP 3 SUCCESS: Data sent to server");
 
     ESP_LOGI(TAG, "");
     ESP_LOGI(TAG, "========================================");
-    ESP_LOGI(TAG, "✅✅✅ ENROLLMENT COMPLETED! ✅✅✅");
+    ESP_LOGI(TAG, "ENROLLMENT COMPLETED!");
     ESP_LOGI(TAG, "========================================");
     ESP_LOGI(TAG, "Name: %s", request->name);
     ESP_LOGI(TAG, "Student ID: %s", request->student_id);
@@ -208,12 +193,12 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
     ESP_LOGI(TAG, "Card UID: %s", result->card_uid);
     ESP_LOGI(TAG, "========================================");
 
-    ESP_LOGI(TAG, "⚠️ PLEASE REMOVE YOUR CARD NOW!");
+    ESP_LOGI(TAG, "PLEASE REMOVE YOUR CARD NOW!");
     ESP_LOGI(TAG, "Waiting 5 seconds for card removal...");
 
     vTaskDelay(pdMS_TO_TICKS(5000)); // Đợi 5 giây
 
-    ESP_LOGI(TAG, "✅ Card removal time completed");
+    ESP_LOGI(TAG, "Card removal time completed");
     ESP_LOGI(TAG, "System ready for attendance scanning");
 
     result->status = ENROLL_STATUS_SUCCESS;
@@ -222,32 +207,38 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
 
 void pn532_task(void *pvParameters)
 {
-    ESP_LOGI(TAG, "Card Scanner Ready - Waiting for cards...");
-    esp_err_t ret;
+    ESP_LOGI(TAG, "Card Scanner Ready - Waiting for Mifare 1K...");
 
-    for (;;)
+    while (1)
     {
         uint8_t uid[10] = {0};
         uint8_t uid_len = 0;
-
-        ret = mypn532_read_mifare_card(uid, &uid_len);
+        esp_err_t ret = mypn532_autopoll_read_mifare1k_uid(
+            uid, &uid_len,
+            0xFF,
+            2,
+            -1);
 
         if (ret == ESP_OK && uid_len > 0)
         {
-            char uid_str[2 * sizeof(uid) + 1] = {0};
+            char uid_colon[3 * 10 + 1] = {0};
+            int pos = 0;
+            for (uint8_t i = 0; i < uid_len; ++i)
+                pos += snprintf(&uid_colon[pos], sizeof(uid_colon) - pos,
+                                "%02X%s", uid[i], (i + 1 < uid_len) ? ":" : "");
+
+            char uid_hex[2 * sizeof(uid) + 1] = {0};
             for (int i = 0; i < uid_len; i++)
-            {
-                snprintf(uid_str + (i * 2), 3, "%02X", uid[i]);
-            }
+                snprintf(uid_hex + (i * 2), 3, "%02X", uid[i]);
 
             time_t current_time = get_current_time();
-            ESP_LOGI(TAG, "Card Detected - UID: %s (%d bytes)", uid_str, uid_len);
+            ESP_LOGI(TAG, "Card Detected - UID: %s (%d bytes)", uid_colon, uid_len);
 
             attendance_record_t record = {
                 .type = ATTENDANCE_TYPE_CARD,
                 .timestamp = current_time,
             };
-            strncpy(record.data.card.uid, uid_str, sizeof(record.data.card.uid) - 1);
+            strncpy(record.data.card.uid, uid_hex, sizeof(record.data.card.uid) - 1);
             record.data.card.uid_len = uid_len;
 
             esp_err_t log_ret = littlefs_logger_log_attendance(&record);
@@ -262,9 +253,14 @@ void pn532_task(void *pvParameters)
 
             vTaskDelay(pdMS_TO_TICKS(2000));
         }
+        else if (ret == ESP_ERR_NOT_FOUND || ret == ESP_ERR_TIMEOUT)
+        {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
         else
         {
-            vTaskDelay(pdMS_TO_TICKS(200));
+            ESP_LOGW(TAG, "AutoPoll error: %s", esp_err_to_name(ret));
+            vTaskDelay(pdMS_TO_TICKS(100));
         }
     }
 }
@@ -447,7 +443,7 @@ esp_err_t app_delete_member(const char *mssv, int finger_id)
         if (err != ESP_OK)
         {
             ESP_LOGE(TAG, "as608_delete_fingerprint failed: %s", esp_err_to_name(err));
-            return err; // ❌ nếu xóa trên sensor fail thì khỏi đụng tới GAS
+            return err;
         }
 
         ESP_LOGI(TAG, "AS608: delete fingerprint %d OK", finger_id);
@@ -473,15 +469,7 @@ esp_err_t app_delete_member(const char *mssv, int finger_id)
 
     ESP_LOGI(TAG, "Posting DELETE to GAS: %s", payload);
 
-    err = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
-    if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "http_client_init failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
     err = http_client_post(payload);
-    http_client_cleanup();
 
     if (err != ESP_OK)
     {
@@ -521,15 +509,8 @@ esp_err_t app_update_member(const member_update_request_t *req)
     }
 
     ESP_LOGI(TAG, "Posting UPDATE to GAS: %s", payload);
-    esp_err_t err = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
-    if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "http_client_init failed: %s", esp_err_to_name(err));
-        return err;
-    }
 
-    err = http_client_post(payload);
-    http_client_cleanup();
+    esp_err_t err = http_client_post(payload);
 
     if (err != ESP_OK)
     {

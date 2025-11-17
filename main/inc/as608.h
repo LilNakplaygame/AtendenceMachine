@@ -28,12 +28,6 @@
 // AS608 event bits
 #define BIT_AS608_FINGER_DETECTED (1 << 0)
 
-#define AS608_SEARCH_TIMEOUT_MS 4000
-
-#define AS608_ENROLL_TIMEOUT_MS 15000
-#define AS608_ENROLL_FINGER_TIMEOUT_MS 7000 // 7 giây cho mỗi lần đặt ngón tay
-#define AS608_ENROLL_MAX_RETRIES 3
-
 typedef struct
 {
     uint16_t id;

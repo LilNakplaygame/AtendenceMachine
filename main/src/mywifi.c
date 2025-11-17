@@ -428,7 +428,7 @@ bool is_internet_connected(void)
 
 esp_err_t wifi_connect_blocking(uint32_t timeout_ms)
 {
-    // 1. Đảm bảo WiFi driver đã start
+    // 1) bảo đảm Wi-Fi driver đã start
     esp_err_t ret = wifi_start();
     if (ret != ESP_OK)
     {
@@ -436,7 +436,7 @@ esp_err_t wifi_connect_blocking(uint32_t timeout_ms)
         return ret;
     }
 
-    // 2. Nếu đã có kết nối rồi thì thôi, khỏi chờ
+    // 2) nếu đã connected (đã nhận IP) → OK ngay
     EventBits_t bits_now = xEventGroupGetBits(s_wifi_event_group);
     if (bits_now & WIFI_CONNECTED_BIT)
     {
@@ -444,67 +444,45 @@ esp_err_t wifi_connect_blocking(uint32_t timeout_ms)
         return ESP_OK;
     }
 
-    // 3. Chưa kết nối → clear cờ, chuẩn bị connect
-    xEventGroupClearBits(s_wifi_event_group,
-                         WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT);
+    // (tuỳ chọn) cách kiểm tra khác: đã gắn AP chưa
+    // wifi_ap_record_t ap;
+    // if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+    //     ESP_LOGI(TAG_NET, "WiFi already connected to \"%s\"", (char*)ap.ssid);
+    //     return ESP_OK;
+    // }
 
-    // Reset retry cho sạch (để handler STA_DISCONNECTED retry lại từ đầu nếu có)
+    // 3) chưa connected → chuẩn bị chờ
+    xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT);
     s_retry = 0;
 
-    // 4. Đảm bảo trạng thái sạch rồi mới connect (kick 1 lần)
-    (void)esp_wifi_disconnect(); // ignore error nếu chưa từng connect
+    // 4) yêu cầu kết nối (KHÔNG gọi esp_wifi_disconnect())
     ret = esp_wifi_connect();
-    if (ret != ESP_OK)
+    if (ret != ESP_OK && ret != ESP_ERR_WIFI_CONN)
     {
+        // ESP_ERR_WIFI_CONN = đã có kết nối đang in-progress → vẫn cứ chờ event
         ESP_LOGE(TAG_NET, "esp_wifi_connect failed: %s", esp_err_to_name(ret));
         return ret;
     }
 
-    // 5. Ngồi chờ tới khi CONNECTED hoặc hết timeout.
-    //    DISCONNECTED chỉ log, KHÔNG return sớm.
-    uint32_t waited_ms = 0;
-    const uint32_t step_ms = 1000;
+    // 5) chờ tới khi CONNECTED hoặc hết timeout
+    EventBits_t bits = xEventGroupWaitBits(
+        s_wifi_event_group,
+        WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT,
+        pdTRUE,  // clear on exit
+        pdFALSE, // OR
+        pdMS_TO_TICKS(timeout_ms));
 
-    while (waited_ms < timeout_ms)
+    if (bits & WIFI_CONNECTED_BIT)
     {
-        uint32_t this_wait = timeout_ms - waited_ms;
-        if (this_wait > step_ms)
-            this_wait = step_ms;
-
-        EventBits_t bits = xEventGroupWaitBits(
-            s_wifi_event_group,
-            WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT,
-            pdTRUE,  // clear on exit
-            pdFALSE, // OR giữa 2 bit
-            pdMS_TO_TICKS(this_wait));
-
-        if (bits & WIFI_CONNECTED_BIT)
-        {
-            waited_ms += this_wait;
-            ESP_LOGI(TAG_NET,
-                     "wifi_connect_blocking: connected after %u ms",
-                     (unsigned)waited_ms);
-            return ESP_OK;
-        }
-
-        if (bits & WIFI_DISCONNECTED_BIT)
-        {
-            // Handler STA_DISCONNECTED sẽ tự esp_wifi_connect() retry cho m.
-            waited_ms += this_wait;
-            ESP_LOGW(TAG_NET,
-                     "wifi_connect_blocking: got DISCONNECTED while waiting (waited=%u/%u ms)",
-                     (unsigned)waited_ms, (unsigned)timeout_ms);
-            // không return, tiếp tục chờ tới khi timeout
-        }
-        else
-        {
-            // Không có event nào, chỉ là timeout của xEventGroupWaitBits cho step này
-            waited_ms += this_wait;
-        }
+        ESP_LOGI(TAG_NET, "wifi_connect_blocking: connected");
+        return ESP_OK;
+    }
+    if (bits & WIFI_DISCONNECTED_BIT)
+    {
+        ESP_LOGW(TAG_NET, "wifi_connect_blocking: got DISCONNECTED while waiting");
+        return ESP_FAIL;
     }
 
-    ESP_LOGW(TAG_NET,
-             "wifi_connect_blocking: TOTAL timeout after %u ms",
-             (unsigned)timeout_ms);
+    ESP_LOGW(TAG_NET, "wifi_connect_blocking: timeout");
     return ESP_ERR_TIMEOUT;
 }

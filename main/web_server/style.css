@@ -17,12 +17,12 @@ h3 {
 }
 
 h2 {
-  margin: 0 auto;
-  color: #FEFCFB;
-  background-color: #1282A2;
-  padding: 15px 15px;
+  margin: 24px auto 24px;
+  color: #034078;
+  background-color: transparent;
+  padding: 0 0 10px;
+  font-weight: 600;
   text-align: center;
-  text-decoration: none;
   width: fit-content;
 }
 
@@ -42,7 +42,7 @@ label {
 
 }
 
-label {
+tab-slider label {
   text-align: left;
   /* min-width: 100px; */
 }
@@ -119,6 +119,7 @@ p a:hover {
 
 input[type=text],
 input[type=number],
+input[type=password],
 select {
   width: 50%;
   padding: 12px 20px;
@@ -204,18 +205,18 @@ select {
   bottom: 0;
   width: 33.3%;
   height: 6px;
-  background: #66B1F1;
+  background: #034078;
 }
 
 .slider-wifi {
   left: 0%;
 }
 
-.slider-ota {
+.slider-members {
   left: 33.3%;
 }
 
-.slider-about {
+.slider-settings {
   left: 66.66%;
 }
 
@@ -478,51 +479,40 @@ input:checked+.slider:before {
   justify-content: center;
 }
 
-.modal-dialog-list {
-  max-width: 900px;
-  /* nới ngang */
-  width: 80%;
-  padding: 24px;
-}
-
-/* Bảng trong modal LIST */
-.modal-dialog-list .table-members {
-  margin: 0 auto;
-  /* căn giữa theo chiều ngang */
-  width: 100%;
-  /* chiếm hết chiều rộng modal */
-  border-collapse: collapse;
-}
-
-/* Ghi đè lại rule table cũ cho bảng members */
-.table-members {
-  margin-left: 0;
-  /* không bị lệch trái */
-}
-
-.modal-dialog-list .table-members th,
-.modal-dialog-list .table-members td {
-  padding: 10px 16px;
-  /* giảm từ 20px xuống 10px cho đỡ cao */
-  vertical-align: middle;
-  /* nội dung nằm giữa theo chiều dọc */
-}
-
 /* ===== Members list modal ===== */
-
 .modal-dialog-list {
-  max-width: 90%;
   width: 90%;
+  /* cho modal bự hơn */
+  max-width: 1200px;
+  /* giới hạn tối đa, đủ rộng cho bảng */
+  padding: 24px;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
 }
 
+/* vùng content list – chỉ cho scroll dọc, cấm scroll ngang */
+#members-modal-content {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* << quan trọng, tắt thanh ngang */
+}
+
+/* Bảng trong modal LIST – full chiều rộng modal */
 .table-members {
   width: 100%;
+  max-width: 100%;
+  margin: 0 auto;
+  /* căn giữa */
   border-collapse: collapse;
+  /* bỏ table-layout: fixed cho nó tự chia cột */
 }
 
+/* Padding vừa phải, kẻ line dưới mỗi dòng */
 .table-members th,
 .table-members td {
-  padding: 16px 20px;
+  padding: 12px 16px;
   text-align: left;
   border-bottom: 1px solid #eee;
 }
@@ -531,9 +521,33 @@ input:checked+.slider:before {
   font-weight: 600;
 }
 
-/* Nút Delete (m đã có, để đảm bảo) */
+/* (Tuỳ chọn) chút width gợi ý cho mấy cột chính – không quá gắt */
+.table-members th:nth-child(1),
+.table-members td:nth-child(1) {
+  /* MSSV */
+  width: 120px;
+}
+
+.table-members th:nth-child(2),
+.table-members td:nth-child(2) {
+  /* Name – rộng hơn */
+  width: 260px;
+}
+
+.table-members th:nth-child(3),
+.table-members td:nth-child(3) {
+  /* Class */
+  width: 140px;
+}
+
+/* Actions – căn giữa 2 nút Update / Delete */
+.table-members th:nth-child(6),
+.table-members td:nth-child(6) {
+  text-align: center;
+}
+
 .btn-delete-member {
-  background: #ff4444;
+  background: #b91c1c;
   color: #fff;
   border: none;
   padding: 6px 14px;
@@ -544,12 +558,12 @@ input:checked+.slider:before {
 }
 
 .btn-delete-member:hover {
-  background: #cc0000;
+  background: #7f1d1d;
 }
 
 /* Nút Update màu vàng */
 .btn-update-member {
-  background: #ffc107;
+  background: #ffb300;
   color: #333;
   border: none;
   padding: 6px 14px;
@@ -560,7 +574,7 @@ input:checked+.slider:before {
 }
 
 .btn-update-member:hover {
-  background: #e0a800;
+  background: #c69200;
 }
 
 .btn-update-member {
@@ -568,8 +582,124 @@ input:checked+.slider:before {
   /* phần còn lại giữ nguyên */
 }
 
+/* Ẩn cột Actions mặc định */
+.table-members .actions-header,
+.table-members .actions-cell {
+  display: none;
+}
+
+/* Khi dòng có class .show-actions thì hiện cột Actions cho dòng đó */
+.table-members tr.show-actions .actions-cell {
+  display: table-cell;
+}
+
+/* Dòng đang mở Actions */
+.table-members tr.show-actions {
+  background-color: transparent;
+  /* nền hơi vàng nhạt */
+}
+
+/* Tô đậm viền bên trên + dưới cho dễ thấy */
+.table-members tr.show-actions td {
+  border-top: 2px solid #034078;
+  border-bottom: 2px solid #034078;
+}
+
+/* Cho effect mượt hơn chút */
+.table-members tr {
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
 input[readonly] {
   background-color: #f3f4f6;
   color: #6b7280;
   cursor: not-allowed;
+}
+
+.url-area {
+  margin-top: 24px;
+  text-align: center;
+}
+
+.url-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.url-row label {
+  font-weight: 500;
+}
+
+.url-row input {
+  width: 420px;
+  max-width: 90vw;
+  padding: 8px 12px;
+  border-radius: 4px;
+  border: 1px solid #333;
+  font-size: 14px;
+  box-sizing: border-box;
+}
+
+#btn-save-url {
+  color: #FEFCFB;
+  background-color: #034078;
+  padding: 8px 16px;
+  border-radius: 4px;
+  border: none;
+  cursor: pointer;
+}
+
+/* Form trong trang Settings */
+.form-settings label {
+  font-size: 1.2rem;
+
+}
+
+.form-settings input[type=password] {
+  font-size: 1.2rem;
+  /* chữ trong ô nhập to hơn */
+  padding: 12px 20px;
+}
+
+/* Nút Enroll / List / Sync trong tab Members */
+.actions a,
+.actions button {
+  background-color: #034078;
+  color: #FEFCFB;
+  border-radius: 4px;
+  border: none;
+}
+
+/* Màu khi hover */
+.actions a:hover,
+.actions button:hover {
+  background-color: #1282A2;
+}
+
+.deep-sleep-wrap {
+  margin-top: 80px;
+  /* thử 60, thấy chưa đủ thì tăng 80 */
+  text-align: center;
+}
+
+/* Nút nhỏ, không full width, đỏ đậm */
+.btn-deep-sleep {
+  display: inline-block;
+  padding: 10px 20px;
+  /* nhỏ hơn */
+  border: none;
+  border-radius: 4px;
+  background-color: #b91c1c;
+  /* đỏ đậm */
+  color: #FEFCFB;
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.btn-deep-sleep:hover {
+  background-color: #7f1d1d;
+  /* đậm hơn khi hover */
 }

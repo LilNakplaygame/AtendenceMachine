@@ -9,7 +9,8 @@
 esp_err_t sync_service_init(void);
 esp_err_t sync_service_start(void);
 esp_err_t sync_service_stop(void);
-esp_err_t sync_service_force_now(void);
+esp_err_t sync_service(void);
+void deep_sleep_service(void);
 esp_err_t sync_service_set_daily_time(uint8_t hour, uint8_t minute);
 
 #endif

@@ -9,6 +9,5 @@ idf_component_register(
         web_server/members.html
         web_server/style.css
         web_server/favicon.ico
-    EMBED_TXTFILES
-        cert_ca.pem
+        web_server/settings.html
 )

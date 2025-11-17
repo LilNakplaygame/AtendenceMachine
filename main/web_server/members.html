@@ -20,7 +20,8 @@
         <div class="tabs-container">
             <a class="tab" href="/">Wifi Config</a>
             <a class="tab" href="/members">Members</a>
-            <span class="tab-slider slider-about"></span>
+            <a class="tab" href="/settings">Settings</a>
+            <span class="tab-slider slider-members"></span>
         </div>
     </section>
 
@@ -30,15 +31,12 @@
             <div class="card-grid">
                 <div class="card-wifi">
                     <h2>Member Management</h2>
-
-                    <!-- Action buttons -->
                     <div class="actions">
                         <p><a href="javascript:void(0)" id="btn-enroll">Enroll</a></p>
                         <p><a href="javascript:void(0)" id="btn-list">List</a></p>
                         <p><a href="javascript:void(0)" id="btn-sync">Sync</a></p>
                     </div>
 
-                    <!-- Thông báo kết quả Enroll -->
                     <div id="enroll-result" class="value"></div>
                     <div id="sync-result" class="value"></div>
 
@@ -48,6 +46,17 @@
             </div>
         </div>
     </section>
+
+    <div class="url-area">
+        <div class="url-row">
+            <label for="gas-url">Server URL</label>
+            <input type="text" id="gas-url" placeholder="https://script.google.com/..." />
+            <!-- NÚT SAVE URL Ở ĐÂY -->
+            <button type="button" id="btn-save-url">Save</button>
+        </div>
+
+        <div id="url-result" class="value"></div>
+    </div>
 
     <!-- Modal Enroll -->
     <div id="enroll-modal" class="modal hidden" aria-hidden="true">
@@ -124,6 +133,11 @@
 
         const btnSync = document.getElementById('btn-sync');       // NEW
         const syncResult = document.getElementById('sync-result'); // NEW
+
+        const gasUrlInput = document.getElementById('gas-url');
+        const btnSaveUrl = document.getElementById('btn-save-url');
+        const urlResult = document.getElementById('url-result');
+
 
         const closeEnrollEls = document.querySelectorAll('[data-close]');
         const closeMembersEls = document.querySelectorAll('[data-close-members]');
@@ -211,7 +225,7 @@
                         resolve(req.status === 200 && status === 'success');
                     }
                 };
-                req.open("POST", "/enroll", true);
+                req.open("POST", "members/enroll", true);
                 req.setRequestHeader("Content-Type", "application/json");
                 req.send(JSON.stringify({ student_id, name, class: clazz }));
             });
@@ -337,18 +351,72 @@
 
                 // Đổi URL này cho đúng handler bên ESP của m
                 // VD /sync, /sync/now, /logs/sync ...
-                req.open("POST", "/sync", true);
+                req.open("POST", "/members/sync", true);
                 req.setRequestHeader("Content-Type", "application/json");
                 req.send(JSON.stringify({})); // body trống cũng được
             });
         }
+
+        // ====== API: save server URL ======
+        function saveServerUrlToEsp(url) {
+            return new Promise((resolve) => {
+                const req = new XMLHttpRequest();
+                req.onreadystatechange = function () {
+                    if (req.readyState === 4) {
+                        let resp = {};
+                        try {
+                            resp = JSON.parse(req.responseText || '{}');
+                        } catch (e) { }
+
+                        const ok = (req.status === 200 &&
+                            (resp.status === 'success' || resp.result === 'success'));
+                        resolve({ ok, resp });
+                    }
+                };
+
+                req.open("POST", "/members/url", true);
+                req.setRequestHeader("Content-Type", "application/json");
+                req.send(JSON.stringify({ gas_url: url }));
+            });
+        }
+
+        async function handleSaveUrlClick() {
+            const url = gasUrlInput.value.trim();
+            if (!url) {
+                urlResult.textContent = "Please enter URL";
+                return;
+            }
+
+            showLoader(true);
+            urlResult.textContent = "";
+
+            try {
+                const { ok, resp } = await saveServerUrlToEsp(url);
+
+                if (ok) {
+                    urlResult.textContent = "Saved URL successfully";
+                    // lưu localStorage cho tiện
+                    try { localStorage.setItem('gas_url', url); } catch (e) { }
+                } else {
+                    urlResult.textContent = resp.message || "Save URL failed";
+                }
+            } catch (e) {
+                console.error(e);
+                urlResult.textContent = "Save URL failed";
+            } finally {
+                showLoader(false);
+            }
+        }
+
 
         async function doManualSync() {
             // Nếu không muốn hỏi lại thì bỏ confirm
             // if (!confirm("Sync all attendance logs to the server?")) return;
 
             showLoader(true);
-            syncResult.textContent = "";   // xóa kết quả cũ
+
+            syncResult.textContent = "";
+            enrollResult.textContent = "";
 
             try {
                 const { ok } = await syncLogs();
@@ -366,6 +434,7 @@
             }
         }
         // ===== Render bảng danh sách trong modal ======
+        // ===== Render bảng danh sách trong modal ======
         function renderMembersTable(members) {
             let html = `
                 <table class="table-members">
@@ -376,7 +445,7 @@
                             <th>Class</th>
                             <th>Finger ID</th>
                             <th>RFID UID</th>
-                            <th>Actions</th>
+                            <th class="actions-header">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -396,38 +465,45 @@
                 const rfid_uid = escapeHtml(rawRfid);
 
                 html += `
-                        <tr>
-                            <td>${mssv}</td>
-                            <td>${name}</td>
-                            <td>${clazz}</td>
-                            <td>${finger_id}</td>
-                            <td>${rfid_uid}</td>
-                            <td>
-                                <button
-                                    class="btn-update-member"
-                                    data-mssv="${rawMssv}"
-                                    data-name="${rawName}"
-                                    data-clazz="${rawClazz}">
-                                    Update
-                                </button>
-                                <button
-                                    class="btn-delete-member"
-                                    data-mssv="${rawMssv}"
-                                    data-finger="${rawFinger}">
-                                    Delete
-                                </button>
-                            </td>
-                        </tr>
-                    `;
+                    <tr>
+                        <td>${mssv}</td>
+                        <!-- click vào ô Name để hiện Actions -->
+                        <td class="name-cell"
+                            data-mssv="${rawMssv}"
+                            data-name="${rawName}"
+                            data-clazz="${rawClazz}">
+                            ${name}
+                        </td>
+                        <td>${clazz}</td>
+                        <td>${finger_id}</td>
+                        <td>${rfid_uid}</td>
+                        <td class="actions-cell">
+                            <button
+                                class="btn-update-member"
+                                data-mssv="${rawMssv}"
+                                data-name="${rawName}"
+                                data-clazz="${rawClazz}">
+                                Update
+                            </button>
+                            <button
+                                class="btn-delete-member"
+                                data-mssv="${rawMssv}"
+                                data-finger="${rawFinger}">
+                                Delete
+                            </button>
+                        </td>
+                    </tr>
+                `;
             });
 
             html += `
-                        </tbody>
-                    </table>
-                `;
+                    </tbody>
+                </table>
+            `;
 
             membersModalContent.innerHTML = html;
         }
+
 
         // ====== Submit handler Enroll ======
         async function handleEnrollSubmit(e) {
@@ -448,11 +524,12 @@
             isProcessing = false;
             showLoader(false);
 
+            syncResult.textContent = '';
+
             enrollResult.textContent = ok ? 'Enroll success' : 'Enroll failed';
             enrollForm.reset();
         }
 
-        // ====== Submit handler Update ======
         async function handleUpdateSubmit(e) {
             e.preventDefault();
 
@@ -468,7 +545,6 @@
                 mssv: mssv,
                 name: fullname,
                 class: clazz
-                // không gửi finger_id, rfid_uid
             };
 
             const { ok, resp } = await updateMember(payload);
@@ -508,6 +584,7 @@
             const updateBtn = e.target.closest('.btn-update-member');
             const deleteBtn = e.target.closest('.btn-delete-member');
 
+            // 1. Nếu click nút Update
             if (updateBtn) {
                 const member = {
                     mssv: updateBtn.getAttribute('data-mssv') || "",
@@ -518,11 +595,46 @@
                 return;
             }
 
+            // 2. Nếu click nút Delete
             if (deleteBtn) {
                 const mssv = deleteBtn.getAttribute('data-mssv') || "";
                 const finger_id = deleteBtn.getAttribute('data-finger') || "";
                 deleteMember(mssv, finger_id);
+                return;
             }
+
+            // 3. Còn lại: click vào bất kỳ ô (td) nào trong dòng (trừ ô Actions)
+            const cell = e.target.closest('td');
+            if (!cell) return;
+
+            // Nếu là ô Actions (chứa nút) thì bỏ qua (đã xử lý ở trên)
+            if (cell.classList.contains('actions-cell')) {
+                return;
+            }
+
+            const row = cell.closest('tr');
+            if (!row) return;
+
+            // Ẩn actions của các dòng khác
+            document
+                .querySelectorAll('.table-members tr.show-actions')
+                .forEach(r => {
+                    if (r !== row) r.classList.remove('show-actions');
+                });
+
+            // Toggle dòng hiện tại
+            row.classList.toggle('show-actions');
+        });
+
+        btnSaveUrl?.addEventListener('click', handleSaveUrlClick);
+
+        window.addEventListener('DOMContentLoaded', () => {
+            try {
+                const stored = localStorage.getItem('gas_url');
+                if (stored && gasUrlInput) {
+                    gasUrlInput.value = stored;
+                }
+            } catch (e) { }
         });
     </script>
 </body>

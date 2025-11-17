@@ -31,6 +31,15 @@
 #define PN532_ENROLL_TIMEOUT_MS 2000
 #define PN532_ENROLL_RETRY_DELAY_MS 1000
 
+typedef struct
+{
+    uint8_t tg;
+    uint16_t atqa;
+    uint8_t sak;
+    uint8_t uid_len;
+    uint8_t uid[10];
+} mifare_a_info_t;
+
 esp_err_t mypn532_init(void);
 
 bool mypn532_lock(uint32_t timeout_ms);
@@ -49,5 +58,9 @@ esp_err_t mypn532_authenticate(uint8_t *uid, uint8_t uid_len, uint8_t block_numb
 
 esp_err_t mypn532_read_block(uint8_t block_number, uint8_t *data);
 esp_err_t mypn532_write_block(uint8_t block_number, uint8_t *data);
+
+esp_err_t mypn532_autopoll_read_mifare1k_uid(uint8_t *uid, uint8_t *uid_len,
+                                             uint8_t poll_nr, uint8_t period,
+                                             int32_t timeout_ms);
 
 #endif // MYPN532_H

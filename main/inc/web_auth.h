@@ -4,7 +4,7 @@
 #include "esp_err.h"
 #include "esp_http_server.h"
 
-#define WEB_AUTH_USERNAME "admin"
+#define WEB_AUTH_USERNAME "ceec"
 
 #define WEB_AUTH_MAX_PASS_LEN 32
 

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+    <meta charset="utf-8" />
+    <title>Settings</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
+    <link rel="stylesheet" href="style.css" />
+</head>
+
+<body>
+    <div id="loader">
+        <div class="loading"></div>
+    </div>
+
+    <section class="topnav">
+        <div class="tabs-container">
+            <a class="tab" href="/">Wifi Config</a>
+            <a class="tab" href="/members">Members</a>
+            <a class="tab" href="/settings">Settings</a>
+            <span class="tab-slider slider-settings"></span>
+        </div>
+    </section>
+
+    <section class="wifi-config">
+        <div class="content">
+            <div class="card-grid">
+                <div class="card-wifi">
+                    <form id="changePassForm" class="form-wifi form-settings">
+                        <label for="oldPass">Current password</label>
+                        <input type="password" id="oldPass" required />
+
+                        <label for="newPass">New password</label>
+                        <input type="password" id="newPass" required />
+
+                        <label for="newPass2">Confirm new password</label>
+                        <input type="password" id="newPass2" required />
+
+                        <input type="submit" value="Change password" />
+                    </form>
+
+
+                    <div id="change-pass-result" class="value"></div>
+                </div>
+
+            </div>
+            <div class="deep-sleep-wrap">
+                <button id="btn-deep-sleep" type="button" class="btn-deep-sleep">
+                    Enter deep sleep
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <script>
+        const changePassForm = document.getElementById('changePassForm');
+        const changePassResult = document.getElementById('change-pass-result');
+
+        function showLoader(show) {
+            const loader = document.getElementById('loader');
+            if (loader) loader.style.display = show ? 'flex' : 'none';
+        }
+
+        changePassForm?.addEventListener('submit', function (e) {
+            e.preventDefault();
+
+            const oldPass = document.getElementById('oldPass').value.trim();
+            const newPass = document.getElementById('newPass').value.trim();
+            const newPass2 = document.getElementById('newPass2').value.trim();
+
+            if (!oldPass || !newPass || !newPass2) return;
+
+            if (newPass !== newPass2) {
+                changePassResult.textContent = "New password does not match.";
+                return;
+            }
+
+            showLoader(true);
+            changePassResult.textContent = "";
+
+            const payload = JSON.stringify({
+                old: oldPass,
+                new: newPass
+            });
+
+            const req = new XMLHttpRequest();
+            req.onreadystatechange = function () {
+                if (req.readyState === 4) {
+                    showLoader(false);
+
+                    let resp = {};
+                    try {
+                        resp = JSON.parse(req.responseText || "{}");
+                    } catch (e) { }
+
+                    if (req.status === 200 && resp.status === "success") {
+                        changePassResult.textContent = "Password changed successfully.";
+                        changePassForm.reset();
+                    } else {
+                        changePassResult.textContent =
+                            resp.message ? ("Failed: " + resp.message) : "Change password failed.";
+                    }
+                }
+            };
+
+            req.open("POST", "/settings/change_password", true);
+            req.setRequestHeader("Content-Type", "application/json");
+            req.send(payload);
+        });
+
+        const btnDeepSleep = document.getElementById('btn-deep-sleep');
+        btnDeepSleep?.addEventListener('click', function () {
+            const ok = confirm("Are you sure you want to put the device into deep sleep?");
+            if (!ok) return;
+
+            showLoader(true);
+
+            const req = new XMLHttpRequest();
+            req.onreadystatechange = function () {
+                if (req.readyState === 4) {
+                    showLoader(false);
+
+                    if (req.status === 200) {
+                        alert("Device is entering deep sleep...");
+                    } else {
+                        alert("Failed to enter deep sleep.");
+                    }
+                }
+            };
+
+            // endpoint backend m tự chỉnh cho đúng
+            req.open("POST", "/settings/deep_sleep", true);
+            req.setRequestHeader("Content-Type", "application/json");
+            req.send("{}");
+        });
+    </script>
+</body>
+
+</html>

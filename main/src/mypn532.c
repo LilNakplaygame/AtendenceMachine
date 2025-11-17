@@ -1,7 +1,7 @@
 #include "mypn532.h"
-#include "pn532.h"
 #include "pn532_driver_i2c.h"
 #include "pn532_driver.h"
+#include "pn532.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -20,6 +20,7 @@ bool mypn532_lock(uint32_t timeout_ms)
         return false;
     return xSemaphoreTake(s_pn_mutex, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
 }
+
 void mypn532_unlock(void)
 {
     if (s_pn_mutex)
@@ -356,4 +357,101 @@ esp_err_t mypn532_write_block(uint8_t block_number, uint8_t *data)
 
     ESP_LOGI(TAG, "Write block %u OK", block_number);
     return ESP_OK;
+}
+
+static esp_err_t parse_autopoll_typeA(const uint8_t *blk, uint8_t blk_len, mifare_a_info_t *out)
+{
+    if (!blk || !out)
+        return ESP_ERR_INVALID_ARG;
+    if (blk_len < 5)
+        return ESP_FAIL; // Tg + ATQA(2) + SAK + Len
+
+    uint8_t idx = 0;
+    memset(out, 0, sizeof(*out));
+
+    out->tg = blk[idx++];
+    out->atqa = ((uint16_t)blk[idx++] << 8);
+    out->atqa |= blk[idx++];
+    out->sak = blk[idx++];
+    out->uid_len = blk[idx++];
+
+    if (out->uid_len > sizeof(out->uid) || (idx + out->uid_len) > blk_len)
+        return ESP_FAIL;
+
+    memcpy(out->uid, &blk[idx], out->uid_len);
+    return ESP_OK;
+}
+
+static inline bool is_mifare_1k(uint8_t sak) { return sak == 0x08; }
+
+esp_err_t mypn532_autopoll_read_mifare1k_uid(uint8_t *uid, uint8_t *uid_len,
+                                             uint8_t poll_nr, uint8_t period,
+                                             int32_t timeout_ms)
+{
+    if (!pn532)
+        return ESP_ERR_INVALID_STATE;
+    if (!uid || !uid_len)
+        return ESP_ERR_INVALID_ARG;
+
+    // Type 0x10 = “Mifare @ 106kbps (passive A)”
+    const uint8_t types[] = {0x10};
+
+    // Tính thời gian khoá tạm đủ rộng: poll_nr * period *   150ms + buffer
+    uint32_t est_ms = (uint32_t)poll_nr * (uint32_t)period * 150u + 1500u;
+    if (timeout_ms > 0 && (uint32_t)timeout_ms > est_ms)
+        est_ms = timeout_ms + 500; // nếu caller cho timeout lớn hơn thì ưu tiên
+
+    if (!mypn532_lock(est_ms))
+    {
+        ESP_LOGW(TAG, "InAutoPoll: lock timeout");
+        return ESP_ERR_TIMEOUT;
+    }
+
+    pn532_autopoll_result_t res;
+    memset(&res, 0, sizeof(res));
+
+    esp_err_t err = pn532_in_auto_poll(pn532,
+                                       poll_nr,
+                                       period,
+                                       types, 1,
+                                       &res,
+                                       timeout_ms);
+    mypn532_unlock();
+
+    if (err != ESP_OK)
+    {
+        ESP_LOGW(TAG, "InAutoPoll error: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    if (res.nb_targets == 0)
+    {
+        ESP_LOGI(TAG, "InAutoPoll: không thấy thẻ");
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    // Duyệt tối đa 2 target, chọn đúng Mifare 1K (SAK=0x08)
+    for (uint8_t i = 0; i < res.nb_targets; ++i)
+    {
+        const pn532_autopoll_target_t *t = &res.targets[i];
+
+        // Response Type không dùng “generic”, nhưng vẫn parse như Type A
+        mifare_a_info_t info;
+        if (parse_autopoll_typeA(t->data, t->len, &info) == ESP_OK)
+        {
+            ESP_LOGD(TAG, "Tg=%u ATQA=0x%04X SAK=0x%02X UIDlen=%u",
+                     info.tg, info.atqa, info.sak, info.uid_len);
+            if (is_mifare_1k(info.sak) && info.uid_len > 0)
+            {
+                *uid_len = info.uid_len;
+                memcpy(uid, info.uid, info.uid_len);
+                ESP_LOGI(TAG, "InAutoPoll: Mifare 1K detected, UID:");
+                ESP_LOG_BUFFER_HEX(TAG, uid, *uid_len);
+                return ESP_OK;
+            }
+        }
+    }
+
+    ESP_LOGI(TAG, "InAutoPoll: có thẻ nhưng không phải Mifare 1K");
+    return ESP_ERR_NOT_FOUND;
 }

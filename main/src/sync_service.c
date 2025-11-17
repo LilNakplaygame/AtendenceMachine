@@ -1,3 +1,5 @@
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sync_service.h"
 #include "littlefs_logger.h"
 #include "http_client.h"
@@ -14,15 +16,14 @@
 static const char *TAG = "SYNC_SERVICE";
 
 static esp_timer_handle_t s_sync_timer = NULL;
-static bool s_is_syncing = false;
+static TaskHandle_t s_sync_run_task = NULL;
+static volatile bool s_is_syncing = false;
 
 static uint8_t s_sync_hour = SYNC_SERVICE_DEFAULT_HOUR;
 static uint8_t s_sync_minute = SYNC_SERVICE_DEFAULT_MINUTE;
 
 static uint64_t calculate_seconds_until_daily_time(void);
 static esp_err_t schedule_next_daily_sync(void);
-
-static esp_err_t sync_run(bool allow_deep_sleep);
 
 static uint64_t calculate_seconds_until_daily_time(void)
 {
@@ -88,8 +89,10 @@ static esp_err_t schedule_next_daily_sync(void)
     return ret;
 }
 
-static esp_err_t sync_run(bool daily_sync)
+esp_err_t sync_service(void)
 {
+    ESP_LOGI(TAG, "SYNC SERVICE TRIGGERED (manual / timer)");
+
     if (s_is_syncing)
     {
         ESP_LOGW(TAG, "Sync already in progress, skipping...");
@@ -100,36 +103,32 @@ static esp_err_t sync_run(bool daily_sync)
     char *logs_json = NULL;
     esp_err_t ret = ESP_OK;
 
-    ESP_LOGI(TAG, "Starting %s sync...",
-             daily_sync ? "daily" : "manual");
+    ESP_LOGI(TAG, "Starting sync...");
 
-    if (daily_sync)
+    // 1) Kết nối Wi-Fi
+    ret = wifi_connect_blocking(8000);
+    if (ret != ESP_OK)
     {
-        ret = wifi_connect_blocking(8000);
-        if (ret != ESP_OK)
-        {
-            ESP_LOGW(TAG, "wifi_connect_blocking failed: %s, skip sync",
-                     esp_err_to_name(ret));
-            goto cleanup;
-        }
-        if (!is_internet_connected())
-        {
-            ESP_LOGW(TAG, "No internet connection, sync aborted");
-            ret = ESP_FAIL;
-            goto cleanup;
-        }
+        ESP_LOGW(TAG, "wifi_connect_blocking failed: %s, skip sync",
+                 esp_err_to_name(ret));
+        goto cleanup;
     }
-    // 1) Test internet
 
-    // 2) NTP trước khi upload (không bắt buộc phải thành công)
+    // 2) Test internet
+    if (!is_internet_connected())
+    {
+        ESP_LOGW(TAG, "No internet connection, sync aborted");
+        ret = ESP_FAIL;
+        goto cleanup;
+    }
+
     ESP_LOGI(TAG, "Syncing NTP before upload...");
-    esp_err_t ntp_ret = time_sync_blocking(4000); // timeout 4 giây
+    esp_err_t ntp_ret = time_sync_blocking(4000);
     if (ntp_ret != ESP_OK)
     {
         ESP_LOGW(TAG, "NTP sync failed (timeout or error), continue with current time");
     }
 
-    // 3) Không có log thì thôi
     if (!littlefs_logger_has_logs())
     {
         ESP_LOGI(TAG, "No logs to sync");
@@ -137,7 +136,6 @@ static esp_err_t sync_run(bool daily_sync)
         goto cleanup;
     }
 
-    // 4) Đọc log vào buffer
     logs_json = (char *)malloc(16384);
     if (!logs_json)
     {
@@ -153,19 +151,9 @@ static esp_err_t sync_run(bool daily_sync)
         goto cleanup;
     }
 
-    ESP_LOGI(TAG, "📦 Logs to sync: %s", logs_json);
-
-    // 5) Gửi lên GAS
-    ret = http_client_init(HTTP_CLIENT_URL, HTTP_CLIENT_TIMEOUT);
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "HTTP init failed: %s", esp_err_to_name(ret));
-        goto cleanup;
-    }
+    ESP_LOGI(TAG, "Logs to sync: %s", logs_json);
 
     ret = http_client_post(logs_json);
-    http_client_cleanup();
-
     if (ret != ESP_OK)
     {
         ESP_LOGE(TAG, "HTTP POST failed: %s", esp_err_to_name(ret));
@@ -174,7 +162,6 @@ static esp_err_t sync_run(bool daily_sync)
 
     ESP_LOGI(TAG, "Sync successful!");
 
-    // 6) Xoá log cũ sau khi upload thành công
     ret = littlefs_logger_clear_all();
     if (ret == ESP_OK)
     {
@@ -183,7 +170,6 @@ static esp_err_t sync_run(bool daily_sync)
     else
     {
         ESP_LOGW(TAG, "Failed to clear logs: %s", esp_err_to_name(ret));
-        // vẫn coi sync là thành công, chỉ log cảnh báo
         ret = ESP_OK;
     }
 
@@ -194,51 +180,77 @@ cleanup:
     }
     s_is_syncing = false;
 
-    // Hẹn cho lần sync ngày mai (dù là auto hay manual, nếu timer đang chạy)
-    schedule_next_daily_sync();
+    ESP_LOGI(TAG, "SYNC SERVICE DONE, ret = %s", esp_err_to_name(ret));
+    return ret;
+}
 
-    ESP_LOGI(TAG, "========================================");
-    ESP_LOGI(TAG, "✅ SYNC DONE (ret = %s)", esp_err_to_name(ret));
-    ESP_LOGI(TAG, "========================================");
+void deep_sleep_service(void)
+{
+    ESP_LOGI(TAG, "Deep sleep service requested");
 
-    // Chỉ daily mới được phép deep sleep
-    if (daily_sync)
+    esp_err_t err = gpio_enable_ext0_wakeup_on_button();
+    if (err != ESP_OK)
     {
-        if (gpio_enable_ext0_wakeup_on_button() != ESP_OK)
-        {
-            // Nếu fail, không ngủ nữa
-            ESP_LOGE(TAG, "Enable button wakeup failed, not entering deep sleep");
-            return ret;
-        }
-
-        ESP_LOGI(TAG,
-                 "Entering deep sleep, press button on GPIO %d to wake up",
-                 WAKE_BUTTON_GPIO);
-
-        // Không bao giờ return
-        esp_deep_sleep_start();
+        ESP_LOGE(TAG, "Enable button wakeup failed: %s", esp_err_to_name(err));
+        return;
     }
 
-    return ret;
+    ESP_LOGI(TAG,
+             "Entering deep sleep, press button on GPIO %d to wake up",
+             WAKE_BUTTON_GPIO);
+
+    // Sẽ không bao giờ return
+    esp_deep_sleep_start();
+}
+
+static void sync_run_task(void *arg)
+{
+    if (s_is_syncing)
+    {
+        ESP_LOGW(TAG, "Sync already running, skip.");
+        s_sync_run_task = NULL;
+        vTaskDelete(NULL);
+    }
+    s_is_syncing = true;
+
+    ESP_LOGI(TAG, "==== DAILY SYNC (one-shot) started ====");
+    esp_err_t ret = sync_service();
+    if (ret == ESP_OK)
+        ESP_LOGI(TAG, "Daily sync succeeded");
+    else
+        ESP_LOGE(TAG, "Daily sync failed: %s", esp_err_to_name(ret));
+
+    // Lên lịch lần sau
+    schedule_next_daily_sync();
+
+    s_is_syncing = false;
+    s_sync_run_task = NULL;
+    vTaskDelete(NULL);
 }
 
 static void sync_timer_callback(void *arg)
 {
     (void)arg;
-    ESP_LOGI(TAG, "========================================");
-    ESP_LOGI(TAG, "DAILY SYNC TRIGGERED");
-    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "DAILY SYNC TRIGGERED (timer callback)");
 
-    // daily sync → cho phép deep sleep sau khi xong
-    (void)sync_run(true);
-}
+    if (s_sync_run_task || s_is_syncing)
+    {
+        ESP_LOGW(TAG, "Sync worker already active, skip spawn");
+        return;
+    }
 
-esp_err_t sync_service_force_now(void)
-{
-    ESP_LOGI(TAG, "FORCE SYNC TRIGGERED (manual / web)");
-
-    // Manual sync → KHÔNG deep sleep
-    return sync_run(false);
+    BaseType_t ok = xTaskCreate(
+        sync_run_task,   // task function
+        "sync_run_once", // name
+        6 * 1024,        // stack (HTTP/JSON thường cần 6–8KB)
+        NULL,            // arg
+        5,               // priority vừa
+        &s_sync_run_task // out handle
+    );
+    if (ok != pdPASS)
+    {
+        ESP_LOGE(TAG, "Failed to create sync_run_once task");
+    }
 }
 
 esp_err_t sync_service_init(void)

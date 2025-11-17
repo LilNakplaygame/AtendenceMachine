@@ -15,51 +15,25 @@
 #include "cJSON.h"
 #include "sync_service.h"
 #include "time_sync.h"
-#include "as608.h"
-
 static const char *TAG = "MAIN";
 
 void app_main(void)
 {
-    time_sync_init();
+    nvs_flash_init(); // 1. Chuẩn bị NVS
+
     app_logic_init();
-    sync_service_init();
-    wifi_init();
-    wifi_connect_blocking(15000);
 
-    esp_err_t err = mdns_start_once();
+    wifi_init();                  // 2. Init Wi-Fi (AP + STA)
+    wifi_connect_blocking(15000); // 3. Kết nối STA sớm (nếu có cấu hình)
 
-    if (err == ESP_OK)
-    {
-        // Quảng bá HTTP server luôn (ví dụ port 80)
-        mdns_advertise_service_http(80);
-    }
+    http_client_init(); // 4. Đọc URL GAS từ NVS (không cần Wi-Fi, nhưng để sau wifi_connect cũng được)
 
-    // 5. Khởi động HTTP Server - Sử dụng start_webserver
-    esp_err_t server_err = start_webserver(); // ← Đúng kiểu esp_err_t
-    if (server_err == ESP_OK)                 // ← Check esp_err_t thay vì NULL
-    {
-        ESP_LOGI(TAG, " HTTP Server started");
+    time_sync_init(); // 5. Setup NTP, sync khi có Wi-Fi
 
-        // Hiển thị thông tin kết nối
-        char ssid[33] = {0};
-        char ip[16] = {0};
-        Get_SSID(ssid, sizeof(ssid));
-        Get_IP(ip, sizeof(ip));
+    sync_service_init(); // 6. Tạo task upload, nhưng task phải tự chờ Wi-Fi + time sync
 
-        ESP_LOGI(TAG, "========================================");
-        ESP_LOGI(TAG, "Access Points:");
-        ESP_LOGI(TAG, "  AP Mode: http://192.168.4.1");
-        if (strlen(ssid) > 0)
-        {
-            ESP_LOGI(TAG, "  STA Mode (WiFi: %s): http://%s", ssid, ip);
-        }
-        ESP_LOGI(TAG, "  mDNS: http://attendance-device.local");
-        ESP_LOGI(TAG, "========================================");
-    }
-    else
-    {
-        ESP_LOGE(TAG, "[✗] HTTP Server failed: %s", esp_err_to_name(server_err));
-    }
-    vTaskDelay(pdMS_TO_TICKS(10000));
+    mdns_start_once(); // 7. mDNS (nếu cần)
+    mdns_advertise_service_http(80);
+
+    start_webserver(); // 8. HTTP server cho UI
 }
