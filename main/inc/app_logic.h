@@ -1,4 +1,3 @@
-
 #ifndef APP_LOGIC_H
 #define APP_LOGIC_H
 
@@ -22,11 +21,11 @@ typedef struct
 
 typedef enum
 {
-    ENROLL_STATUS_SUCCESS = 0,   // Thành công
-    ENROLL_STATUS_FINGER_FAILED, // Lỗi quét vân tay
-    ENROLL_STATUS_CARD_TIMEOUT,  // Timeout quét thẻ
-    ENROLL_STATUS_SEND_FAILED,   // Gửi GAS thất bại
-    ENROLL_STATUS_INVALID_INPUT  // Input không hợp lệ
+    ENROLL_STATUS_SUCCESS = 0,
+    ENROLL_STATUS_FINGER_FAILED,
+    ENROLL_STATUS_CARD_TIMEOUT,
+    ENROLL_STATUS_SEND_FAILED,
+    ENROLL_STATUS_INVALID_INPUT
 } enroll_status_t;
 
 typedef struct

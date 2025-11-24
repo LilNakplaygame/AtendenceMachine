@@ -14,7 +14,15 @@
 #include "esp_http_client.h"
 #include "esp_sleep.h"
 
-/* ========= Event bits ========= */
+#define WIFI_SSID "KTMT - SinhVien"
+#define WIFI_PASS "sinhvien"
+#define WIFI_MAX_RETRY 3
+#define ESP_WIFI_AP_SSID "ATTENDENCE MACHINE"
+#define ESP_WIFI_CHANNEL 1
+#define ESP_WIFI_AP_PASS ""
+#define MAX_STA_CONNECTION 4
+#define DEFAULT_SCAN_LIST_SIZE 5
+
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_DISCONNECTED_BIT BIT1
 
@@ -30,7 +38,30 @@ static esp_netif_t *s_netif_ap = NULL;
 static bool s_wifi_started = false;
 static int s_retry = 0;
 
-/* ========= Event handler ========= */
+// ===== DEBUG: In thông tin IP/GW của STA =====
+void wifi_debug_print_sta_ip(void)
+{
+    if (!s_netif_sta)
+    {
+        ESP_LOGW("WiFi_DEBUG", "STA netif is NULL");
+        return;
+    }
+
+    esp_netif_ip_info_t ip;
+    if (esp_netif_get_ip_info(s_netif_sta, &ip) == ESP_OK)
+    {
+        ESP_LOGI("WiFi_DEBUG",
+                 "STA IP=" IPSTR ", GW=" IPSTR ", MASK=" IPSTR,
+                 IP2STR(&ip.ip),
+                 IP2STR(&ip.gw),
+                 IP2STR(&ip.netmask));
+    }
+    else
+    {
+        ESP_LOGW("WiFi_DEBUG", "Failed to get STA IP info");
+    }
+}
+
 static void wifi_event_handler(void *arg,
                                esp_event_base_t event_base,
                                int32_t event_id,
@@ -50,7 +81,10 @@ static void wifi_event_handler(void *arg,
     {
         ESP_LOGI(TAG_STA, "STA start → esp_wifi_connect()");
         esp_wifi_connect();
-        // Không start mDNS ở đây, chờ đến khi có IP
+        // if (mdns_helper_init() == ESP_OK)
+        // {
+        //     mdns_helper_start_http(80);
+        // }
     }
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED)
     {
@@ -76,6 +110,8 @@ static void wifi_event_handler(void *arg,
         s_retry = 0;
         xEventGroupClearBits(s_wifi_event_group, WIFI_DISCONNECTED_BIT);
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+        // mdns_helper_restart_http(80);
+        wifi_debug_print_sta_ip();
     }
 }
 
@@ -191,7 +227,6 @@ esp_err_t wifi_stop(void)
         ESP_LOGI(TAG_NET, "WiFi already stopped");
         return ESP_OK;
     }
-
     esp_err_t ret = esp_wifi_stop();
     if (ret == ESP_OK)
     {
@@ -257,8 +292,6 @@ esp_err_t Connect_New_Wifi(const char *nssid, const char *npass)
         /* Lưu WiFi config mới */
         ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &new_cfg));
         ESP_LOGI(TAG_STA, "Saved new WiFi credentials to flash");
-        mdns_restart();
-        // mDNS sẽ được restart tự động trong IP_EVENT_STA_GOT_IP
         return ESP_OK;
     }
 
@@ -426,63 +459,15 @@ bool is_internet_connected(void)
     }
 }
 
-esp_err_t wifi_connect_blocking(uint32_t timeout_ms)
+esp_err_t wifi_wait_connected(uint32_t timeout_ms)
 {
-    // 1) bảo đảm Wi-Fi driver đã start
-    esp_err_t ret = wifi_start();
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG_NET, "wifi_start failed: %s", esp_err_to_name(ret));
-        return ret;
-    }
+    wifi_start();
 
-    // 2) nếu đã connected (đã nhận IP) → OK ngay
-    EventBits_t bits_now = xEventGroupGetBits(s_wifi_event_group);
-    if (bits_now & WIFI_CONNECTED_BIT)
-    {
-        ESP_LOGI(TAG_NET, "WiFi already connected");
-        return ESP_OK;
-    }
-
-    // (tuỳ chọn) cách kiểm tra khác: đã gắn AP chưa
-    // wifi_ap_record_t ap;
-    // if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-    //     ESP_LOGI(TAG_NET, "WiFi already connected to \"%s\"", (char*)ap.ssid);
-    //     return ESP_OK;
-    // }
-
-    // 3) chưa connected → chuẩn bị chờ
-    xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT);
-    s_retry = 0;
-
-    // 4) yêu cầu kết nối (KHÔNG gọi esp_wifi_disconnect())
-    ret = esp_wifi_connect();
-    if (ret != ESP_OK && ret != ESP_ERR_WIFI_CONN)
-    {
-        // ESP_ERR_WIFI_CONN = đã có kết nối đang in-progress → vẫn cứ chờ event
-        ESP_LOGE(TAG_NET, "esp_wifi_connect failed: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    // 5) chờ tới khi CONNECTED hoặc hết timeout
     EventBits_t bits = xEventGroupWaitBits(
         s_wifi_event_group,
-        WIFI_CONNECTED_BIT | WIFI_DISCONNECTED_BIT,
-        pdTRUE,  // clear on exit
-        pdFALSE, // OR
+        WIFI_CONNECTED_BIT,
+        pdFALSE, pdFALSE,
         pdMS_TO_TICKS(timeout_ms));
 
-    if (bits & WIFI_CONNECTED_BIT)
-    {
-        ESP_LOGI(TAG_NET, "wifi_connect_blocking: connected");
-        return ESP_OK;
-    }
-    if (bits & WIFI_DISCONNECTED_BIT)
-    {
-        ESP_LOGW(TAG_NET, "wifi_connect_blocking: got DISCONNECTED while waiting");
-        return ESP_FAIL;
-    }
-
-    ESP_LOGW(TAG_NET, "wifi_connect_blocking: timeout");
-    return ESP_ERR_TIMEOUT;
+    return (bits & WIFI_CONNECTED_BIT) ? ESP_OK : ESP_ERR_TIMEOUT;
 }

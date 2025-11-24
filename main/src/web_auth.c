@@ -15,8 +15,6 @@ static const char *TAG = "WEB_AUTH";
 // Lưu mật khẩu hiện tại trong RAM
 static char s_password[WEB_AUTH_MAX_PASS_LEN] = WEB_AUTH_DEFAULT_PASS;
 
-/* ------------ NVS helper ------------ */
-
 static esp_err_t load_password_from_nvs(void)
 {
     nvs_handle_t nvs;
@@ -77,17 +75,11 @@ static esp_err_t save_password_to_nvs(const char *new_pass)
     return err;
 }
 
-/* ------------ Public API ------------ */
-
 esp_err_t web_auth_init(void)
 {
-    // Giả sử NVS đã init trong wifi_init() / app_main()
     return load_password_from_nvs();
 }
 
-/**
- * Gửi 401 + header WWW-Authenticate cho client
- */
 static void send_unauthorized(httpd_req_t *req)
 {
     httpd_resp_set_status(req, "401 Unauthorized");
@@ -97,12 +89,8 @@ static void send_unauthorized(httpd_req_t *req)
     httpd_resp_sendstr(req, "Unauthorized");
 }
 
-/**
- * Parse header "Authorization: Basic xxxx", decode base64, so sánh user/pass.
- */
 bool web_auth_check(httpd_req_t *req)
 {
-    // Đọc header Authorization
     size_t len = httpd_req_get_hdr_value_len(req, "Authorization");
     if (len == 0 || len >= 128)
     {
@@ -129,7 +117,6 @@ bool web_auth_check(httpd_req_t *req)
     const char *b64 = auth_hdr + 6;
     size_t b64_len = strlen(b64);
 
-    // decode "username:password"
     unsigned char decoded[64];
     size_t out_len = 0;
     if (mbedtls_base64_decode(decoded, sizeof(decoded), &out_len,

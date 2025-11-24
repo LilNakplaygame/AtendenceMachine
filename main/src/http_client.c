@@ -15,7 +15,7 @@ static const char *TAG = "HTTP_Client";
 #define HTTP_URL_MAX_LEN 256
 #define HTTP_CLIENT_TIMEOUT 15000
 
-#define HTTP_CLIENT_TEST "https://script.google.com/macros/s/AKfycbyDak9w8YYiFvoHKrMbOc-sZyF0nZlVPhcnWPwW-O85D5UaUV9iAmsY6CdaaTIUg0Ld/exec"
+#define HTTP_CLIENT_TEST "https://example.com/"
 
 static char s_cached_url[HTTP_URL_MAX_LEN] = {0};
 static bool s_is_initialized = false;
@@ -138,6 +138,7 @@ esp_err_t http_client_post(const char *data)
     };
 
     configure_http_client(&config, s_cached_url);
+    // configure_http_client(&config, HTTP_CLIENT_TEST);
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client)
@@ -232,6 +233,7 @@ esp_err_t http_client_get(char *out_buf, size_t out_buf_len)
     };
 
     configure_http_client(&config, s_cached_url);
+    // configure_http_client(&config, HTTP_CLIENT_TEST);
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client)

@@ -6,9 +6,9 @@
 #include "driver/gpio.h"
 #include "esp_sleep.h"
 
-#define WAKE_BUTTON_GPIO GPIO_NUM_32
+#define WAKE_BUTTON_GPIO GPIO_NUM_19
 
-#define BUTTON_DEBOUNCE_MS 30
+#define BUTTON_DEBOUNCE_MS 50
 #define BUTTON_LONG_MS 3000 // 3 giây
 
 typedef void (*gpio_button_short_press_cb_t)(void);

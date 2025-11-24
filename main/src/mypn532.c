@@ -9,7 +9,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-#define TAG "MYPN532"
+static const char *TAG = "MYPN532";
 
 static pn532_io_handle_t pn532 = NULL;
 static SemaphoreHandle_t s_pn_mutex = NULL;
@@ -38,6 +38,7 @@ esp_err_t mypn532_init(void)
             return ESP_ERR_NO_MEM;
         }
     }
+
     esp_err_t ret;
 
     ESP_LOGI(TAG, "Initializing PN532 NFC reader...");
@@ -157,83 +158,155 @@ esp_err_t mypn532_read_mifare_card(uint8_t *uid, uint8_t *uid_len)
     return ESP_OK;
 }
 
+static esp_err_t parse_autopoll_typeA(const uint8_t *blk, uint8_t blk_len, mifare_a_info_t *out)
+{
+    if (!blk || !out)
+        return ESP_ERR_INVALID_ARG;
+    if (blk_len < 5)
+        return ESP_FAIL; // Tg + ATQA(2) + SAK + Len
+
+    uint8_t idx = 0;
+    memset(out, 0, sizeof(*out));
+
+    out->tg = blk[idx++];
+    out->atqa = ((uint16_t)blk[idx++] << 8);
+    out->atqa |= blk[idx++];
+    out->sak = blk[idx++];
+    out->uid_len = blk[idx++];
+
+    if (out->uid_len > sizeof(out->uid) || (idx + out->uid_len) > blk_len)
+        return ESP_FAIL;
+
+    memcpy(out->uid, &blk[idx], out->uid_len);
+    return ESP_OK;
+}
+
+static inline bool is_mifare_1k(uint8_t sak) { return sak == 0x08; }
+
 esp_err_t mypn532_read_mifare_card_for_enroll(
     uint8_t *uid,
     uint8_t *uid_len,
     int max_retries,
-    uint32_t timeout_per_attempt)
+    uint32_t timeout)
 {
+    (void)max_retries;
+
     if (!pn532)
         return ESP_ERR_INVALID_STATE;
     if (!uid || !uid_len)
         return ESP_ERR_INVALID_ARG;
 
-    *uid_len = 7;
+    *uid_len = 0;
 
-    // ✅ THAY ĐỔI: Tính lại total timeout cho 15 giây
-    // Timeout = max_retries × (timeout_per_attempt + delay) + buffer
-    uint32_t total_timeout = max_retries * (timeout_per_attempt + PN532_ENROLL_RETRY_DELAY_MS) + 3000;
+    const uint8_t types[] = {0x10};
 
-    ESP_LOGI(TAG, "Enroll: Acquiring exclusive lock for %lu ms...", total_timeout);
+    uint8_t poll_nr = 2;
+    uint8_t period = 3;
 
-    if (!mypn532_lock(total_timeout))
+    if (timeout == 0)
     {
-        ESP_LOGE(TAG, "Enroll: Failed to acquire lock (PN532 busy)");
-        return ESP_ERR_TIMEOUT;
+        timeout = 5000;
     }
 
-    ESP_LOGI(TAG, "Enroll: Lock acquired. Waiting for card (%d attempts, %lu ms each)...",
-             max_retries, timeout_per_attempt);
+    TickType_t start_ticks = xTaskGetTickCount();
 
-    esp_err_t final_ret = ESP_ERR_TIMEOUT;
+    ESP_LOGI(TAG,
+             "Enroll(AP-direct): start waiting for card, total timeout=%lums",
+             timeout);
 
-    for (int attempt = 0; attempt < max_retries; attempt++)
+    while (1)
     {
-        ESP_LOGI(TAG, "Enroll: Attempt %d/%d...", attempt + 1, max_retries);
+        TickType_t now = xTaskGetTickCount();
+        uint32_t elapsed_ms =
+            (uint32_t)((now - start_ticks) * portTICK_PERIOD_MS);
 
-        esp_err_t ret = pn532_read_passive_target_id(
+        if (elapsed_ms >= timeout)
+        {
+            ESP_LOGI(TAG,
+                     "Enroll(AP-direct): timeout after %lums, no card",
+                     elapsed_ms);
+            return ESP_ERR_TIMEOUT; // hết 10s mà không có thẻ
+        }
+
+        // thời gian còn lại
+        uint32_t remain_ms = timeout - elapsed_ms;
+
+        // mỗi vòng chỉ chờ IRQ tối đa 500ms để còn check lại timeout tổng
+        int32_t round_timeout =
+            (remain_ms > 500) ? 500 : (int32_t)remain_ms;
+
+        pn532_autopoll_result_t res;
+        memset(&res, 0, sizeof(res));
+
+        ESP_LOGD(TAG,
+                 "Enroll(AP-direct): InAutoPoll (poll_nr=%u, period=%u, round_timeout=%ld)",
+                 poll_nr, period, (long)round_timeout);
+
+        esp_err_t err = pn532_in_auto_poll(
             pn532,
-            PN532_BRTY_ISO14443A_106KBPS,
-            uid,
-            uid_len,
-            timeout_per_attempt);
+            poll_nr,
+            period,
+            types, 1,
+            &res,
+            round_timeout); // đây chỉ là thời gian chờ IRQ 1 vòng
 
-        if (ret == ESP_OK && *uid_len > 0)
+        // ====== XỬ LÝ KẾT QUẢ 1 VÒNG ======
+
+        if (err == ESP_ERR_TIMEOUT)
         {
-            ESP_LOGI(TAG, "Enroll: Card detected on attempt %d!", attempt + 1);
-            ESP_LOGI(TAG, "Enroll: UID length: %d bytes", *uid_len);
-            ESP_LOG_BUFFER_HEX(TAG, uid, *uid_len);
-            final_ret = ESP_OK;
-            break;
+            // vòng này không có IRQ, coi như chưa thấy thẻ → quay lại while nếu chưa hết 10s
+            ESP_LOGD(TAG, "Enroll(AP-direct): round timeout, no IRQ");
+            continue;
+        }
+        else if (err != ESP_OK)
+        {
+            ESP_LOGW(TAG,
+                     "Enroll(AP-direct): InAutoPoll error: %s",
+                     esp_err_to_name(err));
+            continue;
+            // return err;
         }
 
-        if (ret == ESP_ERR_TIMEOUT)
+        if (res.nb_targets == 0)
         {
-            ESP_LOGD(TAG, "Enroll: No card (attempt %d/%d)", attempt + 1, max_retries);
-        }
-        else
-        {
-            ESP_LOGW(TAG, "Enroll: Read error: %s (attempt %d/%d)",
-                     esp_err_to_name(ret), attempt + 1, max_retries);
+            ESP_LOGD(TAG,
+                     "Enroll(AP-direct): round finished, nb_targets=0, continue");
+            continue;
         }
 
-        // ✅ THAY ĐỔI: Giảm delay từ 3s → 1s
-        if (attempt < max_retries - 1)
+        for (uint8_t i = 0; i < res.nb_targets; ++i)
         {
-            ESP_LOGI(TAG, "Enroll: Waiting %dms before retry...", PN532_ENROLL_RETRY_DELAY_MS);
-            vTaskDelay(pdMS_TO_TICKS(PN532_ENROLL_RETRY_DELAY_MS));
+            const pn532_autopoll_target_t *t = &res.targets[i];
+
+            mifare_a_info_t info;
+            if (parse_autopoll_typeA(t->data, t->len, &info) == ESP_OK)
+            {
+                ESP_LOGD(TAG,
+                         "Enroll(AP-direct): Target %u -> Tg=%u ATQA=0x%04X SAK=0x%02X UIDlen=%u",
+                         i, info.tg, info.atqa, info.sak, info.uid_len);
+
+                if (is_mifare_1k(info.sak) && info.uid_len > 0)
+                {
+                    *uid_len = info.uid_len;
+                    memcpy(uid, info.uid, info.uid_len);
+
+                    ESP_LOGI(TAG, "Enroll(AP-direct): Mifare 1K detected, UID:");
+                    ESP_LOG_BUFFER_HEX(TAG, uid, *uid_len);
+                    return ESP_OK;
+                }
+            }
+            else
+            {
+                ESP_LOGW(TAG,
+                         "Enroll(AP-direct): parse_autopoll_typeA failed for target %u",
+                         i);
+            }
         }
+
+        ESP_LOGD(TAG,
+                 "Enroll(AP-direct): round had targets but none is Mifare 1K, continue");
+        // quay lại while; nếu chưa đủ timeout tổng thì tiếp tục chờ
     }
-
-    mypn532_unlock();
-    ESP_LOGI(TAG, "Enroll: Lock released");
-
-    if (final_ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Enroll: Card scan timeout after %d attempts!", max_retries);
-    }
-
-    return final_ret;
 }
 
 esp_err_t mypn532_authenticate(uint8_t *uid, uint8_t uid_len, uint8_t block_number,
@@ -359,31 +432,6 @@ esp_err_t mypn532_write_block(uint8_t block_number, uint8_t *data)
     return ESP_OK;
 }
 
-static esp_err_t parse_autopoll_typeA(const uint8_t *blk, uint8_t blk_len, mifare_a_info_t *out)
-{
-    if (!blk || !out)
-        return ESP_ERR_INVALID_ARG;
-    if (blk_len < 5)
-        return ESP_FAIL; // Tg + ATQA(2) + SAK + Len
-
-    uint8_t idx = 0;
-    memset(out, 0, sizeof(*out));
-
-    out->tg = blk[idx++];
-    out->atqa = ((uint16_t)blk[idx++] << 8);
-    out->atqa |= blk[idx++];
-    out->sak = blk[idx++];
-    out->uid_len = blk[idx++];
-
-    if (out->uid_len > sizeof(out->uid) || (idx + out->uid_len) > blk_len)
-        return ESP_FAIL;
-
-    memcpy(out->uid, &blk[idx], out->uid_len);
-    return ESP_OK;
-}
-
-static inline bool is_mifare_1k(uint8_t sak) { return sak == 0x08; }
-
 esp_err_t mypn532_autopoll_read_mifare1k_uid(uint8_t *uid, uint8_t *uid_len,
                                              uint8_t poll_nr, uint8_t period,
                                              int32_t timeout_ms)
@@ -393,19 +441,7 @@ esp_err_t mypn532_autopoll_read_mifare1k_uid(uint8_t *uid, uint8_t *uid_len,
     if (!uid || !uid_len)
         return ESP_ERR_INVALID_ARG;
 
-    // Type 0x10 = “Mifare @ 106kbps (passive A)”
     const uint8_t types[] = {0x10};
-
-    // Tính thời gian khoá tạm đủ rộng: poll_nr * period *   150ms + buffer
-    uint32_t est_ms = (uint32_t)poll_nr * (uint32_t)period * 150u + 1500u;
-    if (timeout_ms > 0 && (uint32_t)timeout_ms > est_ms)
-        est_ms = timeout_ms + 500; // nếu caller cho timeout lớn hơn thì ưu tiên
-
-    if (!mypn532_lock(est_ms))
-    {
-        ESP_LOGW(TAG, "InAutoPoll: lock timeout");
-        return ESP_ERR_TIMEOUT;
-    }
 
     pn532_autopoll_result_t res;
     memset(&res, 0, sizeof(res));
@@ -416,26 +452,32 @@ esp_err_t mypn532_autopoll_read_mifare1k_uid(uint8_t *uid, uint8_t *uid_len,
                                        types, 1,
                                        &res,
                                        timeout_ms);
-    mypn532_unlock();
 
     if (err != ESP_OK)
     {
         ESP_LOGW(TAG, "InAutoPoll error: %s", esp_err_to_name(err));
         return err;
     }
+    // uint32_t est_ms = (uint32_t)poll_nr * (uint32_t)period * 150u + 1500u;
+    // if (timeout_ms > 0 && (uint32_t)timeout_ms > est_ms)
+    //     est_ms = timeout_ms + 500;
+    // if (!mypn532_lock(est_ms))
+    // {
+    //     ESP_LOGW(TAG, "InAutoPoll: lock timeout");
+    //     return ESP_ERR_TIMEOUT;
+    // }
 
     if (res.nb_targets == 0)
     {
         ESP_LOGI(TAG, "InAutoPoll: không thấy thẻ");
+        // mypn532_unlock();
         return ESP_ERR_NOT_FOUND;
     }
 
-    // Duyệt tối đa 2 target, chọn đúng Mifare 1K (SAK=0x08)
     for (uint8_t i = 0; i < res.nb_targets; ++i)
     {
         const pn532_autopoll_target_t *t = &res.targets[i];
 
-        // Response Type không dùng “generic”, nhưng vẫn parse như Type A
         mifare_a_info_t info;
         if (parse_autopoll_typeA(t->data, t->len, &info) == ESP_OK)
         {
@@ -447,11 +489,12 @@ esp_err_t mypn532_autopoll_read_mifare1k_uid(uint8_t *uid, uint8_t *uid_len,
                 memcpy(uid, info.uid, info.uid_len);
                 ESP_LOGI(TAG, "InAutoPoll: Mifare 1K detected, UID:");
                 ESP_LOG_BUFFER_HEX(TAG, uid, *uid_len);
+                // mypn532_unlock();
                 return ESP_OK;
             }
         }
     }
-
     ESP_LOGI(TAG, "InAutoPoll: có thẻ nhưng không phải Mifare 1K");
+    // mypn532_unlock();
     return ESP_ERR_NOT_FOUND;
 }

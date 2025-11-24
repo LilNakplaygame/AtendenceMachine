@@ -36,58 +36,6 @@ static void sntp_sync_time_cb(struct timeval *tv)
     ESP_LOGI(TAG, "SNTP sync success, current time: %s", buf);
 }
 
-/*----------------------------------------------------
- * Hàm NTP blocking
- *----------------------------------------------------*/
-// Chỉ NTP nếu giờ đang rác / chưa hợp lệ
-esp_err_t time_sync_invalid(uint32_t timeout_ms)
-{
-    time_t now;
-    time(&now);
-
-    if (now > TIME_VALID_THRESHOLD)
-    {
-        ESP_LOGI(TAG, "Time already looks valid, skip NTP");
-        s_time_synced = true;
-        return ESP_OK;
-    }
-
-    ESP_LOGI(TAG, "Starting SNTP sync (invalid time)...");
-
-    if (esp_sntp_enabled())
-    {
-        esp_sntp_stop();
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-
-    sntp_setoperatingmode(SNTP_OPMODE_POLL);
-    sntp_setservername(0, "pool.ntp.org");
-    sntp_setservername(1, "time.google.com");
-    sntp_set_time_sync_notification_cb(sntp_sync_time_cb);
-    sntp_init();
-
-    uint32_t waited = 0;
-    const uint32_t step = 500;
-
-    while (waited < timeout_ms)
-    {
-        vTaskDelay(pdMS_TO_TICKS(step));
-        waited += step;
-
-        time(&now);
-        if (now > TIME_VALID_THRESHOLD)
-        {
-            s_time_synced = true;
-            s_rtc_last_ntp_ts = now;
-            ESP_LOGI(TAG, "Time sync done (invalid→valid)");
-            return ESP_OK;
-        }
-    }
-
-    ESP_LOGW(TAG, "Time sync timeout after %u ms", (unsigned)timeout_ms);
-    return ESP_ERR_TIMEOUT;
-}
-
 // Luôn cố gắng NTP, kể cả giờ đang "có vẻ hợp lý"
 esp_err_t time_sync_blocking(uint32_t timeout_ms)
 {

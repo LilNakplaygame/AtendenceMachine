@@ -148,20 +148,16 @@ static void button_event_task(void *arg)
     }
 }
 
-/* ========= Public API ========= */
-
 esp_err_t gpio_button_init(void)
 {
     esp_err_t err;
 
-    // Không init lại nhiều lần
     if (s_button_task_handle != NULL)
     {
         ESP_LOGW(TAG, "gpio_button_init called multiple times, ignoring");
         return ESP_OK;
     }
 
-    // 1) Cấu hình GPIO input + pull-up (nút kéo xuống GND)
     gpio_config_t io_conf = {
         .pin_bit_mask = 1ULL << WAKE_BUTTON_GPIO,
         .mode = GPIO_MODE_INPUT,
@@ -179,7 +175,6 @@ esp_err_t gpio_button_init(void)
     }
     ESP_LOGI(TAG, "Button GPIO %d initialized (input + pull-up)", WAKE_BUTTON_GPIO);
 
-    // 2) Tạo queue
     if (!s_button_evt_queue)
     {
         s_button_evt_queue = xQueueCreate(10, sizeof(button_evt_t));
@@ -190,7 +185,6 @@ esp_err_t gpio_button_init(void)
         }
     }
 
-    // 3) Tạo timer long-press
     if (!s_button_long_timer)
     {
         const esp_timer_create_args_t targs = {
@@ -205,7 +199,6 @@ esp_err_t gpio_button_init(void)
         }
     }
 
-    // 4) Cài ISR service (chỉ 1 lần)
     if (!s_isr_service_installed)
     {
         err = gpio_install_isr_service(0);
@@ -217,7 +210,6 @@ esp_err_t gpio_button_init(void)
         s_isr_service_installed = true;
     }
 
-    // 5) Bật interrupt cạnh cho chân nút
     err = gpio_set_intr_type(WAKE_BUTTON_GPIO, GPIO_INTR_ANYEDGE);
     if (err != ESP_OK)
     {

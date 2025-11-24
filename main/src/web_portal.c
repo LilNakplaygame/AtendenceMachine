@@ -73,13 +73,11 @@ esp_err_t web_portal_open(void)
         ESP_LOGW(TAG, "web_portal_open: portal đã mở rồi");
         return ESP_ERR_INVALID_STATE;
     }
-
-    // 1) Đảm bảo có WiFi
-    esp_err_t err = wifi_connect_blocking(8000); // chờ tối đa 8s
+    esp_err_t err = wifi_wait_connected(10000); // chờ tối đa 8s
     if (err != ESP_OK)
     {
         ESP_LOGW(TAG, "WiFi connect failed: %s", esp_err_to_name(err));
-        return err;
+        // return err;
     }
 
     // 2) Start HTTP server
@@ -137,8 +135,6 @@ void web_portal_kick(void)
         return;
     }
 
-    // Reset timeout: mỗi request → đếm lại 5 phút
     esp_timer_stop(s_portal_timer);
     esp_timer_start_once(s_portal_timer, WEB_TIMEOUT_US);
-    // ESP_LOGD(TAG, "web_portal_kick: extend timeout");
 }

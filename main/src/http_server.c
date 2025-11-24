@@ -14,6 +14,7 @@
 #include "web_portal.h"
 #include "nvs.h"
 #include "http_client.h"
+#include "mdns_helper.h"
 #include "lwip/sockets.h"
 #include "esp_timer.h"
 
@@ -31,6 +32,7 @@ static esp_err_t sync_handler(httpd_req_t *req);
 static esp_err_t config_gas_url_handler(httpd_req_t *req);
 static esp_err_t settings_handler(httpd_req_t *req);
 static esp_err_t settings_change_password_handler(httpd_req_t *req);
+static esp_err_t deep_sleep_handler(httpd_req_t *req);
 
 extern const uint8_t wifi_manager_html_start[] asm("_binary_wifi_manager_html_start");
 extern const uint8_t wifi_manager_html_end[] asm("_binary_wifi_manager_html_end");
@@ -329,7 +331,6 @@ esp_err_t start_webserver(void)
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
 
-    // ===== QUAN TRỌNG: Tăng số URI handlers =====
     config.max_uri_handlers = 20;
     config.stack_size = 10240;
     config.recv_wait_timeout = 10;
@@ -338,7 +339,6 @@ esp_err_t start_webserver(void)
 
     ESP_LOGI(TAG, "Starting HTTP server with %d max URI handlers", config.max_uri_handlers);
 
-    // LƯU VÀO s_server thay vì biến local
     if (httpd_start(&s_server, &config) != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to start HTTP server");
@@ -348,7 +348,6 @@ esp_err_t start_webserver(void)
 
     ESP_LOGI(TAG, "HTTP server started successfully");
 
-    // Register handlers...
     httpd_uri_t uri_root = {
         .uri = "/",
         .method = HTTP_GET,
@@ -398,7 +397,7 @@ esp_err_t start_webserver(void)
         .method = HTTP_POST,
         .handler = sync_handler};
     httpd_uri_t uri_config_gas_url = {
-        .uri = "/members/url", // trùng với URL trên front-end
+        .uri = "/members/url",
         .method = HTTP_POST,
         .handler = config_gas_url_handler};
     httpd_uri_t uri_settings = {
@@ -409,7 +408,10 @@ esp_err_t start_webserver(void)
         .uri = "/settings/change_password",
         .method = HTTP_POST,
         .handler = settings_change_password_handler};
-
+    httpd_uri_t uri_deep_sleep_handler = {
+        .uri = "/settings/deep_sleep",
+        .method = HTTP_POST,
+        .handler = deep_sleep_handler};
     httpd_register_uri_handler(s_server, &uri_root);
     httpd_register_uri_handler(s_server, &uri_css);
     httpd_register_uri_handler(s_server, &uri_ico);
@@ -425,8 +427,27 @@ esp_err_t start_webserver(void)
     httpd_register_uri_handler(s_server, &uri_config_gas_url);
     httpd_register_uri_handler(s_server, &uri_settings);
     httpd_register_uri_handler(s_server, &uri_change_pass);
+    httpd_register_uri_handler(s_server, &uri_deep_sleep_handler);
 
     ESP_LOGI(TAG, "All URI handlers registered successfully");
+
+    esp_err_t err = mdns_helper_init();
+    if (err != ESP_OK)
+    {
+        ESP_LOGW(TAG, "mDNS init failed: %s", esp_err_to_name(err));
+    }
+    else
+    {
+        err = mdns_helper_start_http(config.server_port);
+        if (err != ESP_OK)
+        {
+            ESP_LOGW(TAG, "Failed to start mDNS HTTP service: %s", esp_err_to_name(err));
+        }
+        else
+        {
+            ESP_LOGI(TAG, "mDNS HTTP service started on port %u", config.server_port);
+        }
+    }
     return ESP_OK;
 }
 

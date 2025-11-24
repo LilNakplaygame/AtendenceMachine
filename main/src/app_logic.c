@@ -2,6 +2,8 @@
 #include "mypn532.h"
 #include "as608.h"
 #include "littlefs_logger.h"
+#include "nvs_flash.h"
+#include "sync_service.h"
 #include "http_client.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
@@ -12,12 +14,18 @@
 #include "cJSON.h"
 #include "esp_mac.h"
 #include "gpio.h"
+#include "time_sync.h"
 #include "web_portal.h"
+#include "mywifi.h"
+
+#define PN532_EVT_ENROLL_ACTIVE (1 << 0)
 
 static const char *TAG = "APP_LOGIC";
 
 static void on_button_short_press(void);
 static void on_button_long_press(void);
+
+EventGroupHandle_t g_pn532_evt = NULL;
 
 static time_t get_current_time(void)
 {
@@ -41,7 +49,6 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
     ESP_LOGI(TAG, "🚀 STARTING ENROLLMENT");
     ESP_LOGI(TAG, "========================================");
 
-    // ===== VALIDATE INPUT =====
     if (!request || request->name[0] == '\0' || request->student_id[0] == '\0')
     {
         ESP_LOGE(TAG, "Invalid input parameters");
@@ -56,11 +63,8 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
     esp_err_t ret = ESP_FAIL;
     uint16_t finger_id = 0;
 
-    // ========================================
-    // STEP 1: FINGERPRINT ENROLLMENT
-    // ========================================
     ESP_LOGI(TAG, "");
-    ESP_LOGI(TAG, "📌 STEP 1: FINGERPRINT ENROLLMENT");
+    ESP_LOGI(TAG, "STEP 1: FINGERPRINT ENROLLMENT");
     ESP_LOGI(TAG, "----------------------------------------");
 
     ESP_LOGI(TAG, "Calling as608_do_enroll()...");
@@ -70,51 +74,56 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
 
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "❌ STEP 1 FAILED: Fingerprint enrollment failed!");
+        ESP_LOGE(TAG, "STEP 1 FAILED: Fingerprint enrollment failed!");
         ESP_LOGE(TAG, "Error: %s", esp_err_to_name(ret));
         result->status = ENROLL_STATUS_FINGER_FAILED;
         return ret;
     }
 
     result->finger_id = finger_id;
-    ESP_LOGI(TAG, "✅ STEP 1 SUCCESS: Fingerprint ID = %d", finger_id);
+    ESP_LOGI(TAG, "STEP 1 SUCCESS: Fingerprint ID = %d", finger_id);
 
-    // ========================================
-    // STEP 2: RFID CARD SCANNING
-    // ========================================
     ESP_LOGI(TAG, "");
-    ESP_LOGI(TAG, "📌 STEP 2: RFID CARD SCANNING");
+    ESP_LOGI(TAG, "STEP 2: RFID CARD SCANNING");
     ESP_LOGI(TAG, "----------------------------------------");
+
+    if (g_pn532_evt)
+    {
+        xEventGroupSetBits(g_pn532_evt, PN532_EVT_ENROLL_ACTIVE);
+    }
 
     uint8_t uid[10] = {0};
     uint8_t uid_len = 0;
-
     ret = mypn532_read_mifare_card_for_enroll(
         uid,
         &uid_len,
         PN532_ENROLL_MAX_RETRIES,
         PN532_ENROLL_TIMEOUT_MS);
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    if (g_pn532_evt)
+    {
+        xEventGroupClearBits(g_pn532_evt, PN532_EVT_ENROLL_ACTIVE);
+    }
 
     if (ret != ESP_OK || uid_len == 0)
     {
-        ESP_LOGE(TAG, "❌ STEP 2 FAILED: Card scan timeout (15s)");
+        ESP_LOGE(TAG, "STEP 2 FAILED: Card scan timeout (15s)");
         ESP_LOGW(TAG, "Rolling back fingerprint ID %d...", finger_id);
 
         esp_err_t del_ret = as608_delete_fingerprint(finger_id);
         if (del_ret == ESP_OK)
         {
-            ESP_LOGI(TAG, "✅ Fingerprint rolled back successfully");
+            ESP_LOGI(TAG, "Fingerprint rolled back successfully");
         }
         else
         {
-            ESP_LOGE(TAG, "❌ Failed to rollback fingerprint: %s", esp_err_to_name(del_ret));
+            ESP_LOGE(TAG, "Failed to rollback fingerprint: %s", esp_err_to_name(del_ret));
         }
 
         result->status = ENROLL_STATUS_CARD_TIMEOUT;
         return ESP_ERR_TIMEOUT;
     }
 
-    // Chuyển UID sang hex string
     size_t need = (size_t)uid_len * 2;
     if (need >= sizeof(result->card_uid))
         need = sizeof(result->card_uid) - 1;
@@ -124,16 +133,13 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
         snprintf(result->card_uid + (i * 2), 3, "%02X", uid[i]);
     }
 
-    ESP_LOGI(TAG, "✅ STEP 2 SUCCESS: Card UID = %s", result->card_uid);
+    ESP_LOGI(TAG, "STEP 2 SUCCESS: Card UID = %s", result->card_uid);
+    ESP_LOGI(TAG, "PLEASE REMOVE YOUR CARD NOW!");
 
-    // ========================================
-    // STEP 3: SEND TO SERVER (GAS)
-    // ========================================
     ESP_LOGI(TAG, "");
-    ESP_LOGI(TAG, "📌 STEP 3: SENDING TO SERVER");
+    ESP_LOGI(TAG, "STEP 3: SENDING TO SERVER");
     ESP_LOGI(TAG, "----------------------------------------");
 
-    // ✅ Tạo JSON payload
     cJSON *root = cJSON_CreateObject();
     if (!root)
     {
@@ -163,17 +169,26 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
 
     ESP_LOGI(TAG, "JSON payload: %s", json_str);
 
-    // ✅ INIT → POST → CLEANUP trong 1 lần
     ESP_LOGI(TAG, "Initializing HTTP client...");
 
     ESP_LOGI(TAG, "Posting to GAS...");
+
+    if (is_internet_connected())
+    {
+        ESP_LOGI(TAG, "Internet is connected.");
+    }
+    else
+    {
+        ESP_LOGI(TAG, "Internet is NOT connected.");
+    }
+
     ret = http_client_post(json_str);
 
     ESP_LOGI(TAG, "HTTP POST result: 0x%X (%s)", ret, esp_err_to_name(ret));
 
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "❌ STEP 3 FAILED: HTTP POST failed");
+        ESP_LOGE(TAG, "STEP 3 FAILED: HTTP POST failed");
         ESP_LOGW(TAG, "Rolling back fingerprint ID %d...", finger_id);
 
         as608_delete_fingerprint(finger_id);
@@ -193,12 +208,6 @@ esp_err_t app_enroll_member(const enroll_request_t *request, enroll_result_t *re
     ESP_LOGI(TAG, "Card UID: %s", result->card_uid);
     ESP_LOGI(TAG, "========================================");
 
-    ESP_LOGI(TAG, "PLEASE REMOVE YOUR CARD NOW!");
-    ESP_LOGI(TAG, "Waiting 5 seconds for card removal...");
-
-    vTaskDelay(pdMS_TO_TICKS(5000)); // Đợi 5 giây
-
-    ESP_LOGI(TAG, "Card removal time completed");
     ESP_LOGI(TAG, "System ready for attendance scanning");
 
     result->status = ENROLL_STATUS_SUCCESS;
@@ -211,6 +220,16 @@ void pn532_task(void *pvParameters)
 
     while (1)
     {
+        if (g_pn532_evt)
+        {
+            EventBits_t bits = xEventGroupGetBits(g_pn532_evt);
+            if (bits & PN532_EVT_ENROLL_ACTIVE)
+            {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+        }
+
         uint8_t uid[10] = {0};
         uint8_t uid_len = 0;
         esp_err_t ret = mypn532_autopoll_read_mifare1k_uid(
@@ -317,6 +336,16 @@ static void create_tasks(void)
         0 // ← CPU 0
     );
 
+    if (g_pn532_evt == NULL)
+    {
+        g_pn532_evt = xEventGroupCreate();
+        if (g_pn532_evt == NULL)
+        {
+            ESP_LOGE("RFID", "Failed to create PN532 event group");
+            return;
+        }
+    }
+
     if (ret1 == pdPASS)
     {
         ESP_LOGI(TAG, "✅ PN532 task created on CPU 0");
@@ -355,33 +384,64 @@ static void create_tasks(void)
     ESP_LOGI(TAG, "========================================");
 }
 
+void time_sync_on_boot(void)
+{
+    if (!time_sync_need_boot_sync())
+    {
+        ESP_LOGI("TIME_SYNC", "Boot time seems OK, skip forced NTP");
+        return;
+    }
+
+    ESP_LOGW("TIME_SYNC", "Boot needs NTP sync, trying WiFi + SNTP...");
+
+    esp_err_t wret = wifi_wait_connected(12000);
+    if (wret != ESP_OK)
+    {
+        wifi_stop();
+        ESP_LOGE("TIME_SYNC", "wifi_connect_blocking failed: %s", esp_err_to_name(wret));
+        return;
+    }
+
+    esp_err_t tret = time_sync_blocking(20000);
+    if (tret == ESP_OK)
+    {
+        ESP_LOGI("TIME_SYNC", "Boot NTP sync OK");
+    }
+    else
+    {
+        wifi_stop();
+        ESP_LOGW("TIME_SYNC", "Boot NTP sync FAILED: %s", esp_err_to_name(tret));
+    }
+}
+
 esp_err_t app_logic_init(void)
 {
-    esp_err_t ret;
+    nvs_flash_init();
 
-    littlefs_logger_init();
-    ESP_LOGI(TAG, "LittleFS initialized");
-
-    // ===== Init web portal timer =====
-    ESP_ERROR_CHECK(web_portal_init());
-
-    // ===== Init button (short/long press) =====
-    ESP_ERROR_CHECK(gpio_button_init());
+    gpio_button_init();
     gpio_button_set_short_press_callback(on_button_short_press);
     gpio_button_set_long_press_callback(on_button_long_press);
 
-    // ===== Initialize PN532 =====
-    ret = mypn532_init();
-    ESP_LOGI(TAG, "PN532 initialized");
+    as608_init();
 
-    // ===== Initialize AS608 =====
-    ret = as608_init();
-    ESP_LOGI(TAG, "AS608 initialized");
+    mypn532_init();
 
-    // ===== Create tasks (PN532 + AS608) =====
+    littlefs_logger_init();
+
+    wifi_init();
+
+    time_sync_init();
+    time_sync_on_boot();
+
+    http_client_init();
+
+    sync_service_init();
+    sync_service_set_daily_time(23, 0);
+    sync_service_start();
+
+    web_portal_init();
+
     create_tasks();
-
-    ESP_LOGI(TAG, "App logic initialized successfully");
     return ESP_OK;
 }
 
@@ -390,12 +450,11 @@ esp_err_t app_members_list_json(char *out_json, size_t max_len)
     if (!out_json || max_len == 0)
         return ESP_ERR_INVALID_ARG;
 
-    char body[4096]; // buffer tạm để đọc từ GAS (tùy m, miễn đủ lớn)
+    char body[4096];
     esp_err_t err = http_client_get(body, sizeof(body));
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "app_members_list_json: http_client_get failed: %s", esp_err_to_name(err));
-        // Cho web vẫn chạy được: trả mảng rỗng
         strncpy(out_json, "[]", max_len);
         out_json[max_len - 1] = '\0';
         return err;
@@ -404,12 +463,11 @@ esp_err_t app_members_list_json(char *out_json, size_t max_len)
     size_t body_len = strlen(body);
     ESP_LOGI(TAG, "app_members_list_json: body len=%d", (int)body_len);
 
-    // 🔎 Tìm đoạn JSON dạng [ .... ]
     char *start = strchr(body, '[');
     char *end = NULL;
     if (start)
     {
-        end = strrchr(start, ']'); // tìm dấu ']' cuối cùng sau '['
+        end = strrchr(start, ']');
     }
 
     if (!start || !end || end <= start)
@@ -438,7 +496,6 @@ esp_err_t app_delete_member(const char *mssv, int finger_id)
     if (finger_id >= 0)
     {
         ESP_LOGI(TAG, "Deleting fingerprint id=%d on AS608", finger_id);
-        // Xóa template vân tay
         err = as608_delete_fingerprint((uint16_t)finger_id);
         if (err != ESP_OK)
         {
@@ -453,9 +510,6 @@ esp_err_t app_delete_member(const char *mssv, int finger_id)
         ESP_LOGW(TAG, "finger_id < 0, skip AS608 delete");
     }
 
-    /*--------------------------------------------------
-     * 2) Gửi DELETE lên GAS để xóa trong Google Sheet
-     *--------------------------------------------------*/
     char payload[256];
     int n = snprintf(payload, sizeof(payload),
                      "{\"type\":\"delete\",\"mssv\":\"%s\",\"finger_id\":%d}",
@@ -474,7 +528,7 @@ esp_err_t app_delete_member(const char *mssv, int finger_id)
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "http_client_post(delete) failed: %s", esp_err_to_name(err));
-        return err; // lúc này sensor đã xóa rồi, sheet chưa xóa → lệch, nhưng đúng ý m là ưu tiên sensor trước
+        return err;
     }
 
     ESP_LOGI(TAG, "GAS delete OK (mssv=%s, finger_id=%d)", mssv ? mssv : "", finger_id);
@@ -527,7 +581,6 @@ esp_err_t app_update_member(const member_update_request_t *req)
 static void on_button_short_press(void)
 {
     ESP_LOGI(TAG, "BUTTON SHORT PRESS (hiện chưa làm gì)");
-    // m thích thì sau này làm gì đó: bật LCD menu, in log, v.v.
 }
 
 static void on_button_long_press(void)

@@ -41,6 +41,7 @@
     "cjson.h": "c",
     "esp_timer.h": "c",
     "cstdint": "c",
-    "mdns.h": "c"
+    "mdns.h": "c",
+    "chrono": "c"
   }
 }

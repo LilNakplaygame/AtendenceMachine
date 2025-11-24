@@ -106,7 +106,7 @@ esp_err_t sync_service(void)
     ESP_LOGI(TAG, "Starting sync...");
 
     // 1) Kết nối Wi-Fi
-    ret = wifi_connect_blocking(8000);
+    ret = wifi_wait_connected(8000);
     if (ret != ESP_OK)
     {
         ESP_LOGW(TAG, "wifi_connect_blocking failed: %s, skip sync",
