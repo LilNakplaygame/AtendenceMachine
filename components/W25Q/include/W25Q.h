@@ -1,6 +1,29 @@
 #ifndef __W25Q_H__
 #define __W25Q_H__
 
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "driver/gpio.h"
+
+#define W25Q_MOSI 13
+#define W25Q_MISO 12
+#define W25Q_SCLK 14
+#define W25Q_CS 15
+#define W25Q_MAX_TRANSFER_SIZE 38400 * 2
+#define W25Q_CLK_SPEED 20 * 1000 * 1000
+
+#define W25Q_ENABLE_RESET 0x66
+#define W25Q_RESET 0x99
+#define W25Q_WRITE_ENABLE 0x06
+#define W25Q_WRITE_DISABLE 0x04
+#define W25Q_ERASE 0xC7
+
+#define STATUS_REG_1_READ 0x05
+#define STATUS_REG_1_WRITE 0x01
+#define BUSY_BIT 0
+
 typedef enum
 {
     BLOCK_4KB = 0x20,

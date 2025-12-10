@@ -2,34 +2,12 @@
 #include <driver/spi_master.h>
 #include <string.h>
 #include "W25Q.h"
-#include "esp_log.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/semphr.h"
 #include "data.h"
-
-#define W25Q_MOSI 13
-#define W25Q_MISO 12
-#define W25Q_SCLK 14
-#define W25Q_CS 15
-#define W25Q_MAX_TRANSFER_SIZE 38400 * 2
-#define W25Q_CLK_SPEED 20 * 1000 * 1000 // 40 MHz
-
-#define W25Q_ENABLE_RESET 0x66
-#define W25Q_RESET 0x99
-#define W25Q_WRITE_ENABLE 0x06
-#define W25Q_WRITE_DISABLE 0x04
-#define W25Q_ERASE 0xC7
-
-#define STATUS_REG_1_READ 0x05
-#define STATUS_REG_1_WRITE 0x01
-#define BUSY_BIT 0
 
 const char *TAG = "W25Q";
 
 spi_device_handle_t spi_w25q;
-
-SemaphoreHandle_t mutex_w25q_using;
+extern SemaphoreHandle_t spi_mutex;
 
 const GIF_infor GIF_infor_array[NUM] = {
     {.addr = 0x000000, .n_frame = 11},
@@ -61,8 +39,6 @@ void W25Q_init()
     };
     ESP_ERROR_CHECK(spi_bus_initialize(HSPI_HOST, &cfg, SPI_DMA_CH2));
     ESP_ERROR_CHECK(spi_bus_add_device(HSPI_HOST, &devcfg, &spi_w25q));
-
-    mutex_w25q_using = xSemaphoreCreateMutex();
 }
 
 void W25Q_send(const uint8_t *tx_data, size_t len)
@@ -76,9 +52,9 @@ void W25Q_send(const uint8_t *tx_data, size_t len)
     t.tx_buffer = tx_data;
     t.rx_buffer = NULL;
     t.rxlength = 0;
-    xSemaphoreTake(mutex_w25q_using, portMAX_DELAY);
+    xSemaphoreTake(spi_mutex, portMAX_DELAY);
     ESP_ERROR_CHECK(spi_device_transmit(spi_w25q, &t));
-    xSemaphoreGive(mutex_w25q_using);
+    xSemaphoreGive(spi_mutex);
     return;
 }
 
@@ -93,9 +69,9 @@ void W25Q_receive(uint8_t *rx_data, size_t len)
     t.tx_buffer = NULL;
     t.rxlength = len * 8;
     t.rx_buffer = rx_data;
-    xSemaphoreTake(mutex_w25q_using, portMAX_DELAY);
+    xSemaphoreTake(spi_mutex, portMAX_DELAY);
     ESP_ERROR_CHECK(spi_device_transmit(spi_w25q, &t));
-    xSemaphoreGive(mutex_w25q_using);
+    xSemaphoreGive(spi_mutex);
     return;
 }
 
@@ -110,9 +86,9 @@ void W25Q_send_and_receive(const uint8_t *tx_data, uint8_t *rx_data, size_t len)
     t.tx_buffer = tx_data;
     t.rx_buffer = rx_data;
     t.rxlength = len * 8;
-    xSemaphoreTake(mutex_w25q_using, portMAX_DELAY);
+    xSemaphoreTake(spi_mutex, portMAX_DELAY);
     ESP_ERROR_CHECK(spi_device_transmit(spi_w25q, &t));
-    xSemaphoreGive(mutex_w25q_using);
+    xSemaphoreGive(spi_mutex);
     return;
 }
 

@@ -3,6 +3,7 @@
 #include "driver/dac_oneshot.h"
 #include "TFT.h"
 #include "W25Q.h"
+#include "SDcard.h"
 #include "PNG_converter.h"
 #include "wifi_station.h"
 #include "http_cli.h"
@@ -15,10 +16,12 @@
 #include "rom/ets_sys.h"
 #include "esp_system.h"
 #include <time.h>
-#include "data.h"
+#include "data_test.h"
 
 TaskHandle_t TFT_task_handle = NULL;
 TaskHandle_t audio_task_handle = NULL;
+
+SemaphoreHandle_t spi_mutex;
 
 void init()
 {
@@ -26,6 +29,7 @@ void init()
     TFT_gpio_init();
     TFT_Init();
     W25Q_init();
+    SDcard_Init();
     audio_init();
 }
 
@@ -33,55 +37,35 @@ void TFT_task(void *pvParameters)
 {
     while (1)
     {
-        GIF_name name = GIF_20_11;
-        vTaskResume(audio_task_handle);
+        GIF_name name = GIF_HAPPYBIRTHDAY;
         TFT_ShowGIF(name);
         printf("TFT task \n");
         for (int i = 0; i < 4; i++)
         {
             TFT_ShowGIF(name);
         }
-        vTaskSuspend(TFT_task_handle);
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
 
 void audio_task(void *pvParameters)
 {
-    vTaskSuspend(audio_task_handle);
+    audio_speak_path("/sdcard/HP9.WAV");
     while (1)
     {
-        audio_speak(0x300000, 55040);
+
         printf("audio task \n");
-        vTaskSuspend(audio_task_handle);
+        vTaskDelay(pdMS_TO_TICKS(20000));
     }
 }
 
 void app_main(void)
 {
-    // Demo chuyển đổi ảnh từ PNG sang BIN rồi xuất ra màn hình và xóa file đó
+    spi_mutex = xSemaphoreCreateMutex();
     init();
     TFT_FillScreen(TFT_RED);
+    SDcard_list("/sdcard", 0);
     vTaskDelay(pdMS_TO_TICKS(2000));
-    /*
-    uint16_t *image = malloc(128 * 128 * sizeof(uint16_t));
-    convert_png_to_bin_on_sd("/sdcard/CEEC.PNG", "/sdcard/CEEC.BIN");
-    SDcard_ReadImage("/sdcard/CEEC.BIN", 128, 128, image);
-    TFT_DrawImage(0, 0, 128, 128, image);
-    SDcard_delete("/sdcard/CEEC.BIN");
-    */
-    // wifi_init_sta();
-    // http_cli_fetch();
-    // generate_image("A picture about black dog");
-    /*
-    uint32_t chunk = 256;
-    uint32_t add = 0x300000;
-    W25Q_erase(0x300000, BLOCK_64KB);
-    for (int i = 0; i < 215; i++)
-    {
-        W25Q_program_page(add, &data[chunk * i], chunk);
-        add += chunk;
-    }
-    */
     xTaskCreate(TFT_task, "TFT_task", 2048, NULL, 1, &TFT_task_handle);
     xTaskCreate(audio_task, "audio_task", 2048, NULL, 1, &audio_task_handle);
 }

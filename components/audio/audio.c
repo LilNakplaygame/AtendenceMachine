@@ -1,24 +1,16 @@
-#include <stdio.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "semaphore.h"
-#include "driver/i2s.h"
-#include "driver/gpio.h"
 #include "audio.h"
-#include "SDcard.h"
-#include "esp_log.h"
-#include "W25Q.h"
-#include "data.h"
 
 #define SAMPLE_RATE 22050
 #define BUFFER_SIZE 1024
-#define READBUFFER_SIZE 5120
 #define TAG "AUDIO"
+#define CHUNK_SIZE 10240
 
 dac_continuous_handle_t dac1;
 QueueHandle_t que;
+extern SemaphoreHandle_t spi_mutex;
 
-static bool IRAM_ATTR audio_done_cb(dac_continuous_handle_t handle, const dac_event_data_t *event, void *user_data)
+static bool IRAM_ATTR
+audio_done_cb(dac_continuous_handle_t handle, const dac_event_data_t *event, void *user_data)
 {
     BaseType_t need_awoke;
     if (xQueueIsQueueFullFromISR(que))
@@ -33,18 +25,15 @@ static bool IRAM_ATTR audio_done_cb(dac_continuous_handle_t handle, const dac_ev
 static void audio_write_data(dac_continuous_handle_t handle, uint8_t *data, size_t data_size)
 {
     dac_event_data_t evt_data;
-    while (1)
+    size_t byte_written = 0;
+    while (byte_written < data_size)
     {
-        size_t byte_written = 0;
-        while (byte_written < data_size)
-        {
-            xQueueReceive(que, &evt_data, portMAX_DELAY);
-            // printf("Playing ...... \n");
-            size_t loaded_bytes = 0;
-            ESP_ERROR_CHECK(dac_continuous_write_asynchronously(handle, evt_data.buf, evt_data.buf_size,
-                                                                data + byte_written, data_size - byte_written, &loaded_bytes));
-            byte_written += loaded_bytes;
-        }
+        xQueueReceive(que, &evt_data, portMAX_DELAY);
+        // printf("Playing ...... \n");
+        size_t loaded_bytes = 0;
+        ESP_ERROR_CHECK(dac_continuous_write_asynchronously(handle, evt_data.buf, evt_data.buf_size,
+                                                            data + byte_written, data_size - byte_written, &loaded_bytes));
+        byte_written += loaded_bytes;
     }
 }
 
@@ -72,7 +61,7 @@ void audio_init()
     ESP_ERROR_CHECK(dac_continuous_start_async_writing(dac1));
 }
 
-void audio_speak(uint32_t address, size_t size)
+void audio_speak_eeprom(uint32_t address, size_t size)
 {
     uint8_t *readbuffer = (uint8_t *)malloc(sizeof(uint8_t) * size);
     if (!readbuffer)
@@ -82,50 +71,33 @@ void audio_speak(uint32_t address, size_t size)
     }
     W25Q_read(address, readbuffer, size);
     audio_write_data(dac1, readbuffer, size);
+    return;
 }
 
-void audio_write_path(char *path)
+void audio_speak_path(char *path)
 {
-    FILE *file = fopen("/sdcard/HP9.WAV", "rb");
+    FILE *file = fopen(path, "rb");
     if (!file)
     {
         ESP_LOGE(TAG, "mo file that bai");
         return;
     }
-    /*
-    uint8_t **readbuffer = (uint8_t **)malloc(2 * sizeof(uint8_t *));
-    if (!readbuffer)
+    fseek(file, 0, SEEK_SET);
+    size_t file_size = SDcard_GetSize(path);
+    uint8_t *readbuffer = malloc(file_size);
+    xSemaphoreTake(spi_mutex, portMAX_DELAY);
+    fread(readbuffer, 1, file_size, file);
+    xSemaphoreGive(spi_mutex);
+    for (int i = 0; i < 10; i++)
     {
-        ESP_LOGE(TAG, "khong du memory");
+        audio_write_data(dac1, readbuffer, file_size);
     }
-    readbuffer[0] = malloc(READBUFFER_SIZE);
-    if (!readbuffer[0])
-    {
-        ESP_LOGE(TAG, "khong du memory");
-    }
-    readbuffer[1] = malloc(READBUFFER_SIZE);
-    if (!readbuffer[1])
-    {
-        ESP_LOGE(TAG, "khong du memory");
-    }
-    size_t readbuffer_size = fread(readbuffer[0], 1, READBUFFER_SIZE, file);
-    readbuffer_size = fread(readbuffer[1], 1, READBUFFER_SIZE, file);
-    int index = 0;
-    audio_write_data(dac1, (uint8_t *)readbuffer[index], READBUFFER_SIZE);
-    while (readbuffer_size > 0 && xSemaphoreTake(transmit_audio_file_sema, portMAX_DELAY) == true)
-    {
-        readbuffer_size = fread(readbuffer[index], 1, READBUFFER_SIZE, file);
-        index = (index + 1) % 2;
-        audio_write_data(dac1, (uint8_t *)readbuffer[index], READBUFFER_SIZE);
-    }
-    audio_write_data(dac1, (uint8_t *)readbuffer[index], READBUFFER_SIZE);
-    */
-    fseek(file, 100, SEEK_SET);
-    uint8_t *readbuffer = malloc(41012);
-    for (int i = 0; i < 12; i++)
-    {
-        readbuffer[i] = i * 10;
-    }
-    fread(&readbuffer[12], 1, 41000, file);
-    audio_write_data(dac1, (uint8_t *)readbuffer, 41012);
+    fclose(file);
+    free(readbuffer);
+    return;
+}
+
+void audio_test(uint8_t *test, size_t size)
+{
+    audio_write_data(dac1, (uint8_t *)test, size);
 }

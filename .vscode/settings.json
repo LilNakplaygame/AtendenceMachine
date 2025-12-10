@@ -37,6 +37,7 @@
     "string": "c",
     "string_view": "c",
     "span": "c",
-    "cstdint": "c"
+    "cstdint": "c",
+    "freertos.h": "c"
   }
 }

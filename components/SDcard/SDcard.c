@@ -1,16 +1,12 @@
 #include "SDcard.h"
-#include "driver/spi_master.h"
-#include "driver/sdspi_host.h"
-#include "esp_log.h"
-#include "esp_timer.h"
-#include <errno.h>
 
 esp_err_t ret;
 static const char *TAG = "SDcard";
+extern SemaphoreHandle_t spi_mutex;
 
 void SDcard_Init()
 {
-
+    /*
     spi_bus_config_t bus_cfg = {
         .mosi_io_num = SDCARD_MOSI,
         .miso_io_num = SDCARD_MISO,
@@ -19,8 +15,6 @@ void SDcard_Init()
         .quadhd_io_num = -1,
         .max_transfer_sz = 4000,
     };
-
-    // Khởi tạo bus SPI
     ret = spi_bus_initialize(HSPI_HOST, &bus_cfg, SPI_DMA_CH2);
     if (ret != ESP_OK)
     {
@@ -31,23 +25,22 @@ void SDcard_Init()
     {
         ESP_LOGI(TAG, "SPI bus initialized.");
     }
+    */
+    // Đã được init ở w25q
 
-    // Cấu hình tệp mount
     esp_vfs_fat_sdmmc_mount_config_t mount_config = {
         .format_if_mount_failed = false,
         .max_files = 5,
         .allocation_unit_size = 16 * 1024};
 
-    // Cấu hình khe cắm SD qua SPI
     sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot_config.gpio_cs = SDCARD_CS;
     slot_config.host_id = HSPI_HOST;
 
-    // Mount thẻ SD
     sdmmc_card_t *card;
     const char *SD_path = "/sdcard";
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.max_freq_khz = 18000; // SDMMC_FREQ_PROBING; // Giới hạn tốc độ tối đa để có thể hoạt động được
+    host.max_freq_khz = 10000; // SDMMC_FREQ_DEFAULT;
     ret = esp_vfs_fat_sdspi_mount(SD_path, &host, &slot_config, &mount_config, &card);
     if (ret != ESP_OK)
     {
@@ -62,7 +55,23 @@ void SDcard_Init()
     sdmmc_card_print_info(stdout, card);
 }
 
-void SDcard_ReadImage(const char *path, uint16_t *chunk_byte, uint32_t offset, uint16_t chunk_size)
+long SDcard_GetSize(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+    {
+        ESP_LOGE(TAG, " open to read file size failed: %s", path);
+        return -1;
+    }
+    fseek(f, 0, SEEK_END);
+    long file_size = ftell(f);
+    printf(" File size: %ld bytes", file_size);
+    rewind(f);
+    fclose(f);
+    return file_size;
+}
+
+void SDcard_Read(const char *path, uint16_t *chunk_data, uint32_t offset, uint16_t chunk_size)
 {
     FILE *f = fopen(path, "rb");
     if (!f)
@@ -71,13 +80,9 @@ void SDcard_ReadImage(const char *path, uint16_t *chunk_byte, uint32_t offset, u
         return;
     }
     ESP_LOGI(TAG, "File opened: %s", path);
-
-    fseek(f, 0, SEEK_END);
-    long file_size = ftell(f);
-    printf(" File size: %ld bytes", file_size);
-    rewind(f);
+    long file_size = SDcard_GetSize(path);
     fseek(f, offset, SEEK_SET);
-    size_t Read_SizeData = fread(chunk_byte, 2, chunk_size, f);
+    size_t Read_SizeData = fread(chunk_data, 2, chunk_size, f);
     if (Read_SizeData != chunk_size)
     {
         ESP_LOGE(TAG, "File read error: %s", path);
