@@ -9,6 +9,8 @@ dac_continuous_handle_t dac1;
 QueueHandle_t que;
 extern SemaphoreHandle_t spi_mutex;
 
+uint8_t silent_buffer[BUFFER_SIZE] = {[0 ...(BUFFER_SIZE - 1)] = 128};
+
 static bool IRAM_ATTR
 audio_done_cb(dac_continuous_handle_t handle, const dac_event_data_t *event, void *user_data)
 {
@@ -34,6 +36,13 @@ static void audio_write_data(dac_continuous_handle_t handle, uint8_t *data, size
         ESP_ERROR_CHECK(dac_continuous_write_asynchronously(handle, evt_data.buf, evt_data.buf_size,
                                                             data + byte_written, data_size - byte_written, &loaded_bytes));
         byte_written += loaded_bytes;
+    }
+    for (int i = 0; i < 5; i++)
+    {
+        size_t loaded_bytes = 0;
+        xQueueReceive(que, &evt_data, portMAX_DELAY);
+        ESP_ERROR_CHECK(dac_continuous_write_asynchronously(handle, evt_data.buf, evt_data.buf_size,
+                                                            silent_buffer, BUFFER_SIZE, &loaded_bytes));
     }
 }
 
@@ -84,14 +93,17 @@ void audio_speak_path(char *path)
     }
     fseek(file, 0, SEEK_SET);
     size_t file_size = SDcard_GetSize(path);
-    uint8_t *readbuffer = malloc(file_size);
+    uint8_t *readbuffer = heap_caps_malloc(file_size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL); // malloc(file_size);
+    printf("read file\n");
     xSemaphoreTake(spi_mutex, portMAX_DELAY);
-    fread(readbuffer, 1, file_size, file);
+    fread(readbuffer, file_size, 1, file);
     xSemaphoreGive(spi_mutex);
-    for (int i = 0; i < 10; i++)
+    printf("read file done\n");
+    for (int i = 0; i < 1; i++)
     {
         audio_write_data(dac1, readbuffer, file_size);
     }
+
     fclose(file);
     free(readbuffer);
     return;

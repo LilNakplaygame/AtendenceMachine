@@ -352,14 +352,14 @@ void TFT_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *dat
 
 void TFT_ShowImage(IMAGE_ADDRESS add)
 {
-    uint16_t *image = (uint16_t *)malloc(sizeof(uint16_t) * 320 * 60);
-    uint16_t chunk_size = 320 * 60;
+    uint16_t *image = (uint16_t *)malloc(sizeof(uint16_t) * 320 * 120);
+    uint16_t chunk_size = 320 * 120;
     uint32_t offset = 0;
     uint32_t address = (uint32_t)add;
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < 4; i++)
     {
         W25Q_read(add + i * chunk_size, (uint8_t *)image, chunk_size);
-        TFT_DrawImage(0, i * 30, 320, 30, image);
+        TFT_DrawImage(0, i * 60, 320, 60, image);
         offset += 2 * chunk_size;
     }
     free(image);

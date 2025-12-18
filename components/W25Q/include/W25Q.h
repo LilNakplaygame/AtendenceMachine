@@ -50,7 +50,8 @@ extern const GIF_infor GIF_infor_array[NUM];
 
 typedef enum
 {
-    frame1 = 0x000000
+    ACCESS = 0x402000,
+    DENY = 0x428000
 } IMAGE_ADDRESS;
 
 void W25Q_init();
