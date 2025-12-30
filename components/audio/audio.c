@@ -49,7 +49,7 @@ static void audio_write_data(dac_continuous_handle_t handle, uint8_t *data, size
 void audio_init()
 {
     dac_continuous_config_t dac1_cfg = {
-        .chan_mask = DAC_CHANNEL_MASK_ALL,
+        .chan_mask = DAC_CHANNEL_MASK_CH0,
         .desc_num = 5,
         .buf_size = BUFFER_SIZE,
         .freq_hz = SAMPLE_RATE,

@@ -19,7 +19,7 @@
 extern esp_err_t ret;
 
 #define SDCARD_MOSI 13
-#define SDCARD_MISO 12
+#define SDCARD_MISO 22
 #define SDCARD_SCLK 14
 #define SDCARD_CS 27
 

@@ -10,10 +10,10 @@ spi_device_handle_t spi_w25q;
 extern SemaphoreHandle_t spi_mutex;
 
 const GIF_infor GIF_infor_array[NUM] = {
-    {.addr = 0x000000, .n_frame = 11},
-    {.addr = 0x1A2000, .n_frame = 3},
-    {.addr = 0x214000, .n_frame = 8},
-    {.addr = 0x344000, .n_frame = 5}};
+    {.addr = 0x000000, .n_frame = 11, .audio_path = "/sdcard/HP9.WAV"},
+    {.addr = 0x1A2000, .n_frame = 3, .audio_path = " "},
+    {.addr = 0x214000, .n_frame = 8, .audio_path = " "},
+    {.addr = 0x344000, .n_frame = 5, .audio_path = " "}};
 
 void W25Q_callback()
 {
@@ -31,7 +31,7 @@ void W25Q_init()
     };
 
     spi_device_interface_config_t devcfg = {
-        .clock_speed_hz = W25Q_CLK_SPEED,
+        .clock_speed_hz = W25Q_CLK_SPEED / 2,
         .mode = 0,
         .spics_io_num = W25Q_CS,
         .queue_size = 5,
@@ -39,6 +39,8 @@ void W25Q_init()
     };
     ESP_ERROR_CHECK(spi_bus_initialize(HSPI_HOST, &cfg, SPI_DMA_CH2));
     ESP_ERROR_CHECK(spi_bus_add_device(HSPI_HOST, &devcfg, &spi_w25q));
+
+    gpio_dump_io_configuration(stdout, (1ULL << GPIO_NUM_27) | (1ULL << GPIO_NUM_19));
 }
 
 void W25Q_send(const uint8_t *tx_data, size_t len)

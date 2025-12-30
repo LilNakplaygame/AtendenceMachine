@@ -8,9 +8,9 @@
 #include "driver/gpio.h"
 
 #define W25Q_MOSI 13
-#define W25Q_MISO 12
+#define W25Q_MISO 26
 #define W25Q_SCLK 14
-#define W25Q_CS 15
+#define W25Q_CS 19
 #define W25Q_MAX_TRANSFER_SIZE 38400 * 2
 #define W25Q_CLK_SPEED 20 * 1000 * 1000
 
@@ -35,6 +35,7 @@ typedef struct
 {
     uint32_t addr;
     int n_frame;
+    char *audio_path;
 } GIF_infor;
 
 typedef enum

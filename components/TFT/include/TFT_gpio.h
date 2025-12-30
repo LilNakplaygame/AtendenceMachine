@@ -1,10 +1,9 @@
 #ifndef TFT_GPIO_H
 #define TFT_GPIO_H
 
-#define TFT_RES 4
-#define TFT_DC 2
-// #define TFT_BL 4
-#define TFT_CS 5
+#define TFT_RES 2
+#define TFT_DC 4
+#define TFT_CS 15
 
 #include "driver/gpio.h"
 

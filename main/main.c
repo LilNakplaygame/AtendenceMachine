@@ -24,8 +24,7 @@ TaskHandle_t audio_task_handle = NULL;
 SemaphoreHandle_t spi_mutex;
 
 GIF_name gif_name = GIF_HAPPYBIRTHDAY;
-IMAGE_ADDRESS image_name = DENY;
-char *audio_path = "/sdcard/HP9.WAV";
+IMAGE_ADDRESS image_name = ACCESS;
 
 void init()
 {
@@ -42,11 +41,11 @@ void TFT_task(void *pvParameters)
     while (1)
     {
         printf("TFT task \n");
-        vTaskResume(audio_task_handle);
         TFT_ShowImage(image_name);
-        vTaskDelay(pdMS_TO_TICKS(3000));
+        vTaskDelay(pdMS_TO_TICKS(1000));
         if (1)
         {
+            vTaskResume(audio_task_handle);
             for (int i = 0; i < 4; i++)
             {
                 TFT_ShowGIF(gif_name);
@@ -62,7 +61,7 @@ void audio_task(void *pvParameters)
     while (1)
     {
         printf("audio task \n");
-        audio_speak_path(audio_path);
+        audio_speak_path(GIF_infor_array[gif_name].audio_path);
         vTaskSuspend(audio_task_handle);
     }
 }
@@ -71,7 +70,7 @@ void app_main(void)
 {
     spi_mutex = xSemaphoreCreateMutex();
     init();
-    TFT_FillScreen(TFT_WHITE);
+    TFT_FillScreen(TFT_RED);
     SDcard_list("/sdcard", 0);
     vTaskDelay(pdMS_TO_TICKS(2000));
     xTaskCreate(TFT_task, "TFT_task", 2048, NULL, 1, &TFT_task_handle);
