@@ -1,0 +1,539 @@
+#include "app.h"
+#include <string.h>
+#include <time.h>
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/event_groups.h"
+#include "cJSON.h"
+
+#include "nfc_service.h"
+#include "as608_service.h"
+#include "app_button.h"
+#include "wifi_manager.h"
+#include "app_mdns.h"
+#include "http_client_.h"
+#include "littlefs_loggers.h"
+#include "sync_service.h"
+#include "web_portal.h"
+#include "time_sync.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "APP"; // Tag ngắn gọn
+
+#define TASK_STACK_SIZE 4096
+#define FP_ENROLL_TIMEOUT_MS 10000
+#define CARD_ENROLL_TIMEOUT_MS 10000
+#define BIT_ENROLL_MODE (1 << 0)
+
+static EventGroupHandle_t s_evt_group;
+static QueueHandle_t s_rfid_enroll_queue = NULL;
+
+static esp_err_t _step_scan_finger(uint16_t *out_id);
+static esp_err_t _step_scan_card(char *out_uid, size_t max_len);
+static esp_err_t _step_sync_server(const app_user_t *info, uint16_t fid, const char *uid);
+static void _rollback(uint16_t fid);
+
+static void _task_rfid(void *arg);
+static void _task_finger(void *arg);
+static void _cb_btn_long(void);
+
+esp_err_t app_init(void)
+{
+    ESP_LOGI(TAG, "Starting Application...");
+
+    // 1. System
+    nvs_flash_init();
+    littlefs_loggers_init();
+
+    app_button_config_t button_config = {
+        .gpio_num = 34,
+        .active_level = 0,
+        .debounce_ms = 50,
+        .long_press_ms = 2000};
+    app_button_init(&button_config);
+    app_button_set_long_press_cb(_cb_btn_long);
+
+    as608_service_config_t fp_config = {
+        .drv_config = {
+            .uart_port = UART_NUM_2,
+            .tx_pin = 17,
+            .rx_pin = 16,
+            .irq_pin = 5,
+            .baud_rate = 115200},
+
+        .event_handler = NULL};
+    as608_service_init(&fp_config);
+
+    nfc_driver_config_t nfc_config = {
+        .sda_io_num = 21,
+        .scl_io_num = 22,
+        .rst_io_num = 33,
+        .irq_io_num = 32,
+        .i2c_port_num = I2C_NUM_0};
+    nfc_service_init(&nfc_config);
+
+    wifi_manager_init();
+
+    app_mdns_init("Attendance-Device", "attendance-device");
+
+    _http_client_init();
+
+    sync_service_init();
+    sync_service_start();
+    web_portal_init();
+
+    s_evt_group = xEventGroupCreate();
+    s_rfid_enroll_queue = xQueueCreate(1, 32 * sizeof(char));
+
+    xTaskCreatePinnedToCore(_task_rfid, "app_rfid", TASK_STACK_SIZE, NULL, 5, NULL, 1);
+    xTaskCreatePinnedToCore(_task_finger, "app_finger", TASK_STACK_SIZE, NULL, 5, NULL, 1);
+
+    return ESP_OK;
+}
+
+esp_err_t app_user_enroll(const app_user_t *info, app_res_t *out_res)
+{
+    memset(out_res, 0, sizeof(app_res_t));
+
+    if (!info || strlen(info->student_id) == 0)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    ESP_LOGI(TAG, ">>> REGISTER START: %s", info->name);
+
+    char uid[32] = {0};
+
+    xEventGroupSetBits(s_evt_group, BIT_ENROLL_MODE);
+
+    esp_err_t err_card = _step_scan_card(uid, sizeof(uid));
+
+    if (err_card != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Register cancelled: Card scan failed");
+        xEventGroupClearBits(s_evt_group, BIT_ENROLL_MODE);
+        return err_card;
+    }
+    uint16_t fid = 0;
+    esp_err_t err_finger = _step_scan_finger(&fid);
+
+    if (err_finger != ESP_OK)
+    {
+
+        ESP_LOGW(TAG, "Register cancelled: Finger scan failed");
+        xEventGroupClearBits(s_evt_group, BIT_ENROLL_MODE);
+        return err_finger;
+    }
+
+    if (_step_sync_server(info, fid, uid) != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Sync failed -> Rolling back...");
+        _rollback(fid);
+        xEventGroupClearBits(s_evt_group, BIT_ENROLL_MODE);
+        return ESP_FAIL;
+    }
+
+    out_res->finger_id = fid;
+    strcpy(out_res->card_uid, uid);
+    ESP_LOGI(TAG, "<<< REGISTER DONE SUCCESSFULLY!");
+    xEventGroupClearBits(s_evt_group, BIT_ENROLL_MODE);
+    return ESP_OK;
+}
+
+esp_err_t app_user_delete(const char *student_id, int finger_id)
+{
+    ESP_LOGI(TAG, "Request DELETE User: %s (FID: %d)", student_id ? student_id : "N/A", finger_id);
+
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL)
+        return ESP_ERR_NO_MEM;
+
+    cJSON_AddStringToObject(root, "action", "delete");
+    cJSON_AddStringToObject(root, "student_id", student_id ? student_id : "");
+    cJSON_AddNumberToObject(root, "finger_id", finger_id);
+
+    char *json_payload = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (json_payload == NULL)
+        return ESP_ERR_NO_MEM;
+
+    char rx_buf[256];
+    memset(rx_buf, 0, sizeof(rx_buf)); // Clear buffer
+
+    esp_err_t err = _http_client_post(json_payload, rx_buf, sizeof(rx_buf));
+
+    free(json_payload);
+
+    bool server_confirmed = false;
+
+    if (err == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Server Response: %s", rx_buf);
+
+        if (strstr(rx_buf, "success") != NULL || strstr(rx_buf, "Success") != NULL)
+        {
+            server_confirmed = true;
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Server refused delete request. Reason: %s", rx_buf);
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Network Error during delete: %s", esp_err_to_name(err));
+    }
+
+    if (server_confirmed)
+    {
+        if (finger_id >= 0)
+        {
+            err = as608_service_delete_id((uint16_t)finger_id);
+
+            if (err == ESP_OK)
+            {
+                ESP_LOGI(TAG, "Local fingerprint ID %d deleted successfully.", finger_id);
+            }
+            else
+            {
+
+                ESP_LOGW(TAG, "Server deleted OK, but Local delete failed (Err: %s)", esp_err_to_name(err));
+            }
+        }
+        return ESP_OK;
+    }
+
+    return ESP_FAIL;
+}
+
+esp_err_t app_user_update(const app_user_t *info)
+{
+    if (!info || strlen(info->student_id) == 0)
+    {
+        ESP_LOGE(TAG, "Update failed: Invalid User Info");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    ESP_LOGI(TAG, "Request UPDATE User: %s - %s", info->student_id, info->name);
+
+    // 2. Tạo JSON Payload (An toàn hơn snprintf)
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL)
+        return ESP_ERR_NO_MEM;
+
+    cJSON_AddStringToObject(root, "action", "update");
+    cJSON_AddStringToObject(root, "student_id", info->student_id);
+    cJSON_AddStringToObject(root, "name", info->name);
+    cJSON_AddStringToObject(root, "clazz", info->class);
+
+    char *json_payload = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (json_payload == NULL)
+        return ESP_ERR_NO_MEM;
+
+    char rx_buf[256];
+    memset(rx_buf, 0, sizeof(rx_buf));
+
+    esp_err_t err = _http_client_post(json_payload, rx_buf, sizeof(rx_buf));
+
+    free(json_payload);
+
+    if (err == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Server Response: %s", rx_buf);
+
+        if (strstr(rx_buf, "success") != NULL || strstr(rx_buf, "Success") != NULL)
+        {
+            ESP_LOGI(TAG, "User info updated successfully on Server.");
+            return ESP_OK;
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Server refused update. Reason: %s", rx_buf);
+            return ESP_FAIL;
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Update failed due to Network Error: %s", esp_err_to_name(err));
+        return err;
+    }
+}
+
+esp_err_t app_user_list(char *buffer, size_t max_len)
+{
+    // 1. Kiểm tra tham số đầu vào
+    if (buffer == NULL || max_len == 0)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    // Xóa sạch buffer trước khi gọi
+    memset(buffer, 0, max_len);
+
+    // 2. Gọi hàm HTTP GET (Dùng API mới có dấu gạch dưới)
+    esp_err_t err = _http_client_get(buffer, max_len);
+
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Get List Failed: %s", esp_err_to_name(err));
+        snprintf(buffer, max_len, "[]");
+        return err;
+    }
+
+    char *json_start = strchr(buffer, '[');
+    char *json_end = strrchr(buffer, ']');
+
+    if (json_start && json_end && (json_end > json_start))
+    {
+        size_t json_len = (json_end - json_start) + 1;
+        memmove(buffer, json_start, json_len);
+
+        buffer[json_len] = '\0';
+
+        ESP_LOGI(TAG, "User List downloaded. Size: %d bytes", strlen(buffer));
+        return ESP_OK;
+    }
+    else
+    {
+        ESP_LOGW(TAG, "Invalid JSON format received");
+        snprintf(buffer, max_len, "[]");
+        return ESP_FAIL;
+    }
+}
+
+static esp_err_t _step_scan_finger(uint16_t *out_id)
+{
+    ESP_LOGI(TAG, "Step 1: Start Finger Enrollment (Timeout %dms)...", FP_ENROLL_TIMEOUT_MS);
+
+    // 1. Kiểm tra đầu vào
+    if (out_id == NULL)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = as608_service_enroll(out_id, FP_ENROLL_TIMEOUT_MS);
+
+    if (err == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Fingerprint Enrolled Successfully! ID: %d", *out_id);
+    }
+    else if (err == ESP_ERR_TIMEOUT)
+    {
+        ESP_LOGW(TAG, "Fingerprint Enroll Timeout (User didn't press in time)");
+    }
+    else
+    {
+        // Các lỗi khác: Đặt sai ngón, vân tay mờ, lỗi cảm biến...
+        ESP_LOGE(TAG, "Fingerprint Enroll Failed: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+static esp_err_t _step_scan_card(char *out_uid, size_t max_len)
+{
+    ESP_LOGI(TAG, "Step 2: Waiting for Card (Queue Mode)...");
+
+    // 1. Xóa sạch Queue cũ (tránh trường hợp thẻ quẹt từ 5 phút trước còn sót lại)
+    xQueueReset(s_rfid_enroll_queue);
+
+    // 3. Ngồi chờ Queue (Timeout 10 giây)
+    char rx_uid[32];
+    if (xQueueReceive(s_rfid_enroll_queue, rx_uid, pdMS_TO_TICKS(CARD_ENROLL_TIMEOUT_MS)) == pdTRUE)
+    {
+        ESP_LOGI(TAG, "Received UID from Queue: %s", rx_uid);
+        strncpy(out_uid, rx_uid, max_len);
+        return ESP_OK;
+    }
+    else
+    {
+        ESP_LOGW(TAG, "Enroll Timeout: No card received.");
+        return ESP_ERR_TIMEOUT;
+    }
+}
+
+static esp_err_t _step_sync_server(const app_user_t *info, uint16_t fid, const char *uid)
+{
+    ESP_LOGI(TAG, "Step 3: Syncing data to Google App Script...");
+
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL)
+        return ESP_ERR_NO_MEM;
+
+    cJSON_AddStringToObject(root, "action", "enroll");
+    cJSON_AddStringToObject(root, "student_id", info->student_id);
+    cJSON_AddStringToObject(root, "name", info->name);
+    cJSON_AddStringToObject(root, "clazz", info->class);
+    cJSON_AddNumberToObject(root, "finger_id", fid);
+    cJSON_AddStringToObject(root, "rfid_uid", uid);
+
+    char *json_payload = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (json_payload == NULL)
+        return ESP_ERR_NO_MEM;
+
+    char rx_buf[256];
+    memset(rx_buf, 0, sizeof(rx_buf));
+
+    esp_err_t err = _http_client_post(json_payload, rx_buf, sizeof(rx_buf));
+
+    // 4. Kiểm tra kết quả
+    if (err == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Server Response: %s", rx_buf);
+        if (strstr(rx_buf, "success") != NULL || strstr(rx_buf, "Success") != NULL)
+        {
+            ESP_LOGI(TAG, ">> Sync CONFIRMED by Server!");
+            err = ESP_OK;
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Server returned error message: %s", rx_buf);
+            err = ESP_FAIL;
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "HTTP Transport Failed: %s", esp_err_to_name(err));
+    }
+
+    free(json_payload);
+    return err;
+}
+
+static void _rollback(uint16_t fid)
+{
+    ESP_LOGW(TAG, "Rollback triggered: Attempting to delete fingerprint ID %d...", fid);
+
+    esp_err_t err = as608_service_delete_id(fid);
+
+    if (err == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Rollback SUCCESS: ID %d removed from sensor.", fid);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Rollback FAILED: Could not delete ID %d. Error: %s",
+                 fid, esp_err_to_name(err));
+    }
+}
+
+static esp_err_t save_record(attendance_record_t *record)
+{
+    record->timestamp = (uint32_t)time(NULL);
+
+    if (!time_sync_is_valid())
+    {
+        ESP_LOGW(TAG, "Saving record with unsynced time (1970)");
+    }
+    esp_err_t err = littlefs_loggers_add(record);
+
+    if (err == ESP_OK)
+    {
+        if (record->type == ATTENDANCE_TYPE_CARD)
+        {
+            ESP_LOGI(TAG, "Card: %s | TS: %lu", record->data.card.uid, record->timestamp);
+        }
+        else
+        {
+            ESP_LOGI(TAG, "Finger ID: %d | TS: %lu", record->data.fingerprint.finger_id, record->timestamp);
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Save failed: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+static void _task_rfid(void *arg)
+{
+    ESP_LOGI(TAG, "RFID Task Started (Single Producer Mode)");
+    nfc_tag_info_t tag;
+    char uid_str[32]; // Buffer tạm để chứa UID
+
+    while (1)
+    {
+
+        esp_err_t ret = nfc_service_check_card(&tag, portMAX_DELAY);
+
+        if (ret == ESP_OK)
+        {
+            memset(uid_str, 0, sizeof(uid_str));
+            for (int i = 0; i < tag.uid_len; i++)
+            {
+                char temp[4];
+                snprintf(temp, sizeof(temp), "%02X", tag.uid[i]);
+                strncat(uid_str, temp, sizeof(uid_str) - strlen(uid_str) - 1);
+            }
+
+            EventBits_t bits = xEventGroupGetBits(s_evt_group);
+
+            if (bits & BIT_ENROLL_MODE)
+            {
+                // >>> CHẾ ĐỘ ENROLL <<<
+                ESP_LOGI(TAG, "Enroll Mode: Sending UID to Queue...");
+
+                xQueueOverwrite(s_rfid_enroll_queue, uid_str);
+            }
+            else
+            {
+                ESP_LOGI(TAG, "Attendance Mode: Processing...");
+
+                attendance_record_t record;
+                memset(&record, 0, sizeof(attendance_record_t));
+                record.type = ATTENDANCE_TYPE_CARD;
+                strcpy(record.data.card.uid, uid_str);
+
+                save_record(&record);
+            }
+
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+static void _task_finger(void *arg)
+{
+    ESP_LOGI(TAG, "Fingerprint Attendance Task Started");
+
+    while (1)
+    {
+        as608_finger_data_t result;
+        memset(&result, 0, sizeof(as608_finger_data_t));
+        esp_err_t ret = as608_service_search(&result, portMAX_DELAY);
+        if (ret == ESP_OK)
+        {
+            EventBits_t bits = xEventGroupGetBits(s_evt_group);
+            if (bits & BIT_ENROLL_MODE)
+            {
+                vTaskDelay(pdMS_TO_TICKS(20000));
+                continue;
+            }
+            ESP_LOGI(TAG, ">> Finger Match! ID: %d (Score: %d)", result.id, result.score);
+            attendance_record_t record;
+            memset(&record, 0, sizeof(attendance_record_t));
+
+            record.type = ATTENDANCE_TYPE_FINGERPRINT;
+            record.data.fingerprint.finger_id = result.id;
+            record.data.fingerprint.score = result.score;
+
+            save_record(&record);
+
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+static void _cb_btn_long(void)
+{
+    if (web_portal_is_open())
+        web_portal_close();
+    else
+        web_portal_open();
+}
