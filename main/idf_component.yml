@@ -2,4 +2,3 @@
 dependencies:
   espressif/mdns: ^1.8.2
   joltwallet/littlefs: '*'
-  garag/esp-idf-pn532: '*'
