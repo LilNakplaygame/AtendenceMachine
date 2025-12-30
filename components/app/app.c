@@ -80,7 +80,7 @@ esp_err_t app_init(void)
     _http_client_init();
 
     sync_service_init();
-    sync_service_start();
+    // sync_service_start();
     web_portal_init();
 
     s_evt_group = xEventGroupCreate();

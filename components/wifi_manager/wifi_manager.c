@@ -385,7 +385,7 @@ void wifi_manager_start(void)
     esp_err_t err = esp_wifi_start();
     if (err == ESP_OK)
     {
-        esp_wifi_set_ps(WIFI_PS_NONE);
+        // esp_wifi_set_ps(WIFI_PS_NONE);
         WIFI_LOGI("WiFi Started");
     }
     else
