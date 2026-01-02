@@ -1,21 +1,39 @@
 #include <stdio.h>
 #include "TFT.h"
 #include "data.h"
-/*uint8_t frame_index = 0;
-uint8_t frame_queue = 2;
-uint16_t **images;
-uint8_t show_index = 0;*/
 bool images_ready[2] = {false, false};
 bool spi_trans_completed = false;
+
+extern SemaphoreHandle_t spi_mutex;
 
 static void TFT_Select()
 {
     gpio_set_level(TFT_CS, 0);
 }
 
-void TFT_Unselect()
+static void TFT_WriteCommand(uint8_t cmd)
+{
+    gpio_set_level(TFT_DC, 0);
+    TFT_SPI_transmit(&cmd, 1);
+}
+
+static void TFT_Unselect()
 {
     gpio_set_level(TFT_CS, 1);
+}
+
+void TFT_Sleep()
+{
+    TFT_WriteCommand(0x10);
+    vTaskDelay(pdMS_TO_TICKS(120));
+    gpio_set_level(TFT_LED, 0);
+}
+
+void TFT_Unsleep()
+{
+    TFT_WriteCommand(0x11);
+    vTaskDelay(pdMS_TO_TICKS(120));
+    gpio_set_level(TFT_LED, 1);
 }
 
 static void TFT_Reset()
@@ -24,12 +42,6 @@ static void TFT_Reset()
     vTaskDelay(pdMS_TO_TICKS(120));
     gpio_set_level(TFT_RES, 1);
     vTaskDelay(pdMS_TO_TICKS(120));
-}
-
-static void TFT_WriteCommand(uint8_t cmd)
-{
-    gpio_set_level(TFT_DC, 0);
-    TFT_SPI_transmit(&cmd, 1);
 }
 
 static void TFT_WriteData(uint8_t *buff, size_t buff_size)
@@ -207,8 +219,7 @@ void TFT_Init()
     }
 
     // EXIT SLEEP
-    TFT_WriteCommand(0x11);
-    vTaskDelay(pdMS_TO_TICKS(120));
+    TFT_Unsleep();
 
     // TURN ON DISPLAY
     TFT_WriteCommand(0x29);

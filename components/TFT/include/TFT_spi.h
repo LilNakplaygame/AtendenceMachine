@@ -9,9 +9,9 @@
 
 #define MAX_SPI_CHUNK_SIZE 52100 * 3
 
-void TFT_SPI_init();
-void TFT_SPI_transmit(const uint8_t *data, size_t len);
-void TFT_SPI_transmit_DMA(const uint8_t *data, size_t len);
-void IRAM_ATTR post_transaction_callback(spi_transaction_t *trans);
+esp_err_t TFT_SPI_init();
+esp_err_t TFT_SPI_transmit(const uint8_t *data, size_t len);
+// void TFT_SPI_transmit_DMA(const uint8_t *data, size_t len);
+// void IRAM_ATTR post_transaction_callback(spi_transaction_t *trans);
 
 #endif

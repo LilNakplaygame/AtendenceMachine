@@ -63,9 +63,10 @@ extern spi_device_handle_t TFT_SPI_PORT;
 #define TFT_COLOR565(r, g, b) (((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3))
 
 // call before initializing any SPI devices
-void TFT_Unselect();
 
 void TFT_Init(void);
+void TFT_Sleep();
+void TFT_Unsleep();
 void TFT_DrawPixel(uint16_t x, uint16_t y, uint16_t color);
 void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor);
 void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);
