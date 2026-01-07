@@ -8,7 +8,7 @@ idf_component_register(
         json           
         
         pn532
-        as608_service
+        as608
         app_button
         wifi_manager         
         app_mdns

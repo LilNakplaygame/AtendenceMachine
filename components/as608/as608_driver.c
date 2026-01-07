@@ -3,6 +3,8 @@
  * @brief Implementation of AS608 Driver (Simplified Config)
  */
 
+#include "as608_driver.h"
+
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -10,7 +12,8 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "driver/gpio.h" // Thêm thư viện GPIO
-#include "as608_driver.h"
+#include "esp_sleep.h"
+#include "esp_pm.h"
 
 #define DEBUG_AS608 1
 
@@ -41,9 +44,9 @@ static const char *TAG = "AS608";
 
 static as608_config_t s_cfg;
 static SemaphoreHandle_t s_irq_sem = NULL;
-static SemaphoreHandle_t s_mutex = NULL;
 static QueueHandle_t s_uart_queue = NULL;
 static bool s_is_initialized = false;
+static esp_pm_lock_handle_t s_pm_lock = NULL;
 
 /* Timeouts (ms) */
 #define TIMEOUT_CMD_DEFAULT 1000
@@ -51,12 +54,9 @@ static bool s_is_initialized = false;
 #define WAIT_FINGER_UP_MS 2000
 #define ENROLL_WAIT_MS 15000
 
-/* =========================================================================
- * Low-Level Helpers & Protocol
- * ========================================================================= */
-
 static void IRAM_ATTR as608_isr_handler(void *arg)
 {
+    gpio_intr_disable((gpio_num_t)s_cfg.irq_pin);
     if (s_irq_sem)
     {
         BaseType_t hp = pdFALSE;
@@ -105,6 +105,11 @@ static void log_error_code(uint8_t code)
 
 static esp_err_t send_packet(uint8_t cmd, const uint8_t *data, uint16_t len)
 {
+    if (s_pm_lock)
+    {
+        esp_pm_lock_acquire(s_pm_lock);
+    }
+    uart_flush_input(s_cfg.uart_port);
     uint8_t pkt[AS608_MAX_PACKET_LEN];
     int idx = 0;
 
@@ -182,32 +187,35 @@ static esp_err_t receive_ack(uint8_t *rx_buf, size_t buf_len, uint32_t timeout_m
         *out_code = rx_buf[9];
 
     log_error_code(rx_buf[9]);
-
+    if (s_pm_lock)
+    {
+        esp_pm_lock_release(s_pm_lock);
+    }
     return (rx_buf[9] == AS608_OK) ? ESP_OK : ESP_FAIL;
 }
 
-static esp_err_t cmd_get_image(void)
+esp_err_t cmd_get_image(void)
 {
     CHECK(send_packet(AS608_CMD_GEN_IMG, NULL, 0));
     uint8_t buf[16];
     return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_DEFAULT, NULL);
 }
 
-static esp_err_t cmd_img_to_tz(uint8_t buffer_id)
+esp_err_t cmd_img_to_tz(uint8_t buffer_id)
 {
     CHECK(send_packet(AS608_CMD_IMG_2_TZ, &buffer_id, 1));
     uint8_t buf[16];
     return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
 }
 
-static esp_err_t cmd_reg_model(void)
+esp_err_t cmd_reg_model(void)
 {
     CHECK(send_packet(AS608_CMD_REG_MODEL, NULL, 0));
     uint8_t buf[16];
     return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
 }
 
-static esp_err_t cmd_store(uint8_t buffer_id, uint16_t page_id)
+esp_err_t cmd_store(uint8_t buffer_id, uint16_t page_id)
 {
     uint8_t data[3];
     data[0] = buffer_id;
@@ -218,7 +226,7 @@ static esp_err_t cmd_store(uint8_t buffer_id, uint16_t page_id)
     return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
 }
 
-static esp_err_t cmd_search(uint8_t buffer_id, uint16_t start, uint16_t count, uint16_t *id, uint16_t *score)
+esp_err_t cmd_search(uint8_t buffer_id, uint16_t start, uint16_t count, uint16_t *id, uint16_t *score)
 {
     uint8_t data[5];
     data[0] = buffer_id;
@@ -247,7 +255,7 @@ static esp_err_t cmd_search(uint8_t buffer_id, uint16_t start, uint16_t count, u
     return ret;
 }
 
-static esp_err_t cmd_delete(uint16_t page_id, uint16_t count)
+esp_err_t cmd_delete(uint16_t page_id, uint16_t count)
 {
     uint8_t data[4];
     data[0] = (uint8_t)(page_id >> 8);
@@ -259,7 +267,7 @@ static esp_err_t cmd_delete(uint16_t page_id, uint16_t count)
     return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_DEFAULT, NULL);
 }
 
-static esp_err_t cmd_read_index_table(uint8_t page, uint8_t *out_table)
+esp_err_t cmd_read_index_table(uint8_t page, uint8_t *out_table)
 {
     CHECK(send_packet(AS608_CMD_READ_INDEX, &page, 1));
     uint8_t buf[48];
@@ -268,35 +276,35 @@ static esp_err_t cmd_read_index_table(uint8_t page, uint8_t *out_table)
     return ESP_OK;
 }
 
-/* =========================================================================
- * Public API
- * ========================================================================= */
+esp_err_t cmd_empty(void)
+{
+    CHECK(send_packet(AS608_CMD_EMPTY, NULL, 0));
 
-esp_err_t as608_init(as608_config_t *config)
+    uint8_t buf[16];
+    return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
+}
+
+esp_err_t as608_driver_init(as608_config_t *config)
 {
     if (config == NULL)
         return ESP_ERR_INVALID_ARG;
     if (s_is_initialized)
         return ESP_OK; // Already init
 
-    // [CLEAN CODE] Sao chép cấu hình vào biến tĩnh để dùng toàn cục
     s_cfg = *config;
-
-    // 1. Setup Resources
-    if (!s_mutex)
-        s_mutex = xSemaphoreCreateMutex();
     if (!s_irq_sem)
         s_irq_sem = xSemaphoreCreateBinary();
 
     // 2. Setup GPIO IRQ (Dùng pin từ config)
     gpio_config_t io_conf = {
-        .pin_bit_mask = (1ULL << s_cfg.irq_pin), // <--- CONFIG
+        .pin_bit_mask = (1ULL << s_cfg.irq_pin),
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_ENABLE,
         .intr_type = GPIO_INTR_POSEDGE};
     CHECK(gpio_config(&io_conf));
-
+    CHECK(gpio_wakeup_enable(s_cfg.irq_pin, GPIO_INTR_HIGH_LEVEL));
+    CHECK(esp_sleep_enable_gpio_wakeup());
     esp_err_t err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
     {
@@ -325,174 +333,50 @@ esp_err_t as608_init(as608_config_t *config)
     ESP_LOGI(TAG, "Initialized on UART%d, TX:%d RX:%d IRQ:%d",
              s_cfg.uart_port, s_cfg.tx_pin, s_cfg.rx_pin, s_cfg.irq_pin);
 
+    esp_pm_lock_create(ESP_PM_APB_FREQ_MAX, 0, "as608_lock", &s_pm_lock);
+
     return ESP_OK;
 }
 
-void as608_deinit(void)
+void as608_driver_deinit(void)
 {
     if (s_is_initialized)
     {
         uart_driver_delete(s_cfg.uart_port);
         gpio_isr_handler_remove(s_cfg.irq_pin);
-        if (s_mutex)
-            vSemaphoreDelete(s_mutex);
         if (s_irq_sem)
             vSemaphoreDelete(s_irq_sem);
         s_is_initialized = false;
-        s_mutex = NULL;
         s_irq_sem = NULL;
     }
 }
 
-esp_err_t as608_get_next_free_id(uint16_t *id)
-{
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    uint8_t table[32];
-    esp_err_t ret = cmd_read_index_table(0, table);
-    xSemaphoreGive(s_mutex);
-
-    if (ret != ESP_OK)
-        return ret;
-
-    for (int i = 0; i < 32; i++)
-    {
-        for (int bit = 0; bit < 8; bit++)
-        {
-            if (!((table[i] >> bit) & 0x01))
-            {
-                *id = (i * 8) + bit;
-                return ESP_OK;
-            }
-        }
-    }
-    return ESP_FAIL;
-}
-
-// Sửa tham số đầu tiên: Nhận ID từ bên ngoài vào (Input)
-esp_err_t as608_enroll_finger(uint16_t target_id, uint32_t timeout_ms)
-{
-    if (!s_is_initialized)
-        return ESP_ERR_INVALID_STATE;
-
-    esp_err_t ret;
-    TickType_t tick_timeout = (timeout_ms == portMAX_DELAY) ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
-
-    if (xSemaphoreTake(s_mutex, tick_timeout) != pdTRUE)
-    {
-        return ESP_FAIL;
-    }
-    ESP_LOGI(TAG, "Enrolling to TARGET ID: %d", target_id); // Log ID sẽ lưu
-    ESP_LOGI(TAG, "Waiting for finger (1/2)...");
-    if (xSemaphoreTake(s_irq_sem, tick_timeout) != pdTRUE)
-    {
-        ESP_LOGE(TAG, "BUG");
-        xSemaphoreGive(s_mutex);
-        return ESP_ERR_TIMEOUT;
-    }
-
-    // Step 2: Capture 1st Image
-    ret = cmd_get_image();
-    if (ret != ESP_OK)
-        goto err_exit;
-
-    // Step 3: Convert to Character Buffer 1
-    ret = cmd_img_to_tz(AS608_CHAR_BUFFER_1);
-    if (ret != ESP_OK)
-        goto err_exit;
-
-    ESP_LOGI(TAG, "Image 1 captured. Remove finger.");
-    ESP_LOGI(TAG, "Place finger again (2/2)...");
-
-    ret = cmd_get_image();
-    if (ret != ESP_OK)
-        goto err_exit;
-
-    // Step 7: Convert to Character Buffer 2
-    ret = cmd_img_to_tz(AS608_CHAR_BUFFER_2);
-    if (ret != ESP_OK)
-        goto err_exit;
-
-    // Step 8: Generate Model (Merge)
-    ret = cmd_reg_model();
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Fingerprints do not match");
-        goto err_exit;
-    }
-
-    // Step 9: Store (Lưu vào target_id được truyền vào)
-    ret = cmd_store(AS608_CHAR_BUFFER_1, target_id);
-    if (ret == ESP_OK)
-    {
-        ESP_LOGI(TAG, "Enrollment Success! Saved to ID: %d", target_id);
-    }
-
-err_exit:
-    xSemaphoreGive(s_mutex);
-    return ret;
-}
-
-esp_err_t as608_search_finger(as608_finger_data_t *result, uint32_t timeout_ms)
+esp_err_t as608_wait_for_touch(uint32_t timeout_ms)
 {
     if (!s_is_initialized)
         return ESP_ERR_INVALID_STATE;
 
     TickType_t tick_timeout = (timeout_ms == portMAX_DELAY) ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
-    if (xSemaphoreTake(s_irq_sem, tick_timeout) != pdTRUE)
+
+    if (xSemaphoreTake(s_irq_sem, tick_timeout) == pdTRUE)
     {
-        return ESP_ERR_TIMEOUT;
+        return ESP_OK;
     }
 
-    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-    {
-        return ESP_FAIL;
-    }
-
-    esp_err_t ret = cmd_get_image();
-    if (ret != ESP_OK)
-    {
-        xSemaphoreGive(s_mutex);
-        return ret;
-    }
-
-    ret = cmd_img_to_tz(AS608_CHAR_BUFFER_1);
-    if (ret != ESP_OK)
-    {
-        xSemaphoreGive(s_mutex);
-        return ret;
-    }
-
-    // Search whole library
-    uint16_t count;
-    as608_get_template_count(&count);
-
-    ret = cmd_search(AS608_CHAR_BUFFER_1, 0, 1000, &result->id, &result->score);
-
-    xSemaphoreGive(s_mutex);
-    return ret;
+    return ESP_ERR_TIMEOUT;
 }
 
-esp_err_t as608_delete_id(uint16_t finger_id)
+void as608_resume_irq(void)
 {
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    esp_err_t ret = cmd_delete(finger_id, 1);
-    xSemaphoreGive(s_mutex);
-    return ret;
-}
+    if (!s_is_initialized)
+        return;
+    while (gpio_get_level(s_cfg.irq_pin) == 1)
+    {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
 
-esp_err_t as608_delete_all(void)
-{
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    CHECK(send_packet(AS608_CMD_EMPTY, NULL, 0));
-    uint8_t buf[16];
-    esp_err_t ret = receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
-    xSemaphoreGive(s_mutex);
-    return ret;
-}
+    gpio_set_intr_type(s_cfg.irq_pin, GPIO_INTR_POSEDGE);
+    gpio_intr_enable(s_cfg.irq_pin);
 
-esp_err_t as608_get_template_count(uint16_t *count)
-{
-    if (count)
-        *count = 0;
-    return ESP_OK;
+    ESP_LOGI(TAG, "IRQ Re-enabled. Ready for sleep.");
 }

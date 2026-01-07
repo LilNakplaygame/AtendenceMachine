@@ -71,12 +71,12 @@ void audio_task(void *pvParameters)
 
 void app_main(void)
 {
-    spi_mutex = xSemaphoreCreateMutex();
-    init();
-    TFT_FillScreen(TFT_RED);
-    SDcard_list("/sdcard", 0);
-    vTaskDelay(pdMS_TO_TICKS(2000));
+    // spi_mutex = xSemaphoreCreateMutex();
+    // init();
+    // TFT_FillScreen(TFT_RED);
+    // SDcard_list("/sdcard", 0);
+    // vTaskDelay(pdMS_TO_TICKS(2000));
+    // xTaskCreate(TFT_task, "TFT_task", 2048, NULL, 1, &TFT_task_handle);
+    // xTaskCreate(audio_task, "audio_task", 2048, NULL, 1, &audio_task_handle);
     app_init();
-    xTaskCreate(TFT_task, "TFT_task", 2048, NULL, 1, &TFT_task_handle);
-    xTaskCreate(audio_task, "audio_task", 2048, NULL, 1, &audio_task_handle);
 }

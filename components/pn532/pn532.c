@@ -18,7 +18,7 @@ const uint8_t pn532response_firmwarevers[] = {0x00, 0xFF, 0x06, 0xFA, 0xD5, 0x03
 
 static uint8_t pn532_inListedTag; // Tg number of inlisted tag.
 
-#define CONFIG_PN532DEBUG
+// #define CONFIG_PN532DEBUG
 
 #define PN532_COMMAND_BUFFER_LEN 64
 uint8_t pn532_packetbuffer[PN532_COMMAND_BUFFER_LEN];

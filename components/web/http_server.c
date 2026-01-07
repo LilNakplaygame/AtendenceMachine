@@ -7,6 +7,9 @@
 #include "esp_timer.h"
 #include "cJSON.h"
 #include "lwip/sockets.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
+#include <sys/param.h>
 
 #include "app.h"
 #include "wifi_manager.h"
@@ -637,6 +640,139 @@ static esp_err_t deep_sleep_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+static esp_err_t ota_update_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+
+    esp_ota_handle_t update_handle = 0;
+    const esp_partition_t *update_partition = NULL;
+
+    ESP_LOGI(TAG, "Starting OTA Update...");
+
+    // 1. Lấy thông tin Partition tiếp theo để ghi
+    update_partition = esp_ota_get_next_update_partition(NULL);
+    if (update_partition == NULL)
+    {
+        ESP_LOGE(TAG, "Passive OTA partition not found");
+        return send_json_status(req, false, "partition_not_found");
+    }
+
+    ESP_LOGI(TAG, "Writing to partition subtype %d at offset 0x%x",
+             update_partition->subtype, (unsigned int)update_partition->address);
+
+    // Chuẩn bị buffer
+    const size_t BUF_SIZE = 1024;
+    char *buf = (char *)malloc(BUF_SIZE);
+    if (!buf)
+    {
+        ESP_LOGE(TAG, "Failed to allocate OTA buffer");
+        return send_json_status(req, false, "out_of_memory");
+    }
+
+    bool image_header_was_checked = false;
+    int binary_file_len = 0;
+    int remaining = req->content_len;
+
+    while (remaining > 0)
+    {
+        int ret = httpd_req_recv(req, buf, MIN(remaining, BUF_SIZE));
+        if (ret == HTTPD_SOCK_ERR_TIMEOUT)
+            continue;
+        if (ret <= 0)
+        {
+            free(buf);
+            if (image_header_was_checked)
+                esp_ota_end(update_handle);
+            return ESP_FAIL;
+        }
+
+        // XỬ LÝ LỌC HEADER CỦA FORM-DATA (QUAN TRỌNG)
+        int data_offset = 0;
+
+        // Nếu chưa bắt đầu OTA (chưa tìm thấy Magic Byte)
+        if (!image_header_was_checked)
+        {
+            // Quét buffer để tìm byte 0xE9 (Magic byte của ESP32 firmware)
+            // Header của FormData thường chứa text, không chứa 0xE9 ở đầu.
+            for (int i = 0; i < ret; i++)
+            {
+                if ((uint8_t)buf[i] == 0xE9)
+                {
+                    data_offset = i;
+                    image_header_was_checked = true;
+
+                    // Bắt đầu OTA Ops
+                    esp_err_t err = esp_ota_begin(update_partition, OTA_SIZE_UNKNOWN, &update_handle);
+                    if (err != ESP_OK)
+                    {
+                        ESP_LOGE(TAG, "esp_ota_begin failed (%s)", esp_err_to_name(err));
+                        free(buf);
+                        return send_json_status(req, false, "ota_begin_failed");
+                    }
+                    ESP_LOGI(TAG, "Magic byte 0xE9 found at offset %d. OTA Started.", i);
+                    break;
+                }
+            }
+
+            // Nếu quét hết buffer mà vẫn chưa thấy 0xE9, bỏ qua chunk này (đây là header rác)
+            if (!image_header_was_checked)
+            {
+                remaining -= ret;
+                continue;
+            }
+        }
+
+        if (image_header_was_checked)
+        {
+            esp_err_t err = esp_ota_write(update_handle, buf + data_offset, ret - data_offset);
+            if (err != ESP_OK)
+            {
+                ESP_LOGE(TAG, "esp_ota_write failed (%s)", esp_err_to_name(err));
+                esp_ota_end(update_handle);
+                free(buf);
+                return send_json_status(req, false, "write_flash_failed");
+            }
+            binary_file_len += (ret - data_offset);
+        }
+
+        remaining -= ret;
+    }
+
+    free(buf);
+
+    if (!image_header_was_checked)
+    {
+        ESP_LOGE(TAG, "No ESP32 firmware (magic byte 0xE9) found in upload");
+        return send_json_status(req, false, "invalid_firmware_file");
+    }
+
+    esp_err_t ota_end_err = esp_ota_end(update_handle);
+    if (ota_end_err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "esp_ota_end failed (%s). Image may be corrupted.", esp_err_to_name(ota_end_err));
+        return send_json_status(req, false, "ota_validation_failed");
+    }
+
+    esp_err_t err = esp_ota_set_boot_partition(update_partition);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "esp_ota_set_boot_partition failed (%s)", esp_err_to_name(err));
+        return send_json_status(req, false, "set_boot_failed");
+    }
+
+    ESP_LOGI(TAG, "OTA Success! Prepared to restart.");
+
+    // Gửi phản hồi thành công trước khi reset
+    send_json_status(req, true, NULL);
+
+    // Delay nhẹ để response được gửi đi hết rồi mới reset
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
+
+    return ESP_OK;
+}
+
 esp_err_t start_webserver(void)
 {
     if (s_server)
@@ -671,7 +807,8 @@ esp_err_t start_webserver(void)
         {"/sync", HTTP_POST, members_sync_handler, NULL},
         {"/url", HTTP_POST, config_gas_url_handler, NULL},
         {"/settings/change_password", HTTP_POST, settings_change_password_handler, NULL},
-        {"/settings/deep_sleep", HTTP_POST, deep_sleep_handler, NULL}};
+        {"/settings/deep_sleep", HTTP_POST, deep_sleep_handler, NULL},
+        {"/settings/update", HTTP_POST, ota_update_handler, NULL}};
 
     int num_uris = sizeof(uris) / sizeof(uris[0]);
     for (int i = 0; i < num_uris; i++)

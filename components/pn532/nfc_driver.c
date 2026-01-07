@@ -193,7 +193,6 @@ esp_err_t nfc_driver_autopoll(nfc_tag_info_t *out_tag, uint32_t timeout_ms)
 
     if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "Gặp lỗi rồi: %s", esp_err_to_name(err));
         return err;
     }
     // Kiểm tra xem có bắt được thẻ nào không

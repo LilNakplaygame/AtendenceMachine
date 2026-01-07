@@ -38,7 +38,6 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
 
     if (io_handle->reset != GPIO_NUM_NC)
     {
-        // configure Reset pin
         io_conf.intr_type = GPIO_INTR_DISABLE;
         io_conf.mode = GPIO_MODE_OUTPUT;
         io_conf.pin_bit_mask = ((1ULL) << io_handle->reset);
@@ -331,7 +330,6 @@ esp_err_t pn532_wait_ready(pn532_io_handle_t io_handle, int32_t timeout)
     {
         return ESP_OK;
     }
-    ESP_LOGE(TAG, "Gặp lỗi rồi: %s", esp_err_to_name(res));
 
     return ESP_FAIL;
 #else

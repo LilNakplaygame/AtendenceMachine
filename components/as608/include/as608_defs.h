@@ -99,6 +99,8 @@ extern "C"
 #define AS608_ERR_WRONG_NOTEPAD 0x1C
 #define AS608_ERR_PORT_FAIL 0x1D
 
+#define AS608_CAPACITY 1000
+
 #ifdef __cplusplus
 }
 #endif

@@ -135,8 +135,7 @@ esp_err_t app_button_init(app_button_config_t *config)
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = (s_config.active_level == 0) ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
         .pull_down_en = (s_config.active_level == 1) ? GPIO_PULLDOWN_ENABLE : GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_ANYEDGE,
-        3};
+        .intr_type = GPIO_INTR_ANYEDGE};
     gpio_config(&io_conf);
 
     // 2. Tạo Timers

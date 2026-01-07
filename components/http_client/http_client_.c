@@ -28,14 +28,11 @@ typedef struct
     size_t redirect_buf_len;
 } http_request_context_t;
 
-/* --- GLOBAL VARIABLES --- */
 static char s_cached_url[HTTP_MAX_URL_LEN] = {0};
 static bool s_is_initialized = false;
 
-/* --- PRIVATE FUNCTION PROTOTYPES --- */
 static esp_err_t _perform_manual_get(const char *url, char *out_buf, size_t out_len);
 
-/* --- EVENT HANDLER --- */
 static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
 {
     http_request_context_t *ctx = (http_request_context_t *)evt->user_data;
@@ -43,7 +40,6 @@ static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
     switch (evt->event_id)
     {
     case HTTP_EVENT_ON_HEADER:
-        // Hứng Header Location để xử lý Redirect
         if (strcasecmp(evt->header_key, "Location") == 0)
         {
             if (ctx && ctx->redirect_url)
