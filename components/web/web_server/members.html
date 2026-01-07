@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+    <meta charset="utf-8" />
+    <title>Members Manager</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
+    <link rel="stylesheet" href="style.css" />
+</head>
+
+<body>
+    <div id="loader">
+        <div class="loading"></div>
+    </div>
+
+    <section class="topnav">
+        <div class="tabs-container">
+            <a class="tab" href="/wifi_manager">Wifi Config</a>
+            <a class="tab" href="/">Members</a>
+            <a class="tab" href="/settings">Settings</a>
+            <span class="tab-slider slider-members"></span>
+        </div>
+    </section>
+
+    <section class="wifi-config">
+        <div class="content">
+            <div class="card-grid">
+                <div class="card-wifi">
+                    <h2>Member Management</h2>
+                    <div class="actions">
+                        <p><a href="javascript:void(0)" id="btn-enroll">Enroll</a></p>
+                        <p><a href="javascript:void(0)" id="btn-list">List</a></p>
+                        <p><a href="javascript:void(0)" id="btn-sync">Sync</a></p>
+                    </div>
+
+                    <div id="enroll-result" class="value"></div>
+                    <div id="sync-result" class="value"></div>
+                    <div id="members-list" class="value" style="margin-top:16px; display:none;"></div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <div class="url-area">
+        <div class="url-row">
+            <label for="gas-url">Server URL</label>
+            <input type="text" id="gas-url" placeholder="https://script.google.com/..." />
+            <button type="button" id="btn-save-url">Save</button>
+        </div>
+        <div id="url-result" class="value"></div>
+    </div>
+
+    <div id="enroll-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" data-close></div>
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3>Enroll Member</h3>
+                <button class="modal-close" data-close>&times;</button>
+            </div>
+            <form id="enrollForm" class="form-wifi" style="padding-top:0">
+                <label for="student_id">Student ID:</label>
+                <input type="text" id="student_id" name="student_id" required />
+
+                <label for="name">Name:</label>
+                <input type="text" id="name" name="name" required />
+
+                <label for="clazz">Class:</label>
+                <input type="text" id="clazz" name="clazz" required />
+
+                <div class="modal-actions single">
+                    <input type="submit" value="Enroll" />
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="members-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" data-close-members></div>
+        <div class="modal-dialog modal-dialog-list">
+            <div class="modal-header">
+                <h3>Members List</h3>
+                <button class="modal-close" data-close-members>&times;</button>
+            </div>
+            <div id="members-modal-content"></div>
+        </div>
+    </div>
+
+    <div id="update-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" data-close-update></div>
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3>Update Member</h3>
+                <button class="modal-close" data-close-update>&times;</button>
+            </div>
+            <form id="updateForm" class="form-wifi" style="padding-top:0">
+                <label for="up_student_id">Student ID:</label>
+                <input type="text" id="up_student_id" name="student_id" required readonly />
+
+                <label for="up_name">Full Name:</label>
+                <input type="text" id="up_name" name="name" required />
+
+                <label for="up_clazz">Class:</label>
+                <input type="text" id="up_clazz" name="clazz" required />
+
+                <div class="modal-actions single">
+                    <input type="submit" value="Update" />
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        const enrollModal = document.getElementById('enroll-modal');
+        const membersModal = document.getElementById('members-modal');
+        const updateModal = document.getElementById('update-modal');
+        const openEnrollBtn = document.getElementById('btn-enroll');
+        const btnList = document.getElementById('btn-list');
+        const btnSync = document.getElementById('btn-sync');
+        const syncResult = document.getElementById('sync-result');
+        const gasUrlInput = document.getElementById('gas-url');
+        const btnSaveUrl = document.getElementById('btn-save-url');
+        const urlResult = document.getElementById('url-result');
+        const closeEnrollEls = document.querySelectorAll('[data-close]');
+        const closeMembersEls = document.querySelectorAll('[data-close-members]');
+        const closeUpdateEls = document.querySelectorAll('[data-close-update]');
+        const enrollForm = document.getElementById('enrollForm');
+        const updateForm = document.getElementById('updateForm');
+        const enrollResult = document.getElementById('enroll-result');
+        const membersModalContent = document.getElementById('members-modal-content');
+        let isProcessing = false;
+
+        function showLoader(show) {
+            const loader = document.getElementById('loader');
+            if (loader) loader.style.display = show ? 'flex' : 'none';
+        }
+
+        function openEnrollModal() { enrollModal.classList.remove('hidden'); enrollModal.setAttribute('aria-hidden', 'false'); enrollResult.textContent = ''; }
+        function closeEnrollModal() { enrollModal.classList.add('hidden'); enrollModal.setAttribute('aria-hidden', 'true'); }
+        function openMembersModal() { membersModal.classList.remove('hidden'); membersModal.setAttribute('aria-hidden', 'false'); }
+        function closeMembersModal() { membersModal.classList.add('hidden'); membersModal.setAttribute('aria-hidden', 'true'); }
+
+        function openUpdateModal(member) {
+            // ĐÃ SỬA: dùng key student_id và name
+            document.getElementById('up_student_id').value = member.student_id || "";
+            document.getElementById('up_name').value = member.name || "";
+            document.getElementById('up_clazz').value = member.clazz || "";
+            updateModal.classList.remove('hidden'); updateModal.setAttribute('aria-hidden', 'false');
+        }
+        function closeUpdateModal() { updateModal.classList.add('hidden'); updateModal.setAttribute('aria-hidden', 'true'); }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+        }
+
+        // ====== API functions ======
+        function enrollMember(student_id, name, clazz) {
+            return new Promise((resolve) => {
+                const req = new XMLHttpRequest();
+                req.onreadystatechange = function () {
+                    if (req.readyState === 4) {
+                        let status = null;
+                        try {
+                            const data = JSON.parse(req.responseText || '{}');
+                            status = data.status;
+                        } catch (e) {
+                            status = req.responseText?.includes('success') ? 'success' : 'fail';
+                        }
+                        resolve(req.status === 200 && status === 'success');
+                    }
+                };
+                req.open("POST", "/enroll", true);
+                req.setRequestHeader("Content-Type", "application/json");
+                req.send(JSON.stringify({ student_id: student_id, name: name, class: clazz }));
+            });
+        }
+
+        function loadMembersList() {
+            showLoader(true);
+            membersModalContent.innerHTML = "<p>Loading...</p>";
+            const req = new XMLHttpRequest();
+            req.onreadystatechange = function () {
+                if (req.readyState === 4) {
+                    showLoader(false);
+                    if (req.status !== 200) {
+                        membersModalContent.innerHTML = "<p>Failed (HTTP " + req.status + ")</p>";
+                        openMembersModal();
+                        return;
+                    }
+                    let data = [];
+                    try { data = JSON.parse(req.responseText || "[]"); }
+                    catch (e) { membersModalContent.innerHTML = "<p>Invalid JSON</p>"; openMembersModal(); return; }
+
+                    if (!Array.isArray(data) || data.length === 0) {
+                        membersModalContent.innerHTML = "<p>No members found.</p>";
+                        openMembersModal();
+                        return;
+                    }
+                    renderMembersTable(data);
+                    openMembersModal();
+                }
+            };
+            req.open("GET", "/list", true);
+            req.send();
+        }
+
+        // ĐÃ SỬA: tham số student_id
+        function deleteMember(student_id, finger_id) {
+            if (!student_id && !finger_id) return;
+            if (!confirm(`Delete member ${student_id || ''}?`)) return;
+            showLoader(true);
+            const req = new XMLHttpRequest();
+            req.onreadystatechange = function () {
+                if (req.readyState === 4) {
+                    showLoader(false);
+                    let resp = {};
+                    try { resp = JSON.parse(req.responseText || '{}'); } catch (e) { }
+                    if (req.status === 200 && resp.status === 'success') {
+                        loadMembersList();
+                    } else {
+                        alert(resp.message || "Delete failed");
+                    }
+                }
+            };
+            req.open("POST", "/delete", true);
+            req.setRequestHeader("Content-Type", "application/json");
+            req.send(JSON.stringify({ student_id: student_id, finger_id: finger_id }));
+        }
+
+        function updateMember(payload) {
+            return new Promise((resolve) => {
+                const req = new XMLHttpRequest();
+                req.onreadystatechange = function () {
+                    if (req.readyState === 4) {
+                        let resp = {};
+                        try { resp = JSON.parse(req.responseText || '{}'); } catch (e) { }
+                        const ok = (req.status === 200 && resp.status === 'success');
+                        resolve({ ok, resp });
+                    }
+                };
+                req.open("POST", "/update", true);
+                req.setRequestHeader("Content-Type", "application/json");
+                req.send(JSON.stringify(payload));
+            });
+        }
+
+        function syncLogs() {
+            return new Promise((resolve) => {
+                const req = new XMLHttpRequest();
+                req.onreadystatechange = function () {
+                    if (req.readyState === 4) {
+                        let resp = {};
+                        try { resp = JSON.parse(req.responseText || '{}'); } catch (e) { }
+                        const ok = (req.status === 200) && (resp.status === 'success');
+                        resolve({ ok, resp, httpStatus: req.status });
+                    }
+                };
+                req.open("POST", "/sync", true);
+                req.setRequestHeader("Content-Type", "application/json");
+                req.send(JSON.stringify({}));
+            });
+        }
+
+        function saveServerUrlToEsp(url) {
+            return new Promise((resolve) => {
+                const req = new XMLHttpRequest();
+                req.onreadystatechange = function () {
+                    if (req.readyState === 4) {
+                        let resp = {};
+                        try { resp = JSON.parse(req.responseText || '{}'); } catch (e) { }
+                        const ok = (req.status === 200 && resp.status === 'success');
+                        resolve({ ok, resp });
+                    }
+                };
+                req.open("POST", "/url", true);
+                req.setRequestHeader("Content-Type", "application/json");
+                req.send(JSON.stringify({ gas_url: url }));
+            });
+        }
+
+        async function handleSaveUrlClick() {
+            const url = gasUrlInput.value.trim();
+            if (!url) { urlResult.textContent = "Please enter URL"; return; }
+            showLoader(true); urlResult.textContent = "";
+            try {
+                const { ok, resp } = await saveServerUrlToEsp(url);
+                if (ok) {
+                    urlResult.textContent = "Saved URL successfully";
+                    try { localStorage.setItem('gas_url', url); } catch (e) { }
+                } else {
+                    urlResult.textContent = resp.message || "Save URL failed";
+                }
+            } catch (e) { console.error(e); urlResult.textContent = "Save URL failed"; }
+            finally { showLoader(false); }
+        }
+
+        async function doManualSync() {
+            showLoader(true); syncResult.textContent = ""; enrollResult.textContent = "";
+            try {
+                const { ok } = await syncLogs();
+                syncResult.textContent = ok ? "Sync success" : "Sync failed";
+            } catch (e) { console.error(e); syncResult.textContent = "Sync failed"; }
+            finally { showLoader(false); }
+        }
+
+        function renderMembersTable(members) {
+            let html = `
+                <table class="table-members">
+                    <thead>
+                        <tr>
+                            <th>Student ID</th><th>Name</th><th>Class</th><th>FID</th><th>RFID</th>
+                            <th class="actions-header">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+            `;
+            members.forEach(m => {
+                // ĐÃ SỬA: dùng student_id
+                const rawStudentId = (m.student_id || "").trim();
+                const rawName = (m.name || "").trim();
+                const rawClazz = (m.class || "").trim();
+                const rawFinger = (m.finger_id || "").toString().trim();
+                const rawRfid = (m.rfid_uid || "").trim();
+
+                html += `
+                    <tr>
+                        <td>${escapeHtml(rawStudentId)}</td>
+                        <td class="name-cell" 
+                            data-student-id="${rawStudentId}" 
+                            data-name="${rawName}" 
+                            data-clazz="${rawClazz}">
+                            ${escapeHtml(rawName)}
+                        </td>
+                        <td>${escapeHtml(rawClazz)}</td>
+                        <td>${escapeHtml(rawFinger)}</td>
+                        <td>${escapeHtml(rawRfid)}</td>
+                        <td class="actions-cell">
+                            <button class="btn-update-member" 
+                                data-student-id="${rawStudentId}" 
+                                data-name="${rawName}" 
+                                data-clazz="${rawClazz}">
+                                Update
+                            </button>
+                            <button class="btn-delete-member" 
+                                data-student-id="${rawStudentId}" 
+                                data-finger="${rawFinger}">
+                                Delete
+                            </button>
+                        </td>
+                    </tr>`;
+            });
+            html += `</tbody></table>`;
+            membersModalContent.innerHTML = html;
+        }
+
+        async function handleEnrollSubmit(e) {
+            e.preventDefault();
+            if (isProcessing) return;
+            // ĐÃ SỬA: lấy giá trị từ student_id
+            const student_id = document.getElementById('student_id').value.trim();
+            const name = document.getElementById('name').value.trim();
+            const clazz = document.getElementById('clazz').value.trim();
+            if (!student_id || !name || !clazz) return;
+
+            isProcessing = true; closeEnrollModal(); showLoader(true);
+            const ok = await enrollMember(student_id, name, clazz);
+            isProcessing = false; showLoader(false);
+            syncResult.textContent = '';
+            enrollResult.textContent = ok ? 'Enroll success' : 'Enroll failed';
+            enrollForm.reset();
+        }
+
+        async function handleUpdateSubmit(e) {
+            e.preventDefault();
+            // ĐÃ SỬA: lấy giá trị từ up_student_id
+            const student_id = document.getElementById('up_student_id').value.trim();
+            const name = document.getElementById('up_name').value.trim();
+            const clazz = document.getElementById('up_clazz').value.trim();
+            if (!student_id || !name || !clazz) return;
+
+            showLoader(true);
+            const payload = { student_id: student_id, name: name, class: clazz };
+            const { ok, resp } = await updateMember(payload);
+            showLoader(false);
+            if (ok) { closeUpdateModal(); loadMembersList(); }
+            else { alert(resp.message || "Update failed"); }
+        }
+
+        // Wire events
+        openEnrollBtn?.addEventListener('click', openEnrollModal);
+        closeEnrollEls.forEach(el => el.addEventListener('click', closeEnrollModal));
+        enrollForm?.addEventListener('submit', handleEnrollSubmit);
+        btnList?.addEventListener('click', loadMembersList);
+        btnSync?.addEventListener('click', doManualSync);
+        closeMembersEls.forEach(el => el.addEventListener('click', closeMembersModal));
+        closeUpdateEls.forEach(el => el.addEventListener('click', closeUpdateModal));
+        updateForm?.addEventListener('submit', handleUpdateSubmit);
+        btnSaveUrl?.addEventListener('click', handleSaveUrlClick);
+
+        membersModalContent?.addEventListener('click', (e) => {
+            const updateBtn = e.target.closest('.btn-update-member');
+            const deleteBtn = e.target.closest('.btn-delete-member');
+
+            // ĐÃ SỬA: Lấy attribute data-student-id
+            if (updateBtn) {
+                openUpdateModal({
+                    student_id: updateBtn.getAttribute('data-student-id'),
+                    name: updateBtn.getAttribute('data-name'),
+                    clazz: updateBtn.getAttribute('data-clazz')
+                });
+                return;
+            }
+            if (deleteBtn) {
+                deleteMember(deleteBtn.getAttribute('data-student-id'), deleteBtn.getAttribute('data-finger'));
+                return;
+            }
+        });
+
+        window.addEventListener('DOMContentLoaded', () => {
+            try {
+                const stored = localStorage.getItem('gas_url');
+                if (stored && gasUrlInput) gasUrlInput.value = stored;
+            } catch (e) { }
+        });
+    </script>
+</body>
+
+</html>

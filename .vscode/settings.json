@@ -1,5 +1,55 @@
 {
   "C_Cpp.intelliSenseEngine": "default",
+<<<<<<< HEAD
+  "idf.portWin": "COM9",
+  "idf.flashType": "UART",
+  "files.associations": {
+    "wifi_station.h": "c",
+    "as608.h": "c",
+    "stdbool.h": "c",
+    "http_client.h": "c",
+    "stdint.h": "c",
+    "text_encoding": "c",
+    "thread": "c",
+    "esp_log.h": "c",
+    "format": "c",
+    "nvs_flash.h": "c",
+    "nvs.h": "c",
+    "freertos.h": "c",
+    "gpio.h": "c",
+    "mdns_helper.h": "c",
+    "inttypes.h": "c",
+    "i2c_master.h": "c",
+    "pn532.h": "c",
+    "string.h": "c",
+    "esp_rom_sys.h": "c",
+    "i2c.h": "c",
+    "mypn532.h": "c",
+    "esp_err.h": "c",
+    "task.h": "c",
+    "cstdlib": "c",
+    "pn532_driver_i2c.h": "c",
+    "stdlib.h": "c",
+    "app_logic.h": "c",
+    "littlefs_logger.h": "c",
+    "esp_http_client.h": "c",
+    "pn532_driver.h": "c",
+    "esp_crt_bundle.h": "c",
+    "time_sync.h": "c",
+    "mywifi.h": "c",
+    "sync_service.h": "c",
+    "web_portal.h": "c",
+    "cjson.h": "c",
+    "esp_timer.h": "c",
+    "cstdint": "c",
+    "mdns.h": "c",
+    "chrono": "c",
+    "limits": "c",
+    "mutex": "c",
+    "ostream": "c",
+    "functional": "c",
+    "typeinfo": "c"
+=======
   "idf.espIdfPathWin": "c:\\Espressif\\frameworks\\esp-idf-v5.5.1",
   "idf.pythonInstallPath": "c:\\Espressif\\tools\\tools\\idf-python\\3.11.2\\python.exe",
   "idf.openOcdConfigs": [
@@ -39,5 +89,6 @@
     "span": "c",
     "cstdint": "c",
     "freertos.h": "c"
+>>>>>>> beb45100daf17b9d5b10a10797bdeb9237a3f9ce
   }
 }
