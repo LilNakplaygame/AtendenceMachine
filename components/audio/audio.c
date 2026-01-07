@@ -3,10 +3,12 @@
 #define SAMPLE_RATE 22050
 #define BUFFER_SIZE 1024
 #define TAG "AUDIO"
-#define CHUNK_SIZE 10240
+#define CHUNK_SIZE 5120
+#define DESCNUM 5
 
 dac_continuous_handle_t dac1;
 QueueHandle_t que;
+
 extern SemaphoreHandle_t spi_mutex;
 
 uint8_t silent_buffer[BUFFER_SIZE] = {[0 ...(BUFFER_SIZE - 1)] = 128};
@@ -31,18 +33,10 @@ static void audio_write_data(dac_continuous_handle_t handle, uint8_t *data, size
     while (byte_written < data_size)
     {
         xQueueReceive(que, &evt_data, portMAX_DELAY);
-        // printf("Playing ...... \n");
         size_t loaded_bytes = 0;
         ESP_ERROR_CHECK(dac_continuous_write_asynchronously(handle, evt_data.buf, evt_data.buf_size,
                                                             data + byte_written, data_size - byte_written, &loaded_bytes));
         byte_written += loaded_bytes;
-    }
-    for (int i = 0; i < 5; i++)
-    {
-        size_t loaded_bytes = 0;
-        xQueueReceive(que, &evt_data, portMAX_DELAY);
-        ESP_ERROR_CHECK(dac_continuous_write_asynchronously(handle, evt_data.buf, evt_data.buf_size,
-                                                            silent_buffer, BUFFER_SIZE, &loaded_bytes));
     }
 }
 
@@ -50,7 +44,7 @@ void audio_init()
 {
     dac_continuous_config_t dac1_cfg = {
         .chan_mask = DAC_CHANNEL_MASK_CH0,
-        .desc_num = 5,
+        .desc_num = DESCNUM,
         .buf_size = BUFFER_SIZE,
         .freq_hz = SAMPLE_RATE,
         .offset = 0,
@@ -70,21 +64,12 @@ void audio_init()
     ESP_ERROR_CHECK(dac_continuous_start_async_writing(dac1));
 }
 
-void audio_speak_eeprom(uint32_t address, size_t size)
-{
-    uint8_t *readbuffer = (uint8_t *)malloc(sizeof(uint8_t) * size);
-    if (!readbuffer)
-    {
-        ESP_LOGE(TAG, "out of memory!");
-        return;
-    }
-    W25Q_read(address, readbuffer, size);
-    audio_write_data(dac1, readbuffer, size);
-    return;
-}
-
 void audio_speak_path(char *path)
 {
+    size_t file_size = 0;
+    size_t read_size = 0;
+    size_t count_read_size = 0;
+    size_t chunk_size = CHUNK_SIZE;
     FILE *file = fopen(path, "rb");
     if (!file)
     {
@@ -92,18 +77,32 @@ void audio_speak_path(char *path)
         return;
     }
     fseek(file, 0, SEEK_SET);
-    size_t file_size = SDcard_GetSize(path);
-    uint8_t *readbuffer = malloc(file_size); // heap_caps_malloc(file_size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    printf("read file\n");
-    xSemaphoreTake(spi_mutex, portMAX_DELAY);
-    fread(readbuffer, file_size, 1, file);
-    xSemaphoreGive(spi_mutex);
-    printf("read file done\n");
-    for (int i = 0; i < 1; i++)
+    file_size = SDcard_GetSize(path);
+    uint8_t *readbuffer = heap_caps_malloc(chunk_size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!readbuffer)
     {
-        audio_write_data(dac1, readbuffer, file_size);
+        ESP_LOGE(TAG, "Cap phat bo nho cho am thanh that bai");
+        fclose(file);
+        return;
     }
-
+    while (count_read_size < file_size)
+    {
+        read_size = fread(readbuffer, 1, chunk_size, file);
+        if (read_size > 0)
+        {
+            count_read_size += read_size;
+            audio_write_data(dac1, readbuffer, read_size);
+        }
+        else
+        {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    for (int i = 0; i < DESCNUM; i++)
+    {
+        audio_write_data(dac1, silent_buffer, BUFFER_SIZE);
+    }
     fclose(file);
     free(readbuffer);
     return;

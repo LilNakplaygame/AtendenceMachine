@@ -7,13 +7,12 @@
 const char *TAG = "W25Q";
 
 spi_device_handle_t spi_w25q;
-extern SemaphoreHandle_t spi_mutex;
 
 const GIF_infor GIF_infor_array[NUM] = {
-    {.addr = 0x000000, .n_frame = 11, .audio_path = "/sdcard/HP9.WAV"},
-    {.addr = 0x1A2000, .n_frame = 3, .audio_path = " "},
-    {.addr = 0x214000, .n_frame = 8, .audio_path = " "},
-    {.addr = 0x344000, .n_frame = 5, .audio_path = " "}};
+    {.addr = 0x000000, .n_frame = 11, .audio_path = "/sdcard/HP.WAV"},
+    {.addr = 0x1A2000, .n_frame = 3, .audio_path = "/sdcard/2011.WAV"},
+    {.addr = 0x214000, .n_frame = 8, .audio_path = "/sdcard/2010.WAV"},
+    {.addr = 0x344000, .n_frame = 5, .audio_path = "/sdcard/83.WAV"}};
 
 void W25Q_callback()
 {
@@ -29,15 +28,15 @@ void W25Q_init()
         .quadwp_io_num = -1,
         .max_transfer_sz = W25Q_MAX_TRANSFER_SIZE,
     };
+    ESP_ERROR_CHECK(spi_bus_initialize(HSPI_HOST, &cfg, SPI_DMA_CH2));
 
     spi_device_interface_config_t devcfg = {
-        .clock_speed_hz = W25Q_CLK_SPEED / 2,
+        .clock_speed_hz = W25Q_CLK_SPEED,
         .mode = 0,
         .spics_io_num = W25Q_CS,
         .queue_size = 5,
         .post_cb = W25Q_callback,
     };
-    ESP_ERROR_CHECK(spi_bus_initialize(HSPI_HOST, &cfg, SPI_DMA_CH2));
     ESP_ERROR_CHECK(spi_bus_add_device(HSPI_HOST, &devcfg, &spi_w25q));
 
     gpio_dump_io_configuration(stdout, (1ULL << GPIO_NUM_27) | (1ULL << GPIO_NUM_19));
@@ -54,9 +53,7 @@ void W25Q_send(const uint8_t *tx_data, size_t len)
     t.tx_buffer = tx_data;
     t.rx_buffer = NULL;
     t.rxlength = 0;
-    xSemaphoreTake(spi_mutex, portMAX_DELAY);
     ESP_ERROR_CHECK(spi_device_transmit(spi_w25q, &t));
-    xSemaphoreGive(spi_mutex);
     return;
 }
 
@@ -71,9 +68,7 @@ void W25Q_receive(uint8_t *rx_data, size_t len)
     t.tx_buffer = NULL;
     t.rxlength = len * 8;
     t.rx_buffer = rx_data;
-    xSemaphoreTake(spi_mutex, portMAX_DELAY);
     ESP_ERROR_CHECK(spi_device_transmit(spi_w25q, &t));
-    xSemaphoreGive(spi_mutex);
     return;
 }
 
@@ -88,9 +83,7 @@ void W25Q_send_and_receive(const uint8_t *tx_data, uint8_t *rx_data, size_t len)
     t.tx_buffer = tx_data;
     t.rx_buffer = rx_data;
     t.rxlength = len * 8;
-    xSemaphoreTake(spi_mutex, portMAX_DELAY);
     ESP_ERROR_CHECK(spi_device_transmit(spi_w25q, &t));
-    xSemaphoreGive(spi_mutex);
     return;
 }
 

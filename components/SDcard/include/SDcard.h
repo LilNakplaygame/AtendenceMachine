@@ -25,9 +25,9 @@ extern esp_err_t ret;
 
 typedef struct
 {
-    FILE *output_file;     // Con trỏ tới file output.bin
-    uint16_t *line_buffer; // Con trỏ tới bộ đệm dòng
-    uint32_t width;        // Chiều rộng ảnh
+    FILE *output_file;
+    uint16_t *line_buffer;
+    uint32_t width;
 } converter_data_t;
 
 void SDcard_Init();

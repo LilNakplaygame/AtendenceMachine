@@ -52,7 +52,12 @@ extern const GIF_infor GIF_infor_array[NUM];
 typedef enum
 {
     ACCESS = 0x402000,
-    DENY = 0x428000
+    DENY = 0x428000,
+    REGISTER = 0x44E000,
+    FINGERPRINT = 0x474000,
+    CARD = 0x49A000,
+    SUCCESS = 0x4C0000,
+    DATASYNCH = 0x4E6000
 } IMAGE_ADDRESS;
 
 void W25Q_init();
