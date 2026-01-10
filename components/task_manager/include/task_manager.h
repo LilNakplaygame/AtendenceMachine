@@ -13,11 +13,18 @@
 #include "rom/ets_sys.h"
 #include "esp_system.h"
 #include <time.h>
+#include "wifi_station.h"
+#include "http_cli.h"
+#include "Prompt.h"
+#include "bsp_data_spi_bus.h"
 
 typedef struct
 {
     GIF_name gif_name;
-    IMAGE_ADDRESS image_name;
+    IMAGE image_name;
 } display_t;
 
+extern bool interrupt;
+
+bool has_new_request();
 void task_manager();

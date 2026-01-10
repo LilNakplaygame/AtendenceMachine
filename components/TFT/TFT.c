@@ -1,25 +1,23 @@
 #include <stdio.h>
 #include "TFT.h"
-#include "data.h"
-bool images_ready[2] = {false, false};
-bool spi_trans_completed = false;
+#include "task_manager.h"
 
-extern SemaphoreHandle_t spi_mutex;
+#define CHUNK_SIZE MAX_SPI_CHUNK_SIZE // Đảm bảo phù hơp vói dung lượng bus
+#define CHUNK_WIDTH 320
+#define CHUNK_HEIGHT (uint16_t)(MAX_SPI_CHUNK_SIZE / CHUNK_WIDTH / 2)
+#define WIDTH 320
+#define HEIGHT 240
 
-static void TFT_Select()
-{
-    gpio_set_level(TFT_CS, 0);
-}
+#define IMAGE_ADDR_OFFSET 0x026000
+
+static const char *TAG = "TFT";
+
+static uint16_t *image[2] = {NULL, NULL};
 
 static void TFT_WriteCommand(uint8_t cmd)
 {
     gpio_set_level(TFT_DC, 0);
     TFT_SPI_transmit(&cmd, 1);
-}
-
-static void TFT_Unselect()
-{
-    gpio_set_level(TFT_CS, 1);
 }
 
 void TFT_Sleep()
@@ -61,6 +59,23 @@ static void TFT_WriteData(uint8_t *buff, size_t buff_size)
     }
 }
 
+static void TFT_WriteData_Queue(uint8_t *buff, size_t buff_size)
+{
+    gpio_set_level(TFT_DC, 1);
+
+    uint8_t *current_buff = buff;
+    size_t bytes_remaining = buff_size;
+
+    while (bytes_remaining > 0)
+    {
+        size_t chunk_size = (bytes_remaining > MAX_SPI_CHUNK_SIZE) ? MAX_SPI_CHUNK_SIZE : bytes_remaining;
+        TFT_SPI_queue_transmit(current_buff, chunk_size);
+
+        bytes_remaining -= chunk_size;
+        current_buff += chunk_size;
+    }
+}
+
 static void TFT_SetAddressWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 {
     // column address set
@@ -81,9 +96,23 @@ static void TFT_SetAddressWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t
     TFT_WriteCommand(0x2C); // RAMWR
 }
 
-void TFT_Init()
+esp_err_t TFT_Init()
 {
-    TFT_Select();
+    esp_err_t err = TFT_SPI_init();
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+    TFT_gpio_init();
+    image[0] = (uint16_t *)heap_caps_malloc(sizeof(uint8_t) * CHUNK_SIZE, MALLOC_CAP_DMA);
+    image[1] = (uint16_t *)heap_caps_malloc(sizeof(uint8_t) * CHUNK_SIZE, MALLOC_CAP_DMA);
+    if (!image[0] || !image[1])
+    {
+        ESP_LOGE(TAG, "Khong du bo nho DMA cho image");
+        free(image[0]);
+        free(image[1]);
+        return ESP_ERR_NO_MEM;
+    }
     TFT_Reset();
 
     // SOFTWARE RESET
@@ -230,22 +259,7 @@ void TFT_Init()
         uint8_t data[] = {TFT_ROTATION};
         TFT_WriteData(data, sizeof(data));
     }
-
-    TFT_Unselect();
-}
-
-void TFT_DrawPixel(uint16_t x, uint16_t y, uint16_t color)
-{
-    if ((x >= TFT_WIDTH) || (y >= TFT_HEIGHT))
-        return;
-
-    TFT_Select();
-
-    TFT_SetAddressWindow(x, y, x + 1, y + 1);
-    uint8_t data[] = {color >> 8, color & 0xFF};
-    TFT_WriteData(data, sizeof(data));
-
-    TFT_Unselect();
+    return err;
 }
 
 static void TFT_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_t color, uint16_t bgcolor)
@@ -275,8 +289,6 @@ static void TFT_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_
 
 void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor)
 {
-    TFT_Select();
-
     while (*str)
     {
         if (x + font.width >= TFT_WIDTH)
@@ -299,8 +311,6 @@ void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint
         x += font.width;
         str++;
     }
-
-    TFT_Unselect();
 }
 
 void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color)
@@ -313,7 +323,6 @@ void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t 
     if ((y + h - 1) >= TFT_HEIGHT)
         h = TFT_HEIGHT - y;
 
-    TFT_Select();
     TFT_SetAddressWindow(x, y, x + w - 1, y + h - 1);
 
     uint8_t pixel[] = {color >> 8, color & 0xFF};
@@ -322,7 +331,6 @@ void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t 
     uint8_t *line = malloc(line_size_bytes);
     if (line == NULL)
     {
-        TFT_Unselect();
         return;
     }
     for (uint16_t i = 0; i < w; ++i)
@@ -335,7 +343,6 @@ void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t 
     }
 
     free(line);
-    TFT_Unselect();
 }
 
 void TFT_FillScreen(uint16_t color)
@@ -355,51 +362,69 @@ void TFT_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *dat
     {
         data[i] = (data[i] << 8) | (data[i] >> 8);
     }
-    TFT_Select();
     TFT_SetAddressWindow(x, y, x + w - 1, y + h - 1);
     TFT_WriteData((uint8_t *)data, sizeof(uint16_t) * w * h);
-    TFT_Unselect();
 }
 
-void TFT_ShowImage(IMAGE_ADDRESS add)
+void TFT_DrawImage_Queue(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data)
 {
-    uint16_t *image = (uint16_t *)malloc(sizeof(uint16_t) * 320 * 120);
-    uint16_t chunk_size = 320 * 120;
-    uint32_t offset = 0;
-    uint32_t address = (uint32_t)add;
-    for (int i = 0; i < 4; i++)
+    if ((x >= TFT_WIDTH) || (y >= TFT_HEIGHT))
+        return;
+    if ((x + w - 1) >= TFT_WIDTH)
+        return;
+    if ((y + h - 1) >= TFT_HEIGHT)
+        return;
+    for (uint16_t i = 0; i < (uint16_t)w * h; i++)
     {
-        W25Q_read(add + i * chunk_size, (uint8_t *)image, chunk_size);
-        TFT_DrawImage(0, i * 60, 320, 60, image);
-        offset += 2 * chunk_size;
+        data[i] = (data[i] << 8) | (data[i] >> 8);
     }
-    free(image);
+    TFT_SetAddressWindow(x, y, x + w - 1, y + h - 1);
+    TFT_WriteData_Queue((uint8_t *)data, sizeof(uint16_t) * w * h);
 }
 
-void TFT_ShowGIF(GIF_name name)
+esp_err_t TFT_ShowImageFromSD(IMAGE name)
+{
+    int index = 0;
+    const char *path = image_path_array[name];
+    FILE *f = fopen(path, "rb");
+    if (!f)
+    {
+        ESP_LOGE(TAG, "open file fail");
+        return ESP_FAIL;
+    }
+    fread(image[index], sizeof(uint8_t), CHUNK_SIZE, f);
+    for (int i = 0; i < TFT_HEIGHT / CHUNK_HEIGHT - 1; i++)
+    {
+        TFT_DrawImage_Queue(0, i * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[index]);
+        index = (index + 1) % 2;
+        fread(image[index], sizeof(uint8_t), CHUNK_SIZE, f);
+        TFT_SPI_Wait_And_Cleanup();
+    }
+    TFT_DrawImage_Queue(0, TFT_HEIGHT - CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[index]);
+    TFT_SPI_Wait_And_Cleanup();
+
+    fclose(f);
+    return ESP_OK;
+}
+
+void TFT_ShowGIFfromEEPROM(GIF_name name)
 {
     GIF_infor infor = GIF_infor_array[name];
-    uint16_t *image = (uint16_t *)malloc(sizeof(uint16_t) * 320 * 60);
-    uint16_t chunk_size = 320 * 60;
     uint32_t offset = 0;
-    uint32_t address = (uint32_t)infor.addr;
     for (int i = 0; i < infor.n_frame; i++)
     {
-        for (int j = 0; j < 8; j++)
+        for (int j = 0; j < HEIGHT / CHUNK_HEIGHT; j++)
         {
-            W25Q_read(infor.addr + j * chunk_size, (uint8_t *)image, chunk_size);
-            TFT_DrawImage(0, j * 30, 320, 30, image);
-            offset += 2 * chunk_size;
+            if (has_new_request())
+            {
+                interrupt = true;
+                return;
+            }
+            W25Q_read(infor.addr + j * CHUNK_SIZE, (uint8_t *)image[0], CHUNK_SIZE);
+            TFT_DrawImage(0, j * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[0]);
+            offset += 2 * CHUNK_SIZE;
         }
         vTaskDelay(pdMS_TO_TICKS(50));
-        infor.addr += 0x026000;
+        infor.addr += IMAGE_ADDR_OFFSET;
     }
-    free(image);
-}
-
-void TFT_InvertColors(bool invert)
-{
-    TFT_Select();
-    TFT_WriteCommand(invert ? 0x21 /* INVON */ : 0x20 /* INVOFF */);
-    TFT_Unselect();
 }

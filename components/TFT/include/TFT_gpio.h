@@ -1,5 +1,4 @@
-#ifndef TFT_GPIO_H
-#define TFT_GPIO_H
+#pragma once
 
 #define TFT_RES 2
 #define TFT_DC 4
@@ -8,6 +7,7 @@
 
 #include "driver/gpio.h"
 
-esp_err_t TFT_gpio_init();
-
-#endif
+/**
+ * @brief cấu hình các chân reset, DC, CS, LED cho màn hình TFT
+ */
+void TFT_gpio_init();

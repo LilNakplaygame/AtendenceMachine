@@ -1,191 +1,586 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include "http_cli.h"
+#include <string.h>
+#include <stdbool.h>
+#include <ctype.h>
 #include "esp_log.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
+#include "nvs_flash.h"
+#include "nvs.h"
 #include "cJSON.h"
+#include <unistd.h>
+#include <sys/stat.h>
 
+static const char *TAG = "HTTP_Client";
+
+#define NVS_NS_SERVER "server"
+#define NVS_KEY_GAS_URL "gas_url"
+#define NVS_SPEECH_URL "speech_url"
+#define NVS_SPEECH_APIKEY "speech_apikey"
+
+#define HTTP_TIMEOUT_MS 15000
+#define HTTP_MAX_URL_LEN 512
+#define HTTP_REDIRECT_URL_BUF_SIZE 1024
+#define HTTP_MAX_JSON_SIZE 2048
+
+#define MAX_RETRY_DOWNLOAD 1
+#define RETRY_DELAY_MS 1000
+
+/* --- INTERNAL DATA STRUCTURES --- */
 typedef struct
 {
-    char *data;
-    int len;
-} response_data_t;
+    char *buffer;      // Buffer người dùng truyền vào để nhận phản hồi
+    size_t buffer_len; // Kích thước tối đa của buffer
+    size_t data_len;   // Độ dài dữ liệu thực tế đã ghi vào buffer
 
-extern const char openai_root_cert_pem_start[] asm("_binary_openai_root_cert_pem_start");
-extern const char openai_root_cert_pem_end[] asm("_binary_openai_root_cert_pem_end");
+    char *redirect_url; // Buffer nội bộ để hứng URL chuyển hướng (Location header)
+    size_t redirect_buf_len;
+    FILE *fp;
+} http_request_context_t;
 
-const char *TAG = "HTTP";
-const char *POSTTAG = "HTTP POST";
+static char s_cached_url[HTTP_MAX_URL_LEN] = {0};
+static bool s_is_initialized = false;
 
-esp_err_t client_event_post_handler(esp_http_client_event_handle_t evt)
+static char speech_api_url[HTTP_MAX_URL_LEN] = {0};
+static char speech_api_key[HTTP_MAX_URL_LEN] = {0};
+
+static bool _file_exists(const char *path)
 {
-    switch (evt->event_id)
-    {
-    case HTTP_EVENT_ON_CONNECTED:
-        ESP_LOGI(POSTTAG, "ket noi thanh cong");
-        break;
-    case HTTP_EVENT_ON_HEADER:
-        ESP_LOGI(POSTTAG, "header: %.*s", evt->data_len, (char *)evt->data);
-        break;
-    case HTTP_EVENT_ON_DATA:
-        ESP_LOGI(POSTTAG, "dang nhan du lieu. len = %d", evt->data_len);
-        printf("%s", (char *)evt->data);
-
-        break;
-    case HTTP_EVENT_ON_FINISH:
-        ESP_LOGI(POSTTAG, "nhap du lieu hoan tat");
-        break;
-    case HTTP_EVENT_DISCONNECTED:
-        ESP_LOGI(POSTTAG, "da ngat ket noi");
-        break;
-    case HTTP_EVENT_ERROR:
-        ESP_LOGE(POSTTAG, "xay ra loi");
-        break;
-    default:
-        break;
-    }
-    return ESP_OK;
+    struct stat st;
+    return (stat(path, &st) == 0);
 }
 
-void generate_image(char *prompt)
+static esp_err_t _perform_manual_get(const char *url, char *out_buf, size_t out_len);
+
+static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
 {
-    char *ima_url = NULL;
+    http_request_context_t *ctx = (http_request_context_t *)evt->user_data;
 
-    char *post_data = NULL;
-
-    const char *width_str = "512";
-    const char *height_str = "512";
-    int post_data_len = 5 + strlen(prompt) + 7 + strlen(width_str) + 8 + strlen(height_str) + 1;
-
-    post_data = (char *)malloc(post_data_len);
-
-    if (post_data == NULL)
+    switch (evt->event_id)
     {
-        ESP_LOGE(TAG, "Loi malloc cho post_data");
-        return;
-    }
-    snprintf(post_data, post_data_len, "text=%s&width=%s&height=%s", prompt, width_str, height_str);
-
-    ESP_LOGI(TAG, "Post data: %s", post_data); // Log ra để kiểm tra
-
-    esp_http_client_config_t client_post_cfg = {
-        .url = "https://api.deepai.org/api/text2img",
-        .method = HTTP_METHOD_POST,
-        .event_handler = client_event_post_handler,
-        .cert_pem = NULL,
-    };
-
-    esp_http_client_handle_t client = esp_http_client_init(&client_post_cfg);
-
-    esp_http_client_set_header(client, "api-key", "88eb01d4-9813-4c69-93bd-1e4b5b242e17");
-    esp_http_client_set_post_field(client, post_data, strlen(post_data));
-
-    esp_err_t err = esp_http_client_perform(client);
-    if (err == ESP_OK)
-    {
-        char *response_buffer = malloc(2048);
-        int len = esp_http_client_read_response(client, response_buffer, 2048);
-        if (len > 0)
+    case HTTP_EVENT_ON_HEADER:
+        ESP_LOGI(TAG, "Header -> %s: %s", evt->header_key, evt->header_value);
+        if (strcasecmp(evt->header_key, "Location") == 0)
         {
-            ESP_LOGI(POSTTAG, "Nhap du lieu tra ve thanh cong");
-            response_buffer[len] = '\0';
-
-            cJSON *data_response = cJSON_Parse(response_buffer);
-            if (data_response)
+            if (ctx && ctx->redirect_url)
             {
-                cJSON *output_url_item = cJSON_GetObjectItem(data_response, "output_url");
+                strncpy(ctx->redirect_url, evt->header_value, ctx->redirect_buf_len - 1);
+                ctx->redirect_url[ctx->redirect_buf_len - 1] = '\0';
+            }
+        }
+        break;
 
-                if (output_url_item && cJSON_IsString(output_url_item))
-                {
-                    // Lấy giá trị chuỗi và sao chép nó
-                    ima_url = strdup(output_url_item->valuestring);
-                    ESP_LOGI(POSTTAG, "Nhan url image cua DeepAI thanh cong: %s", ima_url);
-                }
-                else
-                {
-                    ESP_LOGE(POSTTAG, "Khong tim thay key 'output_url' trong JSON");
-                    // In ra nội dung JSON để debug nếu không tìm thấy
-                    ESP_LOGD(POSTTAG, "Full Response: %s", response_buffer);
-                }
+    case HTTP_EVENT_ON_DATA:
+        // ESP_LOGI(TAG, "BODY: %.*s", evt->data_len, (char *)evt->data);
+        if (evt->data_len > 0)
+        {
+            // Nếu truyền vào fp thì lưu vào file
+            if (ctx->fp)
+            {
+                fwrite(evt->data, 1, evt->data_len, ctx->fp);
+            }
+            // Nếu có buffer output thì lưu dữ liệu vào
+            if (ctx && ctx->buffer && ctx->buffer_len > 0)
+            {
+                // Tính toán dung lượng còn lại: buffer_len - data_len - 1 (cho null terminator)
+                size_t remain = ctx->buffer_len - ctx->data_len - 1;
+                // Chỉ copy phần dữ liệu vừa đủ, tránh tràn buffer
+                size_t copy_len = (evt->data_len < remain) ? evt->data_len : remain;
 
-                cJSON_Delete(data_response);
+                if (copy_len > 0)
+                {
+                    memcpy(ctx->buffer + ctx->data_len, evt->data, copy_len);
+                    ctx->data_len += copy_len;
+                    ctx->buffer[ctx->data_len] = '\0'; // Luôn đảm bảo chuỗi kết thúc bằng null
+                }
             }
             else
             {
-                ESP_LOGE(POSTTAG, "Loi parse JSON. Response: %s", response_buffer);
+                // Nếu không có buffer (hoặc user truyền NULL), log ra debug
+                ESP_LOGD(TAG, "RX (No Buf): %.*s", evt->data_len, (char *)evt->data);
             }
         }
-        else
-        {
-            ESP_LOGE(POSTTAG, "Khong doc duoc response");
-        }
-        free(response_buffer);
-    }
-    free(post_data);
-    esp_http_client_cleanup(client);
-    printf("%s", ima_url);
-}
+        break;
 
-esp_err_t client_event_get_handler(esp_http_client_event_handle_t evt)
-{
-    response_data_t *http_response_data = (response_data_t *)evt->user_data;
-    switch (evt->event_id)
-    {
-    case HTTP_EVENT_ON_CONNECTED:
-        ESP_LOGI(TAG, "ket noi thanh cong");
-        break;
-    case HTTP_EVENT_ON_HEADER:
-        ESP_LOGI(TAG, "header: %.*s", evt->data_len, (char *)evt->data);
-        break;
-    case HTTP_EVENT_ON_DATA:
-        ESP_LOGI(TAG, "dang nhan du lieu. len = %d", evt->data_len);
-        int new_data_len = evt->data_len + http_response_data->len;
-        char *temp = realloc(http_response_data->data, new_data_len);
-        if (temp == NULL)
-        {
-            ESP_LOGE(TAG, "khong du bo nho de nhan them du lieu");
-            free(http_response_data->data);
-            return ESP_FAIL;
-        }
-        else
-        {
-            http_response_data->data = temp;
-            memcpy(http_response_data->data + http_response_data->len, (char *)evt->data, evt->data_len);
-            http_response_data->len = new_data_len;
-        }
-        break;
-    case HTTP_EVENT_ON_FINISH:
-        ESP_LOGI(TAG, "nhap du lieu hoan tat");
-        printf("%.*s\n", http_response_data->len, http_response_data->data);
-        free(http_response_data->data);
-        break;
-    case HTTP_EVENT_DISCONNECTED:
-        ESP_LOGI(TAG, "da ngat ket noi");
-        break;
-    case HTTP_EVENT_ERROR:
-        ESP_LOGE(TAG, "xay ra loi");
-        break;
     default:
         break;
     }
     return ESP_OK;
 }
 
-void http_cli_fetch()
+/* --- CONFIG HELPER --- */
+static void _create_client_config(esp_http_client_config_t *config, const char *url, esp_http_client_method_t method, void *user_data)
 {
-    response_data_t http_response_data = {
-        .data = NULL,
-        .len = 0};
+    memset(config, 0, sizeof(esp_http_client_config_t));
+    config->url = url;
+    config->method = method;
+    config->timeout_ms = HTTP_TIMEOUT_MS;
 
-    esp_http_client_config_t client_get_cfg = {
-        .url = "https://jsonplaceholder.typicode.com/todos/1",
-        .method = HTTP_METHOD_GET,
-        .user_data = &http_response_data,
-        .event_handler = client_event_get_handler,
-        .cert_pem = NULL};
+    if (method == HTTP_METHOD_GET)
+    {
+        // GET thông thường cho phép thư viện tự xử lý redirect nếu muốn (nhưng ở đây ta quản lý thủ công cho chắc chắn với GAS)
+        config->disable_auto_redirect = false;
+    }
+    else
+    {
+        // POST phải tắt auto redirect để ta hứng 302 và chuyển sang GET thủ công
+        config->disable_auto_redirect = true;
+    }
 
-    esp_http_client_handle_t client = esp_http_client_init(&client_get_cfg);
-    printf("Free heap: %ld bytes\n", esp_get_free_heap_size());
-    esp_http_client_perform(client);
+    config->event_handler = _http_event_handler;
+    config->user_data = user_data;
+
+    // Cấu hình SSL
+    if (strncmp(url, "https", 5) == 0)
+    {
+        config->transport_type = HTTP_TRANSPORT_OVER_SSL;
+        config->crt_bundle_attach = esp_crt_bundle_attach;
+        config->skip_cert_common_name_check = false;
+    }
+}
+
+/* --- PRIVATE: PERFORM MANUAL GET --- */
+// Hàm này thực hiện GET và ghi kết quả vào buffer được truyền vào
+static esp_err_t _perform_manual_get(const char *url, char *out_buf, size_t out_len)
+{
+    if (!url)
+        return ESP_ERR_INVALID_ARG;
+
+    // Reset buffer trước khi nhận dữ liệu mới
+    if (out_buf && out_len > 0)
+    {
+        out_buf[0] = '\0';
+    }
+
+    http_request_context_t ctx = {
+        .buffer = out_buf,
+        .buffer_len = out_len,
+        .data_len = 0,
+        .redirect_url = NULL // GET không cần hứng redirect URL tiếp
+    };
+
+    esp_http_client_config_t config;
+    _create_client_config(&config, url, HTTP_METHOD_GET, &ctx);
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client)
+        return ESP_FAIL;
+
+    ESP_LOGI(TAG, "Manual GET Requesting: %s", url);
+    esp_err_t err = esp_http_client_perform(client);
+
+    if (err == ESP_OK)
+    {
+        int status = esp_http_client_get_status_code(client);
+        ESP_LOGI(TAG, "GET Status: %d", status);
+        if (status >= 200 && status < 300)
+        {
+            // Success
+            // Dữ liệu đã nằm trong out_buf thông qua event handler
+        }
+        else
+        {
+            ESP_LOGW(TAG, "GET returned non-200 status");
+            err = ESP_FAIL;
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "GET Failed: %s", esp_err_to_name(err));
+    }
+
     esp_http_client_cleanup(client);
+    return err;
+}
+
+esp_err_t _http_client_init(void)
+{
+    if (s_is_initialized)
+        return ESP_OK;
+
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND)
+    {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+
+    nvs_handle_t nvs_handle;
+    err = nvs_open(NVS_NS_SERVER, NVS_READONLY, &nvs_handle);
+
+    if (err == ESP_OK)
+    {
+        size_t len = sizeof(s_cached_url);
+        err = nvs_get_str(nvs_handle, NVS_KEY_GAS_URL, s_cached_url, &len);
+
+        if (err == ESP_OK)
+        {
+            s_is_initialized = true;
+            ESP_LOGI(TAG, "Init OK. Loaded URL: %s", s_cached_url);
+        }
+        else
+        {
+            ESP_LOGW(TAG, "URL not found in NVS");
+            s_cached_url[0] = '\0';
+            s_is_initialized = true; // Vẫn tính là init xong, chờ update URL
+        }
+
+        // len = sizeof(speech_api_url);
+        // err = nvs_get_str(nvs_handle, NVS_SPEECH_URL, speech_api_url, &len);
+
+        // if (err == ESP_OK)
+        // {
+        //     s_is_initialized = true;
+        //     ESP_LOGI(TAG, "Init OK. Loaded URL: %s", speech_api_url);
+        // }
+        // else
+        // {
+        //     ESP_LOGW(TAG, "URL not found in NVS");
+        //     speech_api_url[0] = '\0';
+        //     s_is_initialized = true; // Vẫn tính là init xong, chờ update URL
+        // }
+
+        // len = sizeof(speech_api_key);
+        // err = nvs_get_str(nvs_handle, NVS_SPEECH_APIKEY, speech_api_key, &len);
+
+        // if (err == ESP_OK)
+        // {
+        //     s_is_initialized = true;
+        //     ESP_LOGI(TAG, "Init OK. Loaded URL: %s", speech_api_key);
+        // }
+        // else
+        // {
+        //     ESP_LOGW(TAG, "URL not found in NVS");
+        //     speech_api_key[0] = '\0';
+        //     s_is_initialized = true; // Vẫn tính là init xong, chờ update URL
+        // }
+
+        nvs_close(nvs_handle);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "NVS Open Failed");
+        s_is_initialized = true;
+        s_cached_url[0] = '\0';
+    }
+    return ESP_OK;
+}
+
+esp_err_t _http_client_update_url(const char *new_url, const char *key)
+{
+    if (!new_url || strlen(new_url) >= HTTP_MAX_URL_LEN)
+        return ESP_ERR_INVALID_ARG;
+
+    nvs_handle_t nvs_handle;
+    if (nvs_open(NVS_NS_SERVER, NVS_READWRITE, &nvs_handle) != ESP_OK)
+        return ESP_FAIL;
+
+    esp_err_t err = nvs_set_str(nvs_handle, key, new_url);
+    if (err == ESP_OK)
+        err = nvs_commit(nvs_handle);
+    nvs_close(nvs_handle);
+
+    if (err == ESP_OK)
+    {
+        strncpy(s_cached_url, new_url, HTTP_MAX_URL_LEN - 1);
+        s_cached_url[HTTP_MAX_URL_LEN - 1] = '\0';
+        s_is_initialized = true;
+        ESP_LOGI(TAG, "URL Updated to: %s", s_cached_url);
+    }
+    return err;
+}
+
+/*
+ * GET API: Wrapper gọi hàm _perform_manual_get
+ */
+esp_err_t _http_client_get(char *response_buf, size_t response_len)
+{
+    if (!s_is_initialized || s_cached_url[0] == '\0')
+    {
+        ESP_LOGE(TAG, "Client not initialized or URL missing");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    return _perform_manual_get(s_cached_url, response_buf, response_len);
+}
+
+esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t response_len)
+{
+    if (!s_is_initialized || s_cached_url[0] == '\0')
+        return ESP_ERR_INVALID_STATE;
+    if (!post_data)
+        return ESP_ERR_INVALID_ARG;
+
+    // Reset buffer người dùng
+    if (response_buf && response_len > 0)
+    {
+        response_buf[0] = '\0';
+    }
+
+    // Cấp phát Heap cho redirect URL để tránh tràn Stack
+    char *redirect_url_buf = calloc(1, HTTP_REDIRECT_URL_BUF_SIZE);
+    if (!redirect_url_buf)
+    {
+        ESP_LOGE(TAG, "No memory for redirect buffer");
+        return ESP_ERR_NO_MEM;
+    }
+
+    // Context cho POST: Chỉ cần hứng Redirect URL, chưa cần ghi response body (thường body của 302 là HTML rác)
+    http_request_context_t ctx = {
+        .buffer = NULL, // POST 302 thường không chứa dữ liệu ta cần ở body, nên để NULL
+        .buffer_len = 0,
+        .data_len = 0,
+        .redirect_url = redirect_url_buf,
+        .redirect_buf_len = HTTP_REDIRECT_URL_BUF_SIZE};
+
+    esp_http_client_config_t config;
+    _create_client_config(&config, s_cached_url, HTTP_METHOD_POST, &ctx);
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client)
+    {
+        free(redirect_url_buf);
+        return ESP_FAIL;
+    }
+
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_post_field(client, post_data, strlen(post_data));
+
+    ESP_LOGI(TAG, "POST Request --> %s", s_cached_url);
+    esp_err_t err = esp_http_client_perform(client);
+
+    int status_code = 0;
+    if (err == ESP_OK)
+    {
+        status_code = esp_http_client_get_status_code(client);
+        ESP_LOGI(TAG, "POST Status: %d", status_code);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "POST Failed: %s", esp_err_to_name(err));
+    }
+
+    esp_http_client_cleanup(client);
+
+    if (err == ESP_OK && (status_code == 302 || status_code == 307))
+    {
+        if (strlen(redirect_url_buf) > 0)
+        {
+            ESP_LOGW(TAG, "Following Redirect -> %s", redirect_url_buf);
+
+            err = _perform_manual_get(redirect_url_buf, response_buf, response_len);
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Redirect status but no Location header found");
+            err = ESP_FAIL;
+        }
+    }
+    else if (status_code == 200)
+    {
+        ESP_LOGI(TAG, "POST finished with 200 (No redirect followed)");
+    }
+    else if (status_code == 405)
+    {
+        ESP_LOGE(TAG, "Error 405: Method Not Allowed (Check Script Deployment settings)");
+        err = ESP_FAIL;
+    }
+
+    free(redirect_url_buf);
+    return err;
+}
+
+static esp_err_t _perform_manual_download_to_sdcard(const char *url, const char *file_path)
+{
+    if (!url || !file_path)
+        return ESP_ERR_INVALID_ARG;
+    printf("1");
+    FILE *f = fopen(file_path, "wb");
+    if (!f)
+    {
+        ESP_LOGE(TAG, "Failed to open file for writing: %s", file_path);
+        return ESP_FAIL;
+    }
+    http_request_context_t ctx = {
+        .buffer = NULL,
+        .buffer_len = 0,
+        .data_len = 0,
+        .fp = f,
+        .redirect_url = NULL};
+    esp_http_client_config_t config;
+    _create_client_config(&config, url, HTTP_METHOD_GET, &ctx);
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    printf("2");
+
+    if (!client)
+    {
+        fclose(f);
+        return ESP_FAIL;
+    }
+    printf("3");
+
+    ESP_LOGI(TAG, "Downloading to SD: %s", url);
+    esp_err_t err = esp_http_client_perform(client);
+
+    esp_http_client_cleanup(client);
+    fclose(f);
+
+    if (err == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Download completed successfully");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Download failed");
+    }
+    return err;
+}
+
+static esp_err_t http_client_post_and_save_to_sdcard(const char *post_data, const char *file_path)
+{
+    // if (!s_is_initialized || s_cached_url[0] == '\0')
+    //     return ESP_ERR_INVALID_STATE;
+    char *JSON_response = calloc(1, HTTP_MAX_JSON_SIZE);
+    if (!JSON_response)
+    {
+        return ESP_ERR_NO_MEM;
+    }
+    http_request_context_t ctx = {
+        .buffer = JSON_response,
+        .buffer_len = HTTP_MAX_JSON_SIZE,
+        .fp = NULL,
+        .redirect_url = NULL,
+        .redirect_buf_len = HTTP_REDIRECT_URL_BUF_SIZE};
+    esp_http_client_config_t config;
+    _create_client_config(&config, "https://api.fpt.ai/hmi/tts/v5", HTTP_METHOD_POST, &ctx);
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "api_key", "7TO66irKB9zBIGAjaH2L34zsjLA4jTyg");
+    esp_http_client_set_header(client, "voice", "banmai");
+    esp_http_client_set_header(client, "speed", "0");
+    esp_http_client_set_header(client, "format", "wav");
+    esp_http_client_set_post_field(client, post_data, strlen(post_data));
+
+    esp_err_t err = esp_http_client_perform(client);
+    int status_code = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    if (err == ESP_OK && status_code == 200)
+    {
+        ESP_LOGI(TAG, "Full JSON received: %s", JSON_response);
+        cJSON *root = cJSON_Parse(JSON_response);
+        if (!root)
+        {
+            ESP_LOGE(TAG, "JSON parse failed!");
+            err = ESP_FAIL;
+        }
+        else
+        {
+            cJSON *async_item = cJSON_GetObjectItemCaseSensitive(root, "async");
+            if (cJSON_IsString(async_item) && (async_item->valuestring != NULL))
+            {
+                char *audio_url = async_item->valuestring;
+                err = _perform_manual_download_to_sdcard(audio_url, file_path);
+            }
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "POST failed. Status: %d", status_code);
+        err = ESP_FAIL;
+    }
+
+    return err;
+}
+
+esp_err_t http_client_secure_download(const char *post_data, const char *file_path)
+{
+    esp_err_t err = ESP_FAIL;
+    char backup_path[strlen(file_path) + 5];
+
+    snprintf(backup_path, sizeof(backup_path), "%s.bak", file_path);
+    ESP_LOGI(TAG, "--- Starting Secure Download Process ---");
+
+    bool has_backup = false;
+    if (_file_exists(file_path))
+    {
+        if (_file_exists(backup_path))
+        {
+            unlink(backup_path);
+        }
+
+        if (rename(file_path, backup_path) == 0)
+        {
+            ESP_LOGI(TAG, "created: %s", backup_path);
+            has_backup = true;
+        }
+        else
+        {
+            ESP_LOGE(TAG, "failed to create backup file!");
+        }
+    }
+    for (int i = 0; i < MAX_RETRY_DOWNLOAD; i++)
+    {
+        ESP_LOGI(TAG, "download attemp %d/%d", i + 1, MAX_RETRY_DOWNLOAD);
+        err = http_client_post_and_save_to_sdcard(post_data, file_path);
+        if (err == ESP_OK)
+        {
+            ESP_LOGI(TAG, "download success!");
+            break;
+        }
+        else
+        {
+            ESP_LOGW(TAG, "Attempt %d failed. Retrying in %d ms...", i + 1, RETRY_DELAY_MS);
+            unlink(file_path);
+            vTaskDelay(pdMS_TO_TICKS(RETRY_DELAY_MS));
+        }
+    }
+    if (err == ESP_OK)
+    {
+        if (has_backup)
+        {
+            unlink(backup_path);
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "all attemp download failed!");
+        if (has_backup)
+        {
+            rename(backup_path, file_path);
+        }
+    }
+    return err;
+}
+
+esp_err_t http_client_promt_content(char *post_data, char *JSON_response)
+{
+    http_request_context_t ctx = {
+        .buffer = JSON_response,
+        .buffer_len = HTTP_MAX_JSON_SIZE,
+        .fp = NULL,
+        .redirect_url = NULL,
+        .redirect_buf_len = 0};
+    esp_http_client_config_t config;
+    _create_client_config(&config, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                          HTTP_METHOD_POST, &ctx);
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "x-goog-api-key", "AIzaSyCH6ODfK7J3mSo2zg3k8Mn8UIPrw_jWoF0");
+    esp_http_client_set_post_field(client, post_data, strlen(post_data));
+
+    esp_err_t err = esp_http_client_perform(client);
+    int status_code = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+
+    if (err == ESP_OK && status_code == 200)
+    {
+        ESP_LOGI(TAG, "Full JSON received: %s", JSON_response);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "post failed, status code: %d", status_code);
+    }
+    return err;
 }

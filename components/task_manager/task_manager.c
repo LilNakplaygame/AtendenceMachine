@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include "task_manager.h"
-
+#include "esp_timer.h"
 TaskHandle_t TFT_task_handle = NULL;
 TaskHandle_t audio_task_handle = NULL;
 TaskHandle_t send_task_handle = NULL;
@@ -8,14 +8,22 @@ TaskHandle_t send_task_handle = NULL;
 QueueHandle_t QueuetoTFT;
 QueueHandle_t QueuetoSpeaker;
 
+bool interrupt = false;
+
 void init()
 {
-    TFT_SPI_init();
-    TFT_gpio_init();
+    // wifi_init_sta();
+    // _http_client_init();
     TFT_Init();
+    data_spi_bus_init();
     W25Q_init();
     SDcard_Init();
     audio_init();
+}
+
+bool has_new_request()
+{
+    return (uxQueueMessagesWaiting(QueuetoTFT) > 0);
 }
 
 void send_task(void *pvParameters)
@@ -24,10 +32,10 @@ void send_task(void *pvParameters)
     while (1)
     {
         display->gif_name = GIF_HAPPYBIRTHDAY;
-        display->image_name = DATASYNCH;
+        display->image_name = SUCCESS;
         printf("start\n");
         xQueueSend(QueuetoTFT, (void *)&display, portMAX_DELAY);
-        vTaskDelay(pdMS_TO_TICKS(20000));
+        vTaskDelay(pdMS_TO_TICKS(5000));
     }
     free(display);
 }
@@ -38,18 +46,32 @@ void TFT_task(void *pvParameters)
     while (1)
     {
         xQueueReceive(QueuetoTFT, (void *)&display, portMAX_DELAY);
-        printf("TFT task \n");
+        interrupt = false;
         TFT_Unsleep();
-        TFT_ShowImage(display->image_name);
-        vTaskDelay(pdMS_TO_TICKS(2000));
+        TFT_ShowImageFromSD(display->image_name);
+
+        TickType_t start_tick = xTaskGetTickCount();
+        while (xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(2000))
+        {
+            if (has_new_request())
+            {
+                interrupt = true;
+                break;
+            }
+        }
+        if (interrupt)
+            continue;
         if (display->gif_name != -1)
         {
             xQueueSend(QueuetoSpeaker, (void *)&display, portMAX_DELAY);
             for (int i = 0; i < 4; i++)
             {
-                TFT_ShowGIF(display->gif_name);
+                if (interrupt)
+                    break;
+                TFT_ShowGIFfromEEPROM(display->gif_name);
             }
         }
+
         TFT_FillScreen(TFT_WHITE);
         vTaskDelay(pdMS_TO_TICKS(100));
         TFT_Sleep();
@@ -64,7 +86,8 @@ void audio_task(void *pvParameters)
     {
         xQueueReceive(QueuetoSpeaker, (void *)&display, portMAX_DELAY);
         printf("audio task \n");
-        audio_speak_path(GIF_infor_array[display->gif_name].audio_path);
+        // audio_speak_path(GIF_infor_array[display->gif_name].audio_path);
+        audio_speak_path("/sdcard/2011.wav");
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
@@ -74,9 +97,11 @@ void task_manager()
     init();
     TFT_FillScreen(TFT_RED);
     SDcard_list("/sdcard", 0);
+    // prompt();
     vTaskDelay(pdMS_TO_TICKS(2000));
-    QueuetoSpeaker = xQueueCreate(3, sizeof(display_t *));
-    QueuetoTFT = xQueueCreate(3, sizeof(display_t *));
+    SDcard_list("/sdcard", 0);
+    QueuetoSpeaker = xQueueCreate(1, sizeof(display_t *));
+    QueuetoTFT = xQueueCreate(1, sizeof(display_t *));
     xTaskCreate(send_task, "send_task", 2048, NULL, 1, &send_task_handle);
     xTaskCreate(TFT_task, "TFT_task", 2048, NULL, 2, &TFT_task_handle);
     xTaskCreate(audio_task, "audio_task", 2048, NULL, 2, &audio_task_handle);
