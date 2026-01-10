@@ -1,4 +1,6 @@
 #include "SDcard.h"
+#include <string.h> // Để dùng strcmp, strerror
+#include <errno.h>
 
 static const char *TAG = "SDcard";
 
