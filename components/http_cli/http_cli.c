@@ -10,6 +10,7 @@
 #include "cJSON.h"
 #include <unistd.h>
 #include <sys/stat.h>
+#include "SDcard.h"
 
 static const char *TAG = "HTTP_Client";
 
@@ -43,12 +44,6 @@ static bool s_is_initialized = false;
 
 static char speech_api_url[HTTP_MAX_URL_LEN] = {0};
 static char speech_api_key[HTTP_MAX_URL_LEN] = {0};
-
-static bool _file_exists(const char *path)
-{
-    struct stat st;
-    return (stat(path, &st) == 0);
-}
 
 static esp_err_t _perform_manual_get(const char *url, char *out_buf, size_t out_len);
 
@@ -503,9 +498,9 @@ esp_err_t http_client_secure_download(const char *post_data, const char *file_pa
     ESP_LOGI(TAG, "--- Starting Secure Download Process ---");
 
     bool has_backup = false;
-    if (_file_exists(file_path))
+    if (SDcard_file_exists(file_path))
     {
-        if (_file_exists(backup_path))
+        if (SDcard_file_exists(backup_path))
         {
             unlink(backup_path);
         }

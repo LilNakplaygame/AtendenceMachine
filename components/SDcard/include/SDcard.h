@@ -32,6 +32,11 @@ typedef struct
 esp_err_t SDcard_Init(void);
 
 /**
+ *
+ */
+bool SDcard_file_exists(const char *path);
+
+/**
  * @brief Lấy độ lớn của file đó
  * @param[in] path Đường dẫn đến file.
  * @return Độ lớn của file (byte).

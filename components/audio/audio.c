@@ -1,114 +1,67 @@
 #include "audio.h"
 
-#define SAMPLE_RATE 22050
-#define BUFFER_SIZE 1024
-#define TAG "AUDIO"
-#define CHUNK_SIZE 5120
-#define DESCNUM 5
+#define SAMPLE_RATE 44100
 
-dac_continuous_handle_t dac1;
-QueueHandle_t que;
+#define SPEAKER_DOUT 25
+#define SPEAKER_BCLK 26
+#define BUFFER_SIZE 2048
 
-extern SemaphoreHandle_t spi_mutex;
+static const char *TAG = "SPEAKER";
 
-uint8_t silent_buffer[BUFFER_SIZE] = {[0 ...(BUFFER_SIZE - 1)] = 128};
+static i2s_chan_handle_t speaker_handle;
 
-static bool IRAM_ATTR
-audio_done_cb(dac_continuous_handle_t handle, const dac_event_data_t *event, void *user_data)
+static uint8_t *buffer = NULL;
+
+esp_err_t Speaker_Init()
 {
-    BaseType_t need_awoke;
-    if (xQueueIsQueueFullFromISR(que))
-    {
-        dac_event_data_t dummy;
-        xQueueReceiveFromISR(que, &dummy, &need_awoke);
-    }
-    xQueueSendFromISR(que, event, &need_awoke);
-    return need_awoke;
-}
-
-static void audio_write_data(dac_continuous_handle_t handle, uint8_t *data, size_t data_size)
-{
-    dac_event_data_t evt_data;
-    size_t byte_written = 0;
-    while (byte_written < data_size)
-    {
-        xQueueReceive(que, &evt_data, portMAX_DELAY);
-        size_t loaded_bytes = 0;
-        ESP_ERROR_CHECK(dac_continuous_write_asynchronously(handle, evt_data.buf, evt_data.buf_size,
-                                                            data + byte_written, data_size - byte_written, &loaded_bytes));
-        byte_written += loaded_bytes;
-    }
-}
-
-void audio_init()
-{
-    dac_continuous_config_t dac1_cfg = {
-        .chan_mask = DAC_CHANNEL_MASK_CH0,
-        .desc_num = DESCNUM,
-        .buf_size = BUFFER_SIZE,
-        .freq_hz = SAMPLE_RATE,
-        .offset = 0,
-        .clk_src = DAC_DIGI_CLK_SRC_APLL,
-        .chan_mode = DAC_CHANNEL_MODE_SIMUL,
+    i2s_chan_config_t speaker_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+    esp_err_t err = i2s_new_channel(&speaker_chan_cfg, &speaker_handle, NULL);
+    ESP_RETURN_ON_ERROR(err, TAG, "init new i2s channel failed");
+    i2s_std_config_t speaker_i2s_config = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+        .gpio_cfg = {
+            .mclk = I2S_GPIO_UNUSED,
+            .bclk = SPEAKER_BCLK,
+            .ws = I2S_GPIO_UNUSED,
+            .dout = SPEAKER_DOUT,
+            .din = I2S_GPIO_UNUSED,
+            .invert_flags = {
+                .mclk_inv = false,
+                .bclk_inv = false,
+                .ws_inv = false,
+            },
+        },
     };
-    ESP_ERROR_CHECK(dac_continuous_new_channels(&dac1_cfg, &dac1));
-    que = xQueueCreate(10, sizeof(dac_event_data_t));
-    assert(que);
-    dac_event_callbacks_t cb = {
-        .on_convert_done = audio_done_cb,
-        .on_stop = NULL,
-    };
-    ESP_ERROR_CHECK(dac_continuous_register_event_callback(dac1, &cb, que));
-    ESP_ERROR_CHECK(dac_continuous_enable(dac1));
-    ESP_LOGI(TAG, "DAC initialized success, DAC DMA is ready");
-    ESP_ERROR_CHECK(dac_continuous_start_async_writing(dac1));
+
+    err = i2s_channel_init_std_mode(speaker_handle, &speaker_i2s_config);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+
+    buffer = calloc(BUFFER_SIZE, sizeof(uint8_t));
+    if (!buffer)
+    {
+        return ESP_ERR_NO_MEM;
+    }
+    return err;
 }
 
-void audio_speak_path(char *path)
+esp_err_t Speaker_Speak(const char *path)
 {
-    size_t file_size = 0;
-    size_t read_size = 0;
-    size_t count_read_size = 0;
-    size_t chunk_size = CHUNK_SIZE;
     FILE *file = fopen(path, "rb");
     if (!file)
     {
-        ESP_LOGE(TAG, "mo file that bai");
-        return;
+        return ESP_FAIL;
     }
-    fseek(file, 0, SEEK_SET);
-    file_size = SDcard_GetSize(path);
-    uint8_t *readbuffer = heap_caps_malloc(chunk_size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!readbuffer)
+    size_t file_size = SDcard_GetSize(path);
+    size_t written_size = 0;
+    while (written_size < file_size)
     {
-        ESP_LOGE(TAG, "Cap phat bo nho cho am thanh that bai");
-        fclose(file);
-        return;
-    }
-    while (count_read_size < file_size)
-    {
-        read_size = fread(readbuffer, 1, chunk_size, file);
-        if (read_size > 0)
-        {
-            count_read_size += read_size;
-            audio_write_data(dac1, readbuffer, read_size);
-        }
-        else
-        {
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(5));
-    }
-    for (int i = 0; i < DESCNUM; i++)
-    {
-        audio_write_data(dac1, silent_buffer, BUFFER_SIZE);
+        size_t read_size = fread(buffer, sizeof(uint8_t), BUFFER_SIZE, file);
+        i2s_channel_write(speaker_handle, buffer, read_size, &written_size, portMAX_DELAY);
     }
     fclose(file);
-    free(readbuffer);
-    return;
-}
-
-void audio_test(uint8_t *test, size_t size)
-{
-    audio_write_data(dac1, (uint8_t *)test, size);
+    return ESP_OK;
 }

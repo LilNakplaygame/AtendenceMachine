@@ -35,6 +35,12 @@ esp_err_t SDcard_Init()
     return err;
 }
 
+bool SDcard_file_exists(const char *path)
+{
+    struct stat st;
+    return (stat(path, &st) == 0);
+}
+
 long SDcard_GetSize(const char *path)
 {
     struct stat st;
