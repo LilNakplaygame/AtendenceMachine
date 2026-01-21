@@ -1,9 +1,10 @@
 #include "audio.h"
 
-#define SAMPLE_RATE 44100
+#define SAMPLE_RATE 16000
 
 #define SPEAKER_DOUT 25
-#define SPEAKER_BCLK 26
+#define SPEAKER_BCLK 21
+#define SPEAKER_WS 22
 #define BUFFER_SIZE 2048
 
 static const char *TAG = "SPEAKER";
@@ -23,7 +24,7 @@ esp_err_t Speaker_Init()
         .gpio_cfg = {
             .mclk = I2S_GPIO_UNUSED,
             .bclk = SPEAKER_BCLK,
-            .ws = I2S_GPIO_UNUSED,
+            .ws = SPEAKER_WS,
             .dout = SPEAKER_DOUT,
             .din = I2S_GPIO_UNUSED,
             .invert_flags = {
@@ -47,21 +48,32 @@ esp_err_t Speaker_Init()
     }
     return err;
 }
-
 esp_err_t Speaker_Speak(const char *path)
 {
     FILE *file = fopen(path, "rb");
     if (!file)
     {
+        ESP_LOGE("AUDIO", "Failed to open file: %s", path);
         return ESP_FAIL;
     }
-    size_t file_size = SDcard_GetSize(path);
-    size_t written_size = 0;
-    while (written_size < file_size)
+    size_t chunk_written = 0;
+    i2s_channel_enable(speaker_handle);
+    while (true)
     {
-        size_t read_size = fread(buffer, sizeof(uint8_t), BUFFER_SIZE, file);
-        i2s_channel_write(speaker_handle, buffer, read_size, &written_size, portMAX_DELAY);
+        size_t read_size = fread(buffer, 1, BUFFER_SIZE, file);
+        if (read_size == 0)
+        {
+            break;
+        }
+        i2s_channel_write(speaker_handle, buffer, read_size, &chunk_written, portMAX_DELAY);
+        vTaskDelay(1);
     }
+
+    memset(buffer, 0, BUFFER_SIZE);
+    i2s_channel_write(speaker_handle, buffer, BUFFER_SIZE, &chunk_written, portMAX_DELAY);
+
+    i2s_channel_disable(speaker_handle);
     fclose(file);
+
     return ESP_OK;
 }

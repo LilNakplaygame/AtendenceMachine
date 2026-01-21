@@ -385,7 +385,7 @@ void TFT_DrawImage_Queue(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_
 esp_err_t TFT_ShowImageFromSD(IMAGE name)
 {
     int index = 0;
-    const char *path = image_path_array[name];
+    const char *path = image_path_array[name].image_path;
     FILE *f = fopen(path, "rb");
     if (!f)
     {

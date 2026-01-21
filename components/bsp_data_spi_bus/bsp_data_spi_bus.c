@@ -16,14 +16,14 @@ const GIF_infor GIF_infor_array[GIF_NUM] = {
     {.addr = 0x214000, .n_frame = 8, .audio_path = "/sdcard/2010.WAV"},
     {.addr = 0x344000, .n_frame = 5, .audio_path = "/sdcard/83.WAV"}};
 
-const char *image_path_array[IMAGE_NUM] = {
-    "/sdcard/image/access.bin",
-    "/sdcard/image/deny.bin",
-    "/sdcard/image/register.bin",
-    "/sdcard/image/scanfinger.bin",
-    "/sdcard/image/scancard.bin",
-    "/sdcard/image/success.bin",
-    "/sdcard/image/datasynch.bin"};
+const IMAGE_infor image_path_array[IMAGE_NUM] = {
+    {.image_path = "/sdcard/image/access.bin", .audio_path = "AC.WAV"},
+    {.image_path = "/sdcard/image/deny.bin", .audio_path = ""},
+    {.image_path = "/sdcard/image/register.bin", .audio_path = ""},
+    {.image_path = "/sdcard/image/scanfinger.bin", .audio_path = ""},
+    {.image_path = "/sdcard/image/scancard.bin", .audio_path = ""},
+    {.image_path = "/sdcard/image/success.bin", .audio_path = ""},
+    {.image_path = "/sdcard/image/datasynch.bin", .audio_path = ""}};
 
 esp_err_t data_spi_bus_init(void)
 {

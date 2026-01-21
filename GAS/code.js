@@ -1,9 +1,16 @@
-const SHEET_ID = "1_lJBTX_g_o_DDWeNj7JENBWlcvu3eYa9jFqKgj0E3oU";
+const SHEET_ID = "1oZqDZL-zgtxDX7aIFAT--R2hbxfWEX9K4d2if8oW1bo";
 const STUDENTS_SHEET = "Students";
 const LOG_SHEET = "Attendance_Log";
 
 function cellToString(v) {
   return (v === null || v === undefined) ? "" : String(v).trim();
+}
+
+function autoResizeCols_(sheet) {
+  try {
+    sheet.autoResizeColumns(1, 5);
+  } catch (e) {
+  }
 }
 
 function doPost(e) {
@@ -12,16 +19,16 @@ function doPost(e) {
     const { shStu, shLog } = ensureSheetsAndHeaders_();
 
     if (!Array.isArray(body)) {
-      const type = String(body.type || "").toLowerCase();
-      if (type === "list")   return handleList(shStu);
-      if (type === "enroll") return handleEnroll(body, shStu);
-      if (type === "delete") return handleDelete(body, shStu);
-      if (type === "update") return handleUpdate(body, shStu);   
-      if (type === "search") return handleSearchAndLog(body, shStu, shLog);
+      const action = String(body.action || "").toLowerCase();
+      if (action === "list") return handleList(shStu);
+      if (action === "enroll") return handleEnroll(body, shStu);
+      if (action === "delete") return handleDelete(body, shStu);
+      if (action === "update") return handleUpdate(body, shStu);
+      if (action === "log") return handleLog(body, shLog);
     }
 
     // Backward-compat: nếu gửi mảng -> batch search + log
-    return handleSearchAndLog(body, shStu, shLog);
+    return handleLog(body, shLog);
 
   } catch (error) {
     return jsonOut_({ result: "error", message: error.message });
@@ -48,11 +55,11 @@ function handleList(shStu) {
 
   const data = shStu.getRange(2, 1, last - 1, 5).getValues();
   const out = data.map(r => ({
-    mssv:      cellToString(r[0]),
-    name:      cellToString(r[1]),
-    class:     cellToString(r[2]),
+    mssv: cellToString(r[0]),
+    name: cellToString(r[1]),
+    class: cellToString(r[2]),
     finger_id: cellToString(r[3]),  // giữ được "0"
-    rfid_uid:  cellToString(r[4]),
+    rfid_uid: cellToString(r[4]),
   }));
   return jsonOut_(out);
 }
@@ -61,11 +68,11 @@ function handleList(shStu) {
 // 2) ENROLL: thêm/cập nhật sinh viên (KHÔNG ghi status)
 function handleEnroll(body, shStu) {
   try {
-    const mssv      = (body.mssv || "").trim();
-    const fullname  = (body.fullname || body.name || "").trim();
-    const clazz     = (body.clazz || body.class || "").trim();
+    const mssv = (body.mssv || "").trim();
+    const fullname = (body.fullname || body.name || "").trim();
+    const clazz = (body.clazz || body.class || "").trim();
     const finger_id = body.finger_id;
-    const rfid_uid  = (body.rfid_uid || "").trim();
+    const rfid_uid = (body.rfid_uid || "").trim();
 
     if (!mssv || !fullname || !clazz || finger_id === undefined) {
       return jsonOut_({
@@ -78,32 +85,10 @@ function handleEnroll(body, shStu) {
     lock.tryLock(5000);
     try {
       const last = shStu.getLastRow();
-      if (last >= 2) {
-        // Đọc 5 cột
-        const rows = shStu.getRange(2, 1, last - 1, 5).getValues();
-        for (let i = 0; i < rows.length; i++) {
-          const rowIdx = 2 + i;
-          const rowMssv = String(rows[i][0] || "").trim();
 
-          if (rowMssv === mssv) {
-            // Cập nhật name, class, finger_id, rfid_uid
-            shStu.getRange(rowIdx, 2, 1, 4)
-                 .setValues([[fullname, clazz, finger_id, rfid_uid]]);
-
-            return jsonOut_({
-              result: "success",
-              message: "Student updated",
-              mssv,
-              finger_id,
-              rfid_uid
-            });
-          }
-        }
-      }
-
-      // Thêm mới: 5 cột, KHÔNG status
+      // Thêm mới: 5 cột
       shStu.getRange(shStu.getLastRow() + 1, 1, 1, 5)
-           .setValues([[mssv, fullname, clazz, finger_id, rfid_uid]]);
+        .setValues([[mssv, fullname, clazz, finger_id, rfid_uid]]);
 
       return jsonOut_({
         result: "success",
@@ -114,6 +99,7 @@ function handleEnroll(body, shStu) {
       });
 
     } finally {
+      autoResizeCols_(shStu);
       lock.releaseLock();
     }
   } catch (err) {
@@ -143,11 +129,11 @@ function handleDelete(body, shStu) {
 
       for (let i = 0; i < data.length; i++) {
         const row = data[i];
-        const rowMssv   = String(row[0] || "").trim();
+        const rowMssv = String(row[0] || "").trim();
         const rowFinger = String(row[3] || "").trim();
 
-        const mssvOk   = mssv      ? (rowMssv === mssv)       : true;
-        const fingerOk = finger_id ? (rowFinger === finger_id): true;
+        const mssvOk = mssv ? (rowMssv === mssv) : true;
+        const fingerOk = finger_id ? (rowFinger === finger_id) : true;
 
         if (mssvOk && fingerOk) {
           targetRow = 2 + i;
@@ -175,69 +161,62 @@ function handleDelete(body, shStu) {
       });
 
     } finally {
+      autoResizeCols_(shStu);
       lock.releaseLock();
     }
   } catch (err) {
     return jsonOut_({ result: "error", message: "Delete error: " + err.message });
   }
 }
-
 function handleUpdate(body, shStu) {
   try {
-    const mssv     = (body.mssv || "").trim();
+    const mssv = (body.mssv || "").trim();
     const fullname = (body.fullname || body.name || "").trim();
-    const clazz    = (body.clazz || body.class || "").trim();
+    const clazz = (body.clazz || body.class || "").trim();
 
-    if (!mssv || !fullname || !clazz) {
+    const finger_id = (body.finger_id !== undefined && body.finger_id !== null)
+      ? String(body.finger_id).trim()
+      : "";
+    const rfid_uid = (body.rfid_uid || "").trim();
+
+    if (!mssv) {
       return jsonOut_({
         result: "error",
-        message: "Missing required fields: mssv, fullname/name, class/clazz"
+        message: "Missing required field: mssv"
       });
     }
 
     const lock = LockService.getScriptLock();
     lock.tryLock(5000);
+
     try {
       const last = shStu.getLastRow();
-      if (last < 2) {
-        return jsonOut_({
-          result: "error",
-          message: "Students sheet is empty"
-        });
-      }
 
-      // Đọc 5 cột: mssv, name, class, finger_id, rfid_uid
-      const data = shStu.getRange(2, 1, last - 1, 5).getValues();
-      let targetRow = -1;
+      if (last >= 2) {
+        const listMssv = shStu.getRange(2, 1, last - 1, 1).getValues();
 
-      for (let i = 0; i < data.length; i++) {
-        const rowMssv = String(data[i][0] || "").trim();
-        if (rowMssv === mssv) {
-          targetRow = 2 + i;
-          break;
+        for (let i = listMssv.length - 1; i >= 0; i--) {
+          const currentMssv = String(listMssv[i][0] || "").trim();
+          if (currentMssv === mssv) {
+            shStu.deleteRow(i + 2);
+            break;
+          }
         }
       }
-
-      if (targetRow === -1) {
-        return jsonOut_({
-          result: "error",
-          message: "Student not found"
-        });
-      }
-
-      // Cập nhật lại name & class (cột 2 và 3), giữ nguyên finger_id + rfid_uid
-      shStu.getRange(targetRow, 2, 1, 2)
-           .setValues([[fullname, clazz]]);
+      shStu.appendRow([mssv, fullname, clazz, finger_id, rfid_uid]);
 
       return jsonOut_({
         result: "success",
-        message: "Student updated",
+        message: "Student overwritten successfully",
         mssv,
         fullname,
-        clazz
+        clazz,
+        finger_id,
+        rfid_uid
       });
 
     } finally {
+      autoResizeCols_(shStu);
       lock.releaseLock();
     }
 
@@ -249,41 +228,15 @@ function handleUpdate(body, shStu) {
   }
 }
 
-function handleSearchAndLog(body, shStu, shLog) {
+function handleLog(body, shLog) {
   try {
     // Có thể nhận 1 object hoặc array
     const items = Array.isArray(body) ? body : [body];
-
-    const { mapFinger, mapRfid, mapMssv } = buildLookups_(shStu);
-
     const rows = [];
     const lock = LockService.getScriptLock();
     lock.tryLock(5000);
-
     try {
       for (const item of items) {
-        // ===== 1) Chuẩn hóa finger_id / rfid_uid theo format mới =====
-        const sort = String(item.sort || "").toLowerCase();
-
-        let fingerId = "";
-        let rfidUid  = "";
-
-        if (sort === "fingerprint" || sort === "finger") {
-          // ESP: {"sort":"fingerprint","id":0} hoặc {"sort":"finger","finger_id":0}
-          if (item.finger_id !== undefined && item.finger_id !== null && item.finger_id !== "") {
-            fingerId = String(item.finger_id).trim();
-          } else if (item.id !== undefined && item.id !== null && item.id !== "") {
-            fingerId = String(item.id).trim();
-          }
-        } else if (sort === "rfid") {
-          // ESP: {"sort":"rfid","uid":"ECCC4BA0"} hoặc {"rfid_uid":"..."}
-          rfidUid = String(item.rfid_uid || item.uid || "").trim();
-        } else {
-          // Backward-compat: format cũ
-          fingerId = String(item.finger_id || item.id || "").trim();
-          rfidUid  = String(item.rfid_uid  || item.uid || "").trim();
-        }
-
         // ===== 2) Chuẩn hóa timestamp =====
         let ts = null;
 
@@ -301,32 +254,15 @@ function handleSearchAndLog(body, shStu, shLog) {
           ts = tsInput ? parseDataLoose_(tsInput) : new Date();
         }
 
-        // ===== 3) Map sang mssv + name =====
-        let mssv = "UNKNOWN";
-        let name = "";
-
-        const providedSid = String(item.student_id || item.mssv || "").trim();
-
-        if (providedSid) {
-          mssv = providedSid;
-          if (mapMssv[mssv]) {
-            name = mapMssv[mssv].name;
-          }
-        } else if (fingerId && mapFinger[fingerId]) {
-          mssv = mapFinger[fingerId].mssv;
-          name = mapFinger[fingerId].name;
-        } else if (rfidUid && mapRfid[rfidUid]) {
-          mssv = mapRfid[rfidUid].mssv;
-          name = mapRfid[rfidUid].name;
-        }
-
+        const mssv = String(item.mssv || item.student_id || "").trim();
+        const name = String(item.name || item.name || "").trim();
         // ===== 4) Ghi vào Attendance_Log: timestamp, mssv, name, finger_id, rfid_uid =====
-        rows.push([ts, mssv, name, fingerId, rfidUid]);
+        rows.push([ts, mssv, name]);
       }
 
       if (rows.length > 0) {
         const start = shLog.getLastRow() + 1;
-        shLog.getRange(start, 1, rows.length, 5).setValues(rows);
+        shLog.getRange(start, 1, rows.length, 3).setValues(rows);
       }
     } finally {
       lock.releaseLock();
@@ -351,43 +287,16 @@ function ensureSheetsAndHeaders_() {
   // Students: giờ CHUẨN chỉ 5 cột
   if (shStu.getLastRow() === 0) {
     shStu.getRange(1, 1, 1, 5)
-         .setValues([["mssv", "name", "class", "finger_id", "rfid_uid"]]);
+      .setValues([["mssv", "name", "class", "finger_id", "rfid_uid"]]);
   }
 
   if (shLog.getLastRow() === 0) {
     shLog.getRange(1, 1, 1, 5)
-        .setValues([["timestamp", "mssv", "name", "finger_id", "rfid_uid"]]);
+      .setValues([["timestamp", "mssv", "name", "finger_id", "rfid_uid"]]);
     shLog.getRange("A:A").setNumberFormat("yyyy-mm-dd hh:mm:ss");
   }
 
   return { shStu, shLog };
-}
-
-function buildLookups_(shStu) {
-  const last = shStu.getLastRow();
-  const mapFinger = {};
-  const mapRfid   = {};
-  const mapMssv   = {};
-
-  if (last >= 2) {
-    // mssv, name, class, finger_id, rfid_uid
-    const stuVals = shStu.getRange(2, 1, last - 1, 5).getValues();
-    for (let i = 0; i < stuVals.length; i++) {
-      const sid   = cellToString(stuVals[i][0]);
-      const name  = cellToString(stuVals[i][1]);
-      const fid   = cellToString(stuVals[i][3]);  // <== KHÔNG còn "|| ''"
-      const uid   = cellToString(stuVals[i][4]);
-
-      if (!sid) continue;
-
-      const info = { mssv: sid, name: name };
-
-      mapMssv[sid] = info;
-      if (fid !== "") mapFinger[fid] = info;  // "0" vẫn OK
-      if (uid !== "") mapRfid[uid]   = info;
-    }
-  }
-  return { mapFinger, mapRfid, mapMssv };
 }
 
 function parseDataLoose_(s) {

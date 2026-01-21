@@ -8,6 +8,12 @@ typedef struct
     char *audio_path;
 } GIF_infor;
 
+typedef struct
+{
+    char *image_path;
+    char *audio_path;
+} IMAGE_infor;
+
 typedef enum
 {
     GIF_HAPPYBIRTHDAY,
@@ -31,7 +37,7 @@ typedef enum
     IMAGE_NUM
 } IMAGE;
 
-extern const char *image_path_array[IMAGE_NUM];
+extern const IMAGE_infor image_path_array[IMAGE_NUM];
 
 /**
  * @brief Cấu hình spi bus cho eeprom và SDcard

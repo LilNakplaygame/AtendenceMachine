@@ -7,15 +7,23 @@
 #include "esp_crt_bundle.h"
 #include "nvs_flash.h"
 #include "nvs.h"
+#include "cJSON.h"
+#include "download_manager.h"
 
 static const char *TAG = "HTTP_Client";
 
 #define NVS_NS_SERVER "server"
 #define NVS_KEY_GAS_URL "gas_url"
+#define NVS_SPEECH_URL "speech_url"
+#define NVS_SPEECH_APIKEY "speech_apikey"
 
 #define HTTP_TIMEOUT_MS 15000
-#define HTTP_MAX_URL_LEN 512
+#define HTTP_MAX_URL_LEN 256
 #define HTTP_REDIRECT_URL_BUF_SIZE 1024
+#define HTTP_MAX_JSON_SIZE 2048
+
+#define MAX_RETRY_DOWNLOAD 1
+#define RETRY_DELAY_MS 1000
 
 /* --- INTERNAL DATA STRUCTURES --- */
 typedef struct
@@ -40,6 +48,7 @@ static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
     switch (evt->event_id)
     {
     case HTTP_EVENT_ON_HEADER:
+        ESP_LOGI(TAG, "Header -> %s: %s", evt->header_key, evt->header_value);
         if (strcasecmp(evt->header_key, "Location") == 0)
         {
             if (ctx && ctx->redirect_url)
@@ -51,6 +60,7 @@ static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
         break;
 
     case HTTP_EVENT_ON_DATA:
+        // ESP_LOGI(TAG, "BODY: %.*s", evt->data_len, (char *)evt->data);
         if (evt->data_len > 0)
         {
             // Nếu có buffer output thì lưu dữ liệu vào
@@ -249,6 +259,8 @@ esp_err_t _http_client_get(char *response_buf, size_t response_len)
 
 esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t response_len)
 {
+    snprintf(s_cached_url, sizeof(s_cached_url), "https://script.google.com/macros/s/AKfycbzyjO4i3DJny3MYUmT0US06Y_YwHlhFHse3PbPF41m-8ugXUscEOYaKMoXJbTL5bI09WQ/exec");
+    s_is_initialized = 1;
     if (!s_is_initialized || s_cached_url[0] == '\0')
         return ESP_ERR_INVALID_STATE;
     if (!post_data)
@@ -330,5 +342,94 @@ esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t re
     }
 
     free(redirect_url_buf);
+    return err;
+}
+
+static esp_err_t http_client_post_and_save_to_sdcard(const char *post_data, const char *file_path)
+{
+    char *JSON_response = calloc(1, HTTP_MAX_JSON_SIZE);
+    if (!JSON_response)
+    {
+        return ESP_ERR_NO_MEM;
+    }
+    http_request_context_t ctx = {
+        .buffer = JSON_response,
+        .buffer_len = HTTP_MAX_JSON_SIZE,
+        .redirect_url = NULL,
+        .redirect_buf_len = HTTP_REDIRECT_URL_BUF_SIZE};
+    esp_http_client_config_t config;
+    _create_client_config(&config, "https://api.fpt.ai/hmi/tts/v5", HTTP_METHOD_POST, &ctx);
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "api_key", "7TO66irKB9zBIGAjaH2L34zsjLA4jTyg");
+    esp_http_client_set_header(client, "voice", "banmai");
+    esp_http_client_set_header(client, "speed", "0");
+    esp_http_client_set_header(client, "format", "wav");
+    esp_http_client_set_post_field(client, post_data, strlen(post_data));
+
+    esp_err_t err = esp_http_client_perform(client);
+    int status_code = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    if (err == ESP_OK && status_code == 200)
+    {
+        ESP_LOGI(TAG, "Full JSON received: %s", JSON_response);
+        cJSON *root = cJSON_Parse(JSON_response);
+        if (!root)
+        {
+            ESP_LOGE(TAG, "JSON parse failed!");
+            err = ESP_FAIL;
+        }
+        else
+        {
+            cJSON *async_item = cJSON_GetObjectItemCaseSensitive(root, "async");
+            if (cJSON_IsString(async_item) && (async_item->valuestring != NULL))
+            {
+                char *audio_url = async_item->valuestring;
+                err = dl_manager_secure_download(audio_url, file_path);
+            }
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "POST failed. Status: %d", status_code);
+        err = ESP_FAIL;
+    }
+    free(JSON_response);
+    return err;
+}
+
+esp_err_t http_client_secure_download(const char *post_data, const char *file_path)
+{
+    return http_client_post_and_save_to_sdcard(post_data, file_path);
+}
+
+esp_err_t http_client_promt_content(char *post_data, char *JSON_response)
+{
+    http_request_context_t ctx = {
+        .buffer = JSON_response,
+        .buffer_len = HTTP_MAX_JSON_SIZE,
+        .redirect_url = NULL,
+        .redirect_buf_len = 0};
+    esp_http_client_config_t config;
+    _create_client_config(&config, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                          HTTP_METHOD_POST, &ctx);
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "x-goog-api-key", "AIzaSyCH6ODfK7J3mSo2zg3k8Mn8UIPrw_jWoF0");
+    esp_http_client_set_post_field(client, post_data, strlen(post_data));
+
+    esp_err_t err = esp_http_client_perform(client);
+    int status_code = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+
+    if (err == ESP_OK && status_code == 200)
+    {
+        ESP_LOGI(TAG, "Full JSON received: %s", JSON_response);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "post failed, status code: %d", status_code);
+    }
     return err;
 }

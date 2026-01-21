@@ -6,6 +6,11 @@ typedef struct
     char *prompt_text;
 } prompt_format_t;
 
+typedef struct
+{
+    FILE *fp;
+} download_context_t;
+
 /**
  * @brief Thực hiện làm mới nội dung của các âm thanh
  * @return

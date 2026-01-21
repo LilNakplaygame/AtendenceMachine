@@ -2,6 +2,8 @@
 #include "task_manager.h"
 #include "esp_timer.h"
 #include "Sheet.h"
+#include "data_sync.h"
+
 TaskHandle_t TFT_task_handle = NULL;
 TaskHandle_t audio_task_handle = NULL;
 TaskHandle_t send_task_handle = NULL;
@@ -13,14 +15,14 @@ bool interrupt = false;
 
 void Init()
 {
-    // wifi_init_sta();
-    // _http_client_init();
+    wifi_init_sta();
+    _http_client_init();
     TFT_Init();
     data_spi_bus_init();
     W25Q_init();
     SDcard_Init();
     Sheet_CreateSheet();
-    //  Speaker_Init();
+    Speaker_Init();
 }
 
 bool has_new_request()
@@ -35,9 +37,8 @@ void send_task(void *pvParameters)
     {
         display->gif_name = GIF_HAPPYBIRTHDAY;
         display->image_name = DENY;
-        printf("start\n");
         xQueueSend(QueuetoTFT, (void *)&display, portMAX_DELAY);
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        vTaskDelay(pdMS_TO_TICKS(15000));
     }
     free(display);
 }
@@ -51,7 +52,6 @@ void TFT_task(void *pvParameters)
         interrupt = false;
         TFT_Unsleep();
         TFT_ShowImageFromSD(display->image_name);
-
         TickType_t start_tick = xTaskGetTickCount();
         while (xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(2000))
         {
@@ -73,7 +73,6 @@ void TFT_task(void *pvParameters)
                 TFT_ShowGIFfromEEPROM(display->gif_name);
             }
         }
-
         TFT_FillScreen(TFT_WHITE);
         vTaskDelay(pdMS_TO_TICKS(100));
         TFT_Sleep();
@@ -87,43 +86,67 @@ void audio_task(void *pvParameters)
     while (1)
     {
         xQueueReceive(QueuetoSpeaker, (void *)&display, portMAX_DELAY);
-        printf("audio task \n");
-        // Speaker_Speak(GIF_infor_array[display->gif_name].audio_path);
+        Speaker_Speak(GIF_infor_array[display->gif_name].audio_path);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
+}
+
+void Test_Sheet()
+{
+    Student_Sheet_Object_t stu = {
+        .student_id = "24521588",
+        .name = "nguyen luong tan",
+        .clazz = "KTMT2024.3",
+        .card_uid = "123456",
+        .finger_uid = 10};
+    Sheet_Enroll(&stu);
+    data_sync_new_action();
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    strcpy(stu.clazz, "KTMT2024");
+    Sheet_Update(&stu);
+    data_sync_new_action();
+}
+
+void test_log()
+{
+    bool result = false;
+
+    Student_Sheet_Object_t stu = {
+        .finger_uid = 10};
+    Sheet_Search(&stu, &result);
+    if (result)
+    {
+        Log_Sheet_Object_t obj = {
+            .timestamp = 9876,
+            .student_data = stu};
+        Sheet_LogCheckIn(&obj);
+        result = false;
+    }
+
+    Student_Sheet_Object_t stu1 = {
+        .card_uid = "123456"};
+    Sheet_Search(&stu1, &result);
+    if (result)
+    {
+        Log_Sheet_Object_t obj = {
+            .timestamp = 6543,
+            .student_data = stu1};
+        Sheet_LogCheckIn(&obj);
+    }
+
+    data_sync_log();
 }
 
 void task_manager()
 {
     Init();
     TFT_FillScreen(TFT_RED);
-    SDcard_list("/sdcard", 0);
+    // prompt_content();
+    // Test_Sheet();
+    // test_log();
     QueuetoSpeaker = xQueueCreate(1, sizeof(display_t *));
     QueuetoTFT = xQueueCreate(1, sizeof(display_t *));
-    Student_Sheet_Object_t stu = {
-        .student_id = "24521577",
-        .name = "nguyen luong tan",
-        .clazz = "KTMT2024.3",
-        .card_uid = "1234546",
-        .finger_uid = 10};
-    Sheet_Enroll(&stu);
-    Sheet_Enroll(&stu);
-    Sheet_Enroll(&stu);
-    strcpy(stu.clazz, "KTMT2024");
-    esp_err_t err = Sheet_Update(&stu);
-    if (err == ESP_OK)
-    {
-        printf("Đã cập nhật thành công!\n");
-    }
-    else
-    {
-        printf("Lỗi cập nhật\n");
-    }
-    bool r = false;
-    Sheet_Search(&stu, &r);
-    printf("Ket qua tim kiem: %d\n", r);
-    Sheet_Delete(&stu);
-    xTaskCreate(send_task, "send_task", 2048, NULL, 1, &send_task_handle);
-    xTaskCreate(TFT_task, "TFT_task", 2048, NULL, 2, &TFT_task_handle);
-    xTaskCreate(audio_task, "audio_task", 2048, NULL, 2, &audio_task_handle);
+    // xTaskCreate(send_task, "send_task", 2048, NULL, 1, &send_task_handle);
+    // xTaskCreate(TFT_task, "TFT_task", 2048, NULL, 2, &TFT_task_handle);
+    // xTaskCreate(audio_task, "audio_task", 2048, NULL, 2, &audio_task_handle);
 }

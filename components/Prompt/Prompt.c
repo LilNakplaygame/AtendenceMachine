@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include "Prompt.h"
 #include "cJSON.h"
-#include "http_cli.h"
+#include "http_client_.h"
 #include "esp_log.h"
 
 #define MAX_JSON_SIZE 2048
@@ -10,10 +10,11 @@
 static const char *TAG = "PROMPT";
 
 static prompt_format_t type_of_content[] = {
-    {.path = "/sdcard/HP.WAV", .prompt_text = "Cho tôi một lời chúc sinh nhật(dưới 20 từ)"},
-    {.path = "/sdcard/20111.WAV", .prompt_text = "Cho tôi một lời chúc ngày nhà giáo Việt Nam (dưới 20 từ)"},
-    {.path = "/sdcard/2010.WAV", .prompt_text = "Cho tôi một lời chúc ngày phụ nữ Việt Nam(dưới 20 từ)"},
-    {.path = "/sdcard/83.WAV", .prompt_text = "Cho tôi một lời chúc ngày quốc tế phụ nữ(dưới 20 từ)"}};
+    {.path = "/sdcard/HP.WAV", .prompt_text = "Cho tôi một lời chúc sinh nhật(dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
+    {.path = "/sdcard/20111.WAV", .prompt_text = "Cho tôi một lời chúc ngày nhà giáo Việt Nam (dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
+    {.path = "/sdcard/2010.WAV", .prompt_text = "Cho tôi một lời chúc ngày phụ nữ Việt Nam(dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
+    {.path = "/sdcard/83.WAV", .prompt_text = "Cho tôi một lời chúc ngày quốc tế phụ nữ(dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
+    {.path = "/sdcard/AC.WAV", .prompt_text = "Cho tôi một lời chào ngày mới(dưới 10 từ, nội dung trả vể chỉ có lời chào)"}};
 
 #define NUM_TYPE_OF_CONTENT (sizeof(type_of_content) / sizeof(type_of_content[0]))
 
@@ -96,5 +97,7 @@ esp_err_t prompt_content()
             ESP_LOGE(TAG, "Failed to parse response for index %d", i);
         }
     }
+    free(response_buffer);
+    free(content_buffer);
     return ESP_OK;
 }
