@@ -1,5 +1,5 @@
-#ifndef HTTP_CLI_H
-#define HTTP_CLI_H
+#ifndef HTTP_CLIENT__H
+#define HTTP_CLIENT__H
 
 #include "esp_err.h"
 #include <stddef.h>
