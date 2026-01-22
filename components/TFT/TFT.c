@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "TFT.h"
 #include "data.h"
+#include <string.h>
 bool images_ready[2] = {false, false};
 bool spi_trans_completed = false;
 

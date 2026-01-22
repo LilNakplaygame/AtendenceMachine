@@ -264,6 +264,7 @@ extern "C"
                                  uint8_t type_count,
                                  pn532_autopoll_result_t *result,
                                  int32_t timeout_ms);
+    esp_err_t pn532_power_down(pn532_io_handle_t io_handle);
 
 #ifdef __cplusplus
 }

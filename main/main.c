@@ -1,7 +1,7 @@
 #include <stdio.h>
-#include "task_manager.h"
+#include "app.h"
 
 void app_main(void)
 {
-    task_manager();
+    app_init();
 }

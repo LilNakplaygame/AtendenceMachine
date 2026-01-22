@@ -17,6 +17,7 @@ extern "C"
                                    gpio_num_t irq,
                                    i2c_port_num_t i2c_port_number,
                                    pn532_io_handle_t io_handle);
+    esp_err_t pn532_wake_up(pn532_io_handle_t io_handle);
 
 #ifdef __cplusplus
 }

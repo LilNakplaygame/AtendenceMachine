@@ -17,4 +17,12 @@ idf_component_register(
         littlefs_loggers
         http_client  
         web
+        TFT
+        wifi_station 
+        SDcard
+        PNG_converter 
+        http_cli 
+        audio 
+        W25Q 
+        esp_driver_dac
 )

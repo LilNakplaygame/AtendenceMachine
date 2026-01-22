@@ -19,7 +19,7 @@ void SDcard_Init()
     sdmmc_card_t *card;
     const char *SD_path = "/sdcard";
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.max_freq_khz = 12000;
+    host.max_freq_khz = 20000;
     host.slot = HSPI_HOST;
     ret = esp_vfs_fat_sdspi_mount(SD_path, &host, &slot_config, &mount_config, &card);
     if (ret != ESP_OK)

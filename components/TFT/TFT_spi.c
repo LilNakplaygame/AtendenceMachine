@@ -3,6 +3,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "TFT_gpio.h"
+#include <string.h>
 static const char *TAG = "SPI";
 
 spi_device_handle_t spi;
