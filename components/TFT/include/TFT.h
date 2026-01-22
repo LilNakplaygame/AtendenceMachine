@@ -7,6 +7,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "W25Q.h"
+#include "SDcard.h"
+#include "bsp_data_spi_bus.h"
 
 #define TFT_SCREEN_WIDTH 320
 #define TFT_SCREEN_HEIGHT 240
@@ -64,16 +66,44 @@ extern spi_device_handle_t TFT_SPI_PORT;
 
 // call before initializing any SPI devices
 
-void TFT_Init(void);
-void TFT_Sleep();
-void TFT_Unsleep();
-void TFT_DrawPixel(uint16_t x, uint16_t y, uint16_t color);
-void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor);
-void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);
+/**
+ * @brief Khởi tạo màn hình TFT và khởi tạo vùng nhớ để DMA để truyền hình ảnh.
+ * @return
+ * - ESP_OK: thành công.
+ * - ESP_ERR_NO_MEM: không đủ RAM.
+ * - Mã lỗi nếu khởi tạo spi không thành công.
+ */
+esp_err_t TFT_Init(void);
+
+/**
+ * @brief Tắt màn hình
+ */
+void TFT_Unsleep(void);
+
+/**
+ * @brief Bật màn hình
+ */
+void TFT_Sleep(void);
+
+/**
+ * @brief Phủ toàn bộ màn hình một màu.
+ * @param[in] color màu để phủ màn hình.
+ */
 void TFT_FillScreen(uint16_t color);
-void TFT_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data);
-void TFT_ShowImage(IMAGE_ADDRESS add);
-void TFT_ShowGIF(GIF_name name);
-void TFT_InvertColors(bool invert);
+
+/**
+ * @brief Hiển thị hình ảnh từ SD Card lên màn hình.
+ * @param[in] name Tên của hình ảnh, được ánh xạ cho index của một mảng chứa đường dẫn đến file ảnh.
+ * @return
+ * - ESP_OK nếu mở file thành công.
+ * - ESP_FAIL nếu mở file thất bại.
+ */
+esp_err_t TFT_ShowImageFromSD(IMAGE name);
+
+/**
+ * @brief Hiển thị GIF từ EEPROM lên màn hình.
+ * @param[in] name Tên của GIF, được ánh xạ cho index của một mảng chứa thông tin của GIF
+ */
+void TFT_ShowGIFfromEEPROM(GIF_name name);
 
 #endif

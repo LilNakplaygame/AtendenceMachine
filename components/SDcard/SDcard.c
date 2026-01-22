@@ -2,11 +2,11 @@
 #include <string.h> // Để dùng strcmp, strerror
 #include <errno.h>
 
-esp_err_t ret;
 static const char *TAG = "SDcard";
 
-void SDcard_Init()
+esp_err_t SDcard_Init()
 {
+    esp_err_t err = ESP_FAIL;
     esp_vfs_fat_sdmmc_mount_config_t mount_config = {
         .format_if_mount_failed = false,
         .max_files = 5,
@@ -14,92 +14,79 @@ void SDcard_Init()
 
     sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot_config.gpio_cs = SDCARD_CS;
-    slot_config.host_id = HSPI_HOST;
+    slot_config.host_id = SPI2_HOST;
 
     sdmmc_card_t *card;
     const char *SD_path = "/sdcard";
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.max_freq_khz = 20000;
-    host.slot = HSPI_HOST;
-    ret = esp_vfs_fat_sdspi_mount(SD_path, &host, &slot_config, &mount_config, &card);
-    if (ret != ESP_OK)
+    host.max_freq_khz = 12000;
+    host.slot = SPI2_HOST;
+    err = esp_vfs_fat_sdspi_mount(SD_path, &host, &slot_config, &mount_config, &card);
+    if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to mount filesystem.");
-        return;
+        return err;
     }
     else
     {
-        ESP_LOGI(TAG, "Filesystem mounted.");
+        ESP_LOGI(TAG, "SD card mounted at %s\n", SD_path);
     }
-    printf("SD card mounted at %s\n", SD_path);
     sdmmc_card_print_info(stdout, card);
+    return err;
+}
+
+bool SDcard_file_exists(const char *path)
+{
+    struct stat st;
+    return (stat(path, &st) == 0);
 }
 
 long SDcard_GetSize(const char *path)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f)
+    struct stat st;
+    if (stat(path, &st) == 0)
     {
-        ESP_LOGE(TAG, " open to read file size failed: %s", path);
-        return -1;
+        return st.st_size;
     }
-    fseek(f, 0, SEEK_END);
-    long file_size = ftell(f);
-    printf(" File size: %ld bytes", file_size);
-    rewind(f);
-    fclose(f);
-    return file_size;
+    ESP_LOGE(TAG, "Failed to get file size: %s", path);
+    return -1;
 }
 
-void SDcard_Read(const char *path, uint16_t *chunk_data, uint32_t offset, uint16_t chunk_size)
+esp_err_t SDcard_Read(const char *path, uint8_t *chunk_buffer, uint32_t offset, size_t chunk_size)
 {
     FILE *f = fopen(path, "rb");
     if (!f)
     {
         ESP_LOGE(TAG, " open file failed: %s", path);
-        return;
+        return ESP_FAIL;
     }
-    ESP_LOGI(TAG, "File opened: %s", path);
-    long file_size = SDcard_GetSize(path);
     fseek(f, offset, SEEK_SET);
-    size_t Read_SizeData = fread(chunk_data, 2, chunk_size, f);
-    if (Read_SizeData != chunk_size)
-    {
-        ESP_LOGE(TAG, "File read error: %s", path);
-    }
-    else
-    {
-        ESP_LOGI(TAG, "File read successfully: %s", path);
-    }
+    fread(chunk_buffer, 1, chunk_size, f);
     fclose(f);
-    return;
+    return ESP_OK;
 }
 
-void SDcard_delete(const char *path)
+esp_err_t SDcard_Delete(const char *path)
 {
-    ESP_LOGI(TAG, "Dang xoa file: %s", path);
     int res = remove(path);
-    if (res == 0)
+    if (res != 0)
     {
-        ESP_LOGI(TAG, "Xoa file: %s thanh cong.", path);
+        ESP_LOGE(TAG, "Xoa file %s khong thanh cong, ma loi: %d - %s", path, errno, strerror(errno));
+        return ESP_FAIL;
     }
-    else
-    {
-        ESP_LOGE(TAG, "Xoa file %s khong thanh cong, ma loi: %d", path, errno);
-        ESP_LOGE(TAG, "MO TA LOI: %s", strerror(errno));
-    }
+    return ESP_OK;
 }
 
-void SDcard_list(const char *base_path, int depth)
+esp_err_t SDcard_list(const char *base_path, int depth)
 {
-    char full_path[512];
+    char full_path[128];
     struct dirent *entry;
 
     DIR *dir = opendir(base_path);
     if (!dir)
     {
         ESP_LOGE("LIST_FILES", "Lỗi, không thể mở thư mục: %s", base_path);
-        return;
+        return ESP_FAIL;
     }
 
     while ((entry = readdir(dir)) != NULL)
@@ -108,10 +95,10 @@ void SDcard_list(const char *base_path, int depth)
         {
             continue;
         }
-        snprintf(full_path, sizeof(full_path), "%s/%s", base_path, entry->d_name);
+        snprintf(full_path, sizeof(full_path), "%s/%.32s", base_path, entry->d_name);
         for (int i = 0; i < depth; i++)
         {
-            printf("    ");
+            printf("  ");
         }
 
         if (entry->d_type == DT_DIR)
@@ -125,4 +112,5 @@ void SDcard_list(const char *base_path, int depth)
         }
     }
     closedir(dir);
+    return ESP_OK;
 }

@@ -1,5 +1,4 @@
-#ifndef __SDCARD_H__
-#define __SDCARD_H__
+#pragma once
 
 #include <esp_err.h>
 #include <esp_vfs_fat.h>
@@ -13,14 +12,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
-
 #include <errno.h>
 
-extern esp_err_t ret;
-
-#define SDCARD_MOSI 13
-#define SDCARD_MISO 22
-#define SDCARD_SCLK 14
 #define SDCARD_CS 27
 
 typedef struct
@@ -30,10 +23,54 @@ typedef struct
     uint32_t width;
 } converter_data_t;
 
-void SDcard_Init();
-long SDcard_GetSize(const char *path);
-void SDcard_Read(const char *path, uint16_t *chunk_byte, uint32_t offset, uint16_t chunk_size);
-void SDcard_delete(const char *path);
-void SDcard_list(const char *base_path, int depth);
+/**
+ * @brief mount SDcard
+ * @return
+ * - ESP_OK nếu mount thành công.
+ * - Mã lỗi nếu có lỗi
+ */
+esp_err_t SDcard_Init(void);
 
-#endif
+/**
+ *
+ */
+bool SDcard_file_exists(const char *path);
+
+/**
+ * @brief Lấy độ lớn của file đó
+ * @param[in] path Đường dẫn đến file.
+ * @return Độ lớn của file (byte).
+ */
+long SDcard_GetSize(const char *path);
+
+/**
+ * @brief Đọc file từ đường dẫn
+ *        Lưu vào con trỏ truyền vào và đọc từ vị trí offset
+ * @param[in] path Đường dẫn đến file.
+ * @param[out] chunk_buffer Địa chỉ con trỏ để lưu dữ liệu
+ * @param[in] offset Vị trí bắt đầu đọc.
+ * @param[in] chunk_size Số byte cần đọc.
+ * @return
+ * - ESP_OK nếu đọc thành công.
+ * - ESP_FAIL nếu mở file không được.
+ */
+esp_err_t SDcard_Read(const char *path, uint8_t *chunk_buffer, uint32_t offset, size_t chunk_size);
+
+/**
+ * @brief Xóa file
+ * @param[in] path Đường dẫn đến file cần xóa.
+ * @return
+ * - ESP_OK nếu xóa thành công.
+ * - ESP_FAIL nếu không xóa được.
+ */
+esp_err_t SDcard_Delete(const char *path);
+
+/**
+ * @brief List toàn bộ thư mục trong đường dẫn truyền vào.
+ * @param[in] base_path đường dẫn gốc để list
+ * @param[in] depth Chỉ dùng để đệ quy để hiển thị cho đẹp. (truyền vào 0 khi gọi).
+ * @return
+ * - ESP_OK nếu đọc thành công.
+ * - ESP_FAIL nếu không mở được thư mục
+ */
+esp_err_t SDcard_list(const char *base_path, int depth);
