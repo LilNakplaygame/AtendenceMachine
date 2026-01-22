@@ -16,6 +16,8 @@ typedef struct __attribute__((packed))
     char clazz[16];
     uint16_t finger_uid;
     char card_uid[10];
+    int64_t birthday;
+    bool ismale;
 } Student_Sheet_Object_t;
 
 typedef struct __attribute__((packed))
@@ -33,6 +35,12 @@ typedef struct __attribute__((packed))
 extern const size_t STU_SIZE;
 extern const size_t LOG_SIZE;
 extern const size_t ACT_SIZE;
+
+/**
+ * @brief Xóa tất cả các file khi bắt đầu.
+ * @return ESP_OK nếu thực hiện thành công.
+ */
+esp_err_t Sheet_ClearAll();
 
 /**
  * @brief Đăng kí học sinh mới.

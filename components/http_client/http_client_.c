@@ -259,8 +259,8 @@ esp_err_t _http_client_get(char *response_buf, size_t response_len)
 
 esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t response_len)
 {
-    snprintf(s_cached_url, sizeof(s_cached_url), "https://script.google.com/macros/s/AKfycbzyjO4i3DJny3MYUmT0US06Y_YwHlhFHse3PbPF41m-8ugXUscEOYaKMoXJbTL5bI09WQ/exec");
-    s_is_initialized = 1;
+    // snprintf(s_cached_url, sizeof(s_cached_url), "https://script.google.com/macros/s/AKfycbwCS5g71H2ShjyzPuTpHouwMdNYJfcUBOPnIRBobrCqQEEPDRaKWfm3A6Dex2eQZRNqFw/exec");
+    // s_is_initialized = 1;
     if (!s_is_initialized || s_cached_url[0] == '\0')
         return ESP_ERR_INVALID_STATE;
     if (!post_data)

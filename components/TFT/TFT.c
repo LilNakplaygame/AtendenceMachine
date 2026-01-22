@@ -2,9 +2,9 @@
 #include "TFT.h"
 #include "task_manager.h"
 
-#define CHUNK_SIZE MAX_SPI_CHUNK_SIZE // Đảm bảo phù hơp vói dung lượng bus
+#define CHUNK_SIZE MAX_SPI_CHUNK_SIZE / 2 // Đảm bảo phù hơp vói dung lượng bus
 #define CHUNK_WIDTH 320
-#define CHUNK_HEIGHT (uint16_t)(MAX_SPI_CHUNK_SIZE / CHUNK_WIDTH / 2)
+#define CHUNK_HEIGHT (uint16_t)(CHUNK_SIZE / CHUNK_WIDTH / 2)
 #define WIDTH 320
 #define HEIGHT 240
 

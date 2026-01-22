@@ -20,10 +20,10 @@ const IMAGE_infor image_path_array[IMAGE_NUM] = {
     {.image_path = "/sdcard/image/access.bin", .audio_path = "AC.WAV"},
     {.image_path = "/sdcard/image/deny.bin", .audio_path = ""},
     {.image_path = "/sdcard/image/register.bin", .audio_path = ""},
-    {.image_path = "/sdcard/image/scanfinger.bin", .audio_path = ""},
-    {.image_path = "/sdcard/image/scancard.bin", .audio_path = ""},
+    {.image_path = "/sdcard/image/finger.bin", .audio_path = ""},
+    {.image_path = "/sdcard/image/card.bin", .audio_path = ""},
     {.image_path = "/sdcard/image/success.bin", .audio_path = ""},
-    {.image_path = "/sdcard/image/datasynch.bin", .audio_path = ""}};
+    {.image_path = "/sdcard/image/sync.bin", .audio_path = ""}};
 
 esp_err_t data_spi_bus_init(void)
 {

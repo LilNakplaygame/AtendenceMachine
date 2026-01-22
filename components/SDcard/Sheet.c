@@ -17,6 +17,15 @@ const size_t STU_SIZE = sizeof(Student_Sheet_Object_t);
 const size_t ACT_SIZE = sizeof(Action_Log_Object_t);
 const size_t LOG_SIZE = sizeof(Log_Sheet_Object_t);
 
+esp_err_t Sheet_ClearAll()
+{
+    unlink(STUDENT_SHEET_PATH);
+    unlink(TEMP_STUDENT_SHEET_PATH);
+    unlink(NEW_ACTION_SHEET_PATH);
+    unlink(LOG_SHEET_PATH);
+    return ESP_OK;
+}
+
 esp_err_t Sheet_Enroll(Student_Sheet_Object_t *student)
 {
     FILE *f = fopen(STUDENT_SHEET_PATH, "ab");
@@ -233,13 +242,14 @@ esp_err_t Sheet_PostNewAction(bool (*post)(char *))
             const char *action_str = (temp.action_type == ENROLL_ACTION) ? "enroll" : "update";
 
             len = snprintf(post_data, sizeof(post_data),
-                           "{\"action\":\"%s\", \"mssv\":\"%.*s\", \"name\":\"%.*s\", \"class\":\"%.*s\", \"finger_id\":\"%u\", \"rfid_uid\":\"%.*s\"}",
+                           "{\"action\":\"%s\", \"mssv\":\"%.*s\", \"name\":\"%.*s\", \"class\":\"%.*s\", \"finger_id\":\"%u\", \"rfid_uid\":\"%.*s\", \"birthday\":\"%lld\", \"ismale\":\"%d\"}",
                            action_str,
                            (int)sizeof(temp.student_data.student_id), temp.student_data.student_id,
                            (int)sizeof(temp.student_data.name), temp.student_data.name,
                            (int)sizeof(temp.student_data.clazz), temp.student_data.clazz,
                            temp.student_data.finger_uid,
-                           (int)sizeof(temp.student_data.card_uid), temp.student_data.card_uid);
+                           (int)sizeof(temp.student_data.card_uid), temp.student_data.card_uid,
+                           temp.student_data.birthday, temp.student_data.ismale);
             break;
         }
         default:

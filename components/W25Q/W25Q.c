@@ -58,7 +58,9 @@ static esp_err_t W25Q_send_and_receive(const uint8_t *tx_data, uint8_t *rx_data,
     t.tx_buffer = tx_data;
     t.rx_buffer = rx_data;
     t.rxlength = len * 8;
+    spi_device_acquire_bus(spi_w25q, portMAX_DELAY);
     esp_err_t err = spi_device_transmit(spi_w25q, &t);
+    spi_device_release_bus(spi_w25q);
     return err;
 }
 
