@@ -318,3 +318,19 @@ esp_err_t nfc_driver_write_block(uint8_t block_num, const nfc_block_data_t *in_b
 
     return ESP_OK;
 }
+
+esp_err_t nfc_driver_sleep(void)
+{
+    if (!pn532_handle)
+        return ESP_FAIL;
+    return pn532_hard_power_down(pn532_handle);
+}
+
+esp_err_t nfc_driver_wake(void)
+{
+    if (!pn532_handle)
+    {
+        return ESP_FAIL;
+    }
+    return pn532_hard_wake_up(pn532_handle);
+}

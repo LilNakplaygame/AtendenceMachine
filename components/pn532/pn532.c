@@ -587,7 +587,6 @@ esp_err_t pn532_in_auto_poll(pn532_io_handle_t io_handle,
 #ifdef CONFIG_PN532DEBUG
         ESP_LOGI(TAG, "pn532_in_auto_poll(): Failed to send command or no ACK");
 #endif
-        ESP_LOGE(TAG, "Gặp lỗi rồi 1: %s", esp_err_to_name(err));
         return err;
     }
 
@@ -725,4 +724,21 @@ esp_err_t pn532_in_auto_poll(pn532_io_handle_t io_handle,
     }
 
     return ESP_OK;
+}
+
+esp_err_t pn532_power_down(pn532_io_handle_t io_handle)
+{
+    if (io_handle == NULL || io_handle->driver_data == NULL)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    pn532_packetbuffer[0] = PN532_COMMAND_POWERDOWN;
+    pn532_packetbuffer[1] = 0x80;
+    pn532_packetbuffer[2] = 0x00;
+
+#ifdef CONFIG_PN532DEBUG
+    ESP_LOGI(TAG, "Sending PowerDown command...");
+#endif
+    return pn532_send_command_wait_ack(io_handle, pn532_packetbuffer, 3, PN532_WRITE_TIMEOUT);
 }

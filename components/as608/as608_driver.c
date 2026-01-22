@@ -15,7 +15,7 @@
 #include "esp_sleep.h"
 #include "esp_pm.h"
 
-#define DEBUG_AS608 1
+// #define DEBUG_AS608 1
 
 static const char *TAG = "AS608";
 
