@@ -18,20 +18,27 @@
 #include "rom/ets_sys.h"
 #include "esp_system.h"
 #include <time.h>
+#include "bsp_data_spi_bus.h"
 
 typedef struct
 {
     GIF_name gif_name;
-    IMAGE_ADDRESS image_name;
+    IMAGE image_name;
 } display_t;
+
+extern bool interrupt;
+
+bool has_new_request();
 
 void task_manager();
 
 typedef struct
 {
-    char student_id[32];
+    char student_id[8];
     char name[64];
     char class[32];
+    char dob[16];
+    char gender[10];
 } app_user_t;
 
 typedef struct

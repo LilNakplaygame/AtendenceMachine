@@ -96,3 +96,9 @@ esp_err_t Sheet_PostNewAction(bool (*post)(char *));
  * @return ESP_OK nếu thực hiện thành công
  */
 esp_err_t Sheet_PostNewLog(bool (*post)(char *));
+
+esp_err_t Sheet_List_Begin(void);
+
+esp_err_t Sheet_List_Next(Student_Sheet_Object_t *out_student);
+
+void Sheet_List_End(void);

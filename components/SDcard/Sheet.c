@@ -17,6 +17,8 @@ const size_t STU_SIZE = sizeof(Student_Sheet_Object_t);
 const size_t ACT_SIZE = sizeof(Action_Log_Object_t);
 const size_t LOG_SIZE = sizeof(Log_Sheet_Object_t);
 
+static FILE *f_iterator = NULL;
+
 esp_err_t Sheet_ClearAll()
 {
     unlink(STUDENT_SHEET_PATH);
@@ -42,6 +44,7 @@ esp_err_t Sheet_Enroll(Student_Sheet_Object_t *student)
     act.action_type = ENROLL_ACTION;
     act.student_data = *student;
     fwrite(&act, ACT_SIZE, 1, f_act);
+    ESP_LOGE(TAG, "Enroll success!");
     fclose(f_act);
 
     return ESP_OK;
@@ -314,5 +317,40 @@ esp_err_t Sheet_PostNewLog(bool (*post)(char *))
     else
     {
         return ESP_FAIL;
+    }
+}
+
+esp_err_t Sheet_List_Begin(void)
+{
+    if (f_iterator != NULL)
+        fclose(f_iterator);
+
+    f_iterator = fopen(STUDENT_SHEET_PATH, "rb");
+    if (f_iterator == NULL)
+    {
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+esp_err_t Sheet_List_Next(Student_Sheet_Object_t *out_student)
+{
+    if (f_iterator == NULL)
+        return ESP_FAIL;
+
+    if (fread(out_student, STU_SIZE, 1, f_iterator) == 1)
+    {
+        return ESP_OK;
+    }
+
+    return ESP_FAIL;
+}
+
+void Sheet_List_End(void)
+{
+    if (f_iterator != NULL)
+    {
+        fclose(f_iterator);
+        f_iterator = NULL;
     }
 }
