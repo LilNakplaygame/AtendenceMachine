@@ -31,12 +31,10 @@ esp_err_t nfc_service_check_card(nfc_tag_info_t *out_tag, uint32_t timeout_ms)
 {
     esp_err_t ret = nfc_driver_autopoll(out_tag, timeout_ms);
 
-    // 2. Xử lý kết quả
     if (ret == ESP_OK)
     {
         ESP_LOGD(TAG, "Card found. SAK: 0x%02X", out_tag->sak);
 
-        // Kiểm tra đúng loại thẻ Mifare 1K không
         if (_is_mifare_1k(out_tag->sak) && out_tag->uid_len > 0)
         {
             ESP_LOGI(TAG, "Enroll: Valid Mifare 1K detected!");
@@ -46,7 +44,7 @@ esp_err_t nfc_service_check_card(nfc_tag_info_t *out_tag, uint32_t timeout_ms)
         else
         {
             ESP_LOGW(TAG, "Ignored non-Mifare 1K card (SAK: 0x%02X)", out_tag->sak);
-            return ESP_ERR_INVALID_ARG; // -> Có thẻ nhưng sai loại
+            return ESP_ERR_INVALID_ARG;
         }
     }
 
@@ -87,4 +85,14 @@ esp_err_t nfc_service_verify_and_read(nfc_tag_info_t *tag, uint8_t block, uint8_
     }
 
     return err;
+}
+
+esp_err_t nfc_service_sleep(void)
+{
+    return nfc_driver_sleep();
+}
+
+esp_err_t nfc_service_wake(void)
+{
+    return nfc_driver_wake();
 }

@@ -5,50 +5,49 @@
 #include "app_defs.h"
 #include <stdint.h>
 
-// --- Data Structures ---
+#include <string.h>
+#include "TFT.h"
+#include "W25Q.h"
+#include "SDcard.h"
+#include "audio.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_task_wdt.h"
+#include "esp_log.h"
+#include "time.h"
+#include "rom/ets_sys.h"
+#include "esp_system.h"
+#include <time.h>
 
-// Thông tin người dùng (Dùng chung cho Register và Update)
 typedef struct
 {
-    char student_id[32]; // ID định danh chính
-    char name[64];       // Họ tên
-    char class[32];      // Lớp/Phòng ban
+    GIF_name gif_name;
+    IMAGE_ADDRESS image_name;
+} display_t;
+
+void task_manager();
+
+typedef struct
+{
+    char student_id[32];
+    char name[64];
+    char class[32];
 } app_user_t;
 
-// Kết quả trả về sau khi đăng ký
 typedef struct
 {
-    uint16_t finger_id; // ID vân tay (nếu có)
-    char card_uid[24];  // UID thẻ (nếu có)
+    uint16_t finger_id;
+    char card_uid[24];
 } app_res_t;
 
-// --- Public API ---
-
-/**
- * @brief Khởi động toàn bộ ứng dụng (Wifi, Sensor, Web, Sync...)
- */
 esp_err_t app_init(void);
 
-/**
- * @brief Quy trình đăng ký người dùng mới (Vân tay -> Thẻ -> Server)
- * @param info Thông tin người dùng
- * @param out_res Kết quả trả về
- */
 esp_err_t app_user_enroll(const app_user_t *info, app_res_t *out_res);
 
-/**
- * @brief Xóa người dùng (Xóa vân tay máy + Gọi Server xóa DB)
- */
 esp_err_t app_user_delete(const char *mssv, int finger_id);
 
-/**
- * @brief Cập nhật thông tin người dùng lên Server
- */
 esp_err_t app_user_update(const app_user_t *info);
 
-/**
- * @brief Lấy danh sách user (JSON) từ Server để hiển thị Web
- */
 esp_err_t app_user_list(char *buffer, size_t max_len);
 
-#endif // APP_H
+#endif

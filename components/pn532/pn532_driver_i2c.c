@@ -128,7 +128,7 @@ esp_err_t pn532_init_io(pn532_io_handle_t io_handle)
     i2c_device_config_t dev_cfg;
     dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     dev_cfg.device_address = PN532_I2C_RAW_ADDRESS; // 7-bit address without RW flag
-    dev_cfg.scl_speed_hz = 100000;
+    dev_cfg.scl_speed_hz = 400000;
     dev_cfg.scl_wait_us = 200000;
 
     if (i2c_master_bus_add_device(driver_config->i2c_bus_handle, &dev_cfg, &driver_config->i2c_dev_handle) != ESP_OK)
@@ -248,4 +248,29 @@ esp_err_t pn532_write(pn532_io_handle_t io_handle, const uint8_t *write_buffer, 
     driver_config->frame_buffer[write_size + 1] = 0;
 
     return i2c_master_transmit(driver_config->i2c_dev_handle, driver_config->frame_buffer, write_size + 2, xfer_timeout_ms);
+}
+
+esp_err_t pn532_wake_up(pn532_io_handle_t io_handle)
+{
+    if (io_handle == NULL || io_handle->driver_data == NULL)
+        return ESP_ERR_INVALID_ARG;
+
+    pn532_i2c_driver_config *driver_config =
+        (pn532_i2c_driver_config *)io_handle->driver_data;
+
+    /*
+     * i2c_master_probe():
+     * - Gửi START + address
+     * - Đúng chuẩn wake-up PN532 từ Soft Power Down
+     */
+    esp_err_t err = i2c_master_probe(
+        driver_config->i2c_bus_handle,
+        PN532_I2C_RAW_ADDRESS,
+        10 // timeout ms
+    );
+
+    /* Datasheet: PN532 wake-up ~1–2 ms */
+    vTaskDelay(pdMS_TO_TICKS(2));
+
+    return err;
 }

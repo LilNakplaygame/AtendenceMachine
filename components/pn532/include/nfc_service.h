@@ -25,7 +25,8 @@ extern "C"
      * @brief Wrapper đơn giản để xác thực và đọc thẻ trong 1 bước (cho chấm công)
      */
     esp_err_t nfc_service_verify_and_read(nfc_tag_info_t *tag, uint8_t block, uint8_t *key, uint8_t *out_data);
-
+    esp_err_t nfc_service_sleep(void);
+    esp_err_t nfc_service_wake(void);
 #ifdef __cplusplus
 }
 #endif

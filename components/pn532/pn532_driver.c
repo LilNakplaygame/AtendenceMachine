@@ -311,7 +311,6 @@ esp_err_t pn532_wait_ready(pn532_io_handle_t io_handle, int32_t timeout)
         {
             err = pn532_poll_ready(io_handle, timeout);
         }
-        ESP_LOGE(TAG, "Gặp lỗi rồi 1 : %s", esp_err_to_name(err));
         return err;
     }
 
@@ -330,7 +329,6 @@ esp_err_t pn532_wait_ready(pn532_io_handle_t io_handle, int32_t timeout)
     {
         return ESP_OK;
     }
-
     return ESP_FAIL;
 #else
     uint16_t timer = 0;
@@ -455,4 +453,90 @@ esp_err_t pn532_read_ack(pn532_io_handle_t io_handle)
     }
 
     return ESP_OK;
+}
+
+esp_err_t pn532_hard_power_down(pn532_io_handle_t io_handle)
+{
+    if (io_handle == NULL)
+        return ESP_ERR_INVALID_ARG;
+    if (io_handle->reset == GPIO_NUM_NC)
+        return ESP_ERR_NOT_SUPPORTED;
+
+    ESP_LOGD(TAG, "PN532 Hard Power Down (RST Low)");
+
+    gpio_set_level(io_handle->reset, 0);
+
+    io_handle->isSAMConfigDone = false;
+
+    vTaskDelay(pdMS_TO_TICKS(2));
+
+    return ESP_OK;
+}
+
+esp_err_t pn532_hard_wake_up(pn532_io_handle_t io_handle)
+{
+    if (io_handle == NULL)
+        return ESP_ERR_INVALID_ARG;
+    if (io_handle->reset == GPIO_NUM_NC)
+        return ESP_ERR_NOT_SUPPORTED;
+
+    ESP_LOGD(TAG, "PN532 Hard Wake Up (RST High)");
+
+    // 1. Kéo chân Reset lên cao
+    gpio_set_level(io_handle->reset, 1);
+
+    // 2. Chờ khởi động (Tăng lên 100ms để loại trừ mọi khả năng nguồn yếu/khởi động chậm)
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    // -----------------------------------------------------------
+    // BƯỚC MỚI: GỬI "MỒI" ĐÁNH THỨC GIAO TIẾP I2C
+    // -----------------------------------------------------------
+    // Sau khi reset, PN532 cần nhận 1 tín hiệu trên bus I2C để kích hoạt giao tiếp.
+    // Nếu gửi SAM_config ngay, nó thường bị nuốt mất byte đầu tiên -> Lỗi.
+    // Ta gọi hàm soft wake (gửi dummy 0x00) một lần ở đây.
+
+    // Nếu bạn đã có hàm pn532_wake_up (soft) trong driver, hãy gọi nó:
+    // pn532_wake_up(io_handle);
+
+    // Nếu chưa có, hoặc để chắc ăn, ta gửi thủ công một lệnh GetFirmwareVersion (hoặc dummy)
+    // Mục đích: Hy sinh lệnh này để I2C của PN532 tỉnh ngủ.
+    uint8_t dummy_cmd[] = {0x02}; // GetFirmwareVersion
+    pn532_write_command(io_handle, dummy_cmd, sizeof(dummy_cmd), 20);
+
+    // Chờ xíu sau cú "mồi"
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    // 3. Xóa sạch Queue (Quan trọng: Xóa SAU khi gửi mồi, vì mồi có thể sinh ra IRQ rác)
+#ifdef CONFIG_ENABLE_IRQ_ISR
+    if (io_handle->IRQQueue != NULL)
+    {
+        xQueueReset(io_handle->IRQQueue);
+    }
+#endif
+
+    // 4. Cấu hình SAM (Bây giờ mới là lệnh thật)
+    ESP_LOGD(TAG, "Configuring SAM...");
+    esp_err_t err = pn532_SAM_config(io_handle);
+
+    if (err == ESP_OK)
+    {
+        io_handle->isSAMConfigDone = true;
+        // ESP_LOGI(TAG, "Wake up Success");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Wake up failed: %s. Retrying...", esp_err_to_name(err));
+
+        // Retry logic: Nếu config lỗi, thử lại 1 lần nữa
+        vTaskDelay(pdMS_TO_TICKS(50));
+#ifdef CONFIG_ENABLE_IRQ_ISR
+        if (io_handle->IRQQueue != NULL)
+            xQueueReset(io_handle->IRQQueue);
+#endif
+        err = pn532_SAM_config(io_handle);
+        if (err == ESP_OK)
+            io_handle->isSAMConfigDone = true;
+    }
+
+    return err;
 }

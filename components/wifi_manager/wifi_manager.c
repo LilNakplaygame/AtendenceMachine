@@ -422,11 +422,11 @@ void wifi_manager_release(void)
     if (s_wifi_mutex == NULL)
         return;
 
-    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY); // Khóa lại
+    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
 
     if (s_wifi_user_count > 0)
     {
-        s_wifi_user_count--; // Giảm số lượng người dùng
+        s_wifi_user_count--;
     }
 
     if (s_wifi_user_count == 0)
