@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include "TFT.h"
-#include "task_manager.h"
+#include "app.h"
 
 #define CHUNK_SIZE MAX_SPI_CHUNK_SIZE / 2 // Đảm bảo phù hơp vói dung lượng bus
 #define CHUNK_WIDTH 320

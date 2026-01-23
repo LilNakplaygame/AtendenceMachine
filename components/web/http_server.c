@@ -400,6 +400,22 @@ static esp_err_t members_enroll_handler(httpd_req_t *req)
     if ((item = cJSON_GetObjectItem(root, "class")))
         strncpy(user_info.class, item->valuestring, sizeof(user_info.class) - 1);
 
+    if ((item = cJSON_GetObjectItem(root, "dob")))
+    {
+        if (item->valuestring != NULL)
+        {
+            strncpy(user_info.dob, item->valuestring, sizeof(user_info.dob) - 1);
+        }
+    }
+
+    if ((item = cJSON_GetObjectItem(root, "gender")))
+    {
+        if (item->valuestring != NULL)
+        {
+            strncpy(user_info.gender, item->valuestring, sizeof(user_info.gender) - 1);
+        }
+    }
+
     cJSON_Delete(root);
 
     if (user_info.student_id[0] == '\0')
@@ -413,7 +429,6 @@ static esp_err_t members_enroll_handler(httpd_req_t *req)
     if (err == ESP_OK)
     {
         ESP_LOGI(TAG, "Enroll HTTP success. New Finger ID: %d", result.finger_id);
-
         return send_json_status(req, true, NULL);
     }
     else

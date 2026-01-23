@@ -120,6 +120,7 @@ p a:hover {
 input[type=text],
 input[type=number],
 input[type=password],
+input[type=date],
 select {
   width: 50%;
   padding: 12px 20px;
@@ -136,15 +137,22 @@ select {
   text-align: left;
 }
 
+/* Sửa lại đoạn này để gom cả Label, Input và Select vào chung 1 style */
 .form-wifi label,
-.form-wifi input {
-  display: block;
-  margin: 20px 0;
-}
-
 .form-wifi input,
 .form-wifi select {
+  display: block;
+  margin: 20px 0;
   width: 100%;
+  box-sizing: border-box;
+  /* Quan trọng: giúp ô không bị thò thụt */
+}
+
+/* Đảm bảo font chữ và chiều cao của Select khớp với Input */
+.form-wifi select {
+  height: 45px;
+  /* Chiều cao cố định để bằng với ô input text */
+  background-color: #fff;
 }
 
 .value {
@@ -605,7 +613,6 @@ input:checked+.slider:before {
   border-bottom: 2px solid #034078;
 }
 
-/* Cho effect mượt hơn chút */
 .table-members tr {
   transition: background-color 0.2s ease, border-color 0.2s ease;
 }
@@ -651,7 +658,6 @@ input[readonly] {
   cursor: pointer;
 }
 
-/* Form trong trang Settings */
 .form-settings label {
   font-size: 1.2rem;
 
@@ -659,11 +665,9 @@ input[readonly] {
 
 .form-settings input[type=password] {
   font-size: 1.2rem;
-  /* chữ trong ô nhập to hơn */
   padding: 12px 20px;
 }
 
-/* Nút Enroll / List / Sync trong tab Members */
 .actions a,
 .actions button {
   background-color: #034078;
@@ -672,7 +676,6 @@ input[readonly] {
   border: none;
 }
 
-/* Màu khi hover */
 .actions a:hover,
 .actions button:hover {
   background-color: #1282A2;
@@ -680,11 +683,9 @@ input[readonly] {
 
 .deep-sleep-wrap {
   margin-top: 80px;
-  /* thử 60, thấy chưa đủ thì tăng 80 */
   text-align: center;
 }
 
-/* Nút nhỏ, không full width, đỏ đậm */
 .btn-deep-sleep {
   display: inline-block;
   padding: 10px 20px;
@@ -701,5 +702,4 @@ input[readonly] {
 
 .btn-deep-sleep:hover {
   background-color: #7f1d1d;
-  /* đậm hơn khi hover */
 }

@@ -482,31 +482,10 @@ esp_err_t pn532_hard_wake_up(pn532_io_handle_t io_handle)
 
     ESP_LOGD(TAG, "PN532 Hard Wake Up (RST High)");
 
-    // 1. Kéo chân Reset lên cao
     gpio_set_level(io_handle->reset, 1);
 
-    // 2. Chờ khởi động (Tăng lên 100ms để loại trừ mọi khả năng nguồn yếu/khởi động chậm)
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(50));
 
-    // -----------------------------------------------------------
-    // BƯỚC MỚI: GỬI "MỒI" ĐÁNH THỨC GIAO TIẾP I2C
-    // -----------------------------------------------------------
-    // Sau khi reset, PN532 cần nhận 1 tín hiệu trên bus I2C để kích hoạt giao tiếp.
-    // Nếu gửi SAM_config ngay, nó thường bị nuốt mất byte đầu tiên -> Lỗi.
-    // Ta gọi hàm soft wake (gửi dummy 0x00) một lần ở đây.
-
-    // Nếu bạn đã có hàm pn532_wake_up (soft) trong driver, hãy gọi nó:
-    // pn532_wake_up(io_handle);
-
-    // Nếu chưa có, hoặc để chắc ăn, ta gửi thủ công một lệnh GetFirmwareVersion (hoặc dummy)
-    // Mục đích: Hy sinh lệnh này để I2C của PN532 tỉnh ngủ.
-    uint8_t dummy_cmd[] = {0x02}; // GetFirmwareVersion
-    pn532_write_command(io_handle, dummy_cmd, sizeof(dummy_cmd), 20);
-
-    // Chờ xíu sau cú "mồi"
-    vTaskDelay(pdMS_TO_TICKS(10));
-
-    // 3. Xóa sạch Queue (Quan trọng: Xóa SAU khi gửi mồi, vì mồi có thể sinh ra IRQ rác)
 #ifdef CONFIG_ENABLE_IRQ_ISR
     if (io_handle->IRQQueue != NULL)
     {
@@ -514,28 +493,24 @@ esp_err_t pn532_hard_wake_up(pn532_io_handle_t io_handle)
     }
 #endif
 
-    // 4. Cấu hình SAM (Bây giờ mới là lệnh thật)
     ESP_LOGD(TAG, "Configuring SAM...");
     esp_err_t err = pn532_SAM_config(io_handle);
 
     if (err == ESP_OK)
     {
         io_handle->isSAMConfigDone = true;
-        // ESP_LOGI(TAG, "Wake up Success");
+        ESP_LOGD(TAG, "Wake up & Config Success");
     }
     else
     {
-        ESP_LOGE(TAG, "Wake up failed: %s. Retrying...", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Wake up failed at SAM Config: %s", esp_err_to_name(err));
 
-        // Retry logic: Nếu config lỗi, thử lại 1 lần nữa
-        vTaskDelay(pdMS_TO_TICKS(50));
 #ifdef CONFIG_ENABLE_IRQ_ISR
         if (io_handle->IRQQueue != NULL)
+        {
             xQueueReset(io_handle->IRQQueue);
+        }
 #endif
-        err = pn532_SAM_config(io_handle);
-        if (err == ESP_OK)
-            io_handle->isSAMConfigDone = true;
     }
 
     return err;

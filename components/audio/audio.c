@@ -1,4 +1,5 @@
 #include "audio.h"
+#include <string.h>
 
 #define SAMPLE_RATE 16000
 

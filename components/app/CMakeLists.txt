@@ -21,8 +21,8 @@ idf_component_register(
         wifi_station 
         SDcard
         PNG_converter 
-        http_cli 
         audio 
         W25Q 
         esp_driver_dac
+        bsp_data_spi_bus
 )

@@ -3,6 +3,7 @@
 #include "cJSON.h"
 #include "http_client_.h"
 #include "esp_log.h"
+#include <string.h>
 
 #define MAX_JSON_SIZE 2048
 #define MAX_CONTENT_SIZE 256
