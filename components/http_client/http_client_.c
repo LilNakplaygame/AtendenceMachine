@@ -362,7 +362,7 @@ static esp_err_t http_client_post_and_save_to_sdcard(const char *post_data, cons
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
     esp_http_client_set_header(client, "Content-Type", "application/json");
-    esp_http_client_set_header(client, "api_key", "7TO66irKB9zBIGAjaH2L34zsjLA4jTyg");
+    esp_http_client_set_header(client, "api_key", "mTFyfbQL3071Mwng14r7AyrNf033UVfN"); // 7TO66irKB9zBIGAjaH2L34zsjLA4jTyg
     esp_http_client_set_header(client, "voice", "banmai");
     esp_http_client_set_header(client, "speed", "0");
     esp_http_client_set_header(client, "format", "wav");
@@ -416,7 +416,7 @@ esp_err_t http_client_promt_content(char *post_data, char *JSON_response)
                           HTTP_METHOD_POST, &ctx);
     esp_http_client_handle_t client = esp_http_client_init(&config);
     esp_http_client_set_header(client, "Content-Type", "application/json");
-    esp_http_client_set_header(client, "x-goog-api-key", "AIzaSyCH6ODfK7J3mSo2zg3k8Mn8UIPrw_jWoF0");
+    esp_http_client_set_header(client, "x-goog-api-key", "AIzaSyBRr__ItUSPhwHpCYJvtkIdRiAZfdVT5-M");
     esp_http_client_set_post_field(client, post_data, strlen(post_data));
 
     esp_err_t err = esp_http_client_perform(client);

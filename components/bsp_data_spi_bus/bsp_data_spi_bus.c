@@ -17,7 +17,7 @@ const GIF_infor GIF_infor_array[GIF_NUM] = {
     {.addr = 0x344000, .n_frame = 5, .audio_path = "/sdcard/83.WAV"}};
 
 const IMAGE_infor image_path_array[IMAGE_NUM] = {
-    {.image_path = "/sdcard/image/access.bin", .audio_path = "AC.WAV"},
+    {.image_path = "/sdcard/image/access.bin", .audio_path = "/sdcard/AC.WAV"},
     {.image_path = "/sdcard/image/deny.bin", .audio_path = ""},
     {.image_path = "/sdcard/image/register.bin", .audio_path = ""},
     {.image_path = "/sdcard/image/finger.bin", .audio_path = ""},

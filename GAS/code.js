@@ -2,15 +2,19 @@ const SHEET_ID = "1oZqDZL-zgtxDX7aIFAT--R2hbxfWEX9K4d2if8oW1bo";
 const STUDENTS_SHEET = "Students";
 const LOG_SHEET = "Attendance_Log";
 
+// Hàm chuyển đổi dữ liệu ô sang chuỗi (tránh lỗi null/undefined)
 function cellToString(v) {
+  if (v instanceof Date) {
+    // Nếu đọc ra là ngày tháng, trả về format dd/MM/yyyy
+    return Utilities.formatDate(v, "GMT+7", "dd/MM/yyyy");
+  }
   return (v === null || v === undefined) ? "" : String(v).trim();
 }
 
 function autoResizeCols_(sheet) {
   try {
-    sheet.autoResizeColumns(1, 5);
-  } catch (e) {
-  }
+    sheet.autoResizeColumns(1, 7);
+  } catch (e) { }
 }
 
 function doPost(e) {
@@ -26,10 +30,7 @@ function doPost(e) {
       if (action === "update") return handleUpdate(body, shStu);
       if (action === "log") return handleLog(body, shLog);
     }
-
-    // Backward-compat: nếu gửi mảng -> batch search + log
     return handleLog(body, shLog);
-
   } catch (error) {
     return jsonOut_({ result: "error", message: error.message });
   }
@@ -45,27 +46,28 @@ function doGet(e) {
 }
 
 /****************************
- *  HANDLERS
+ * HANDLERS
  ****************************/
 
-// 1) LIST: trả về danh sách sinh viên (KHÔNG còn status)
+// 1) LIST
 function handleList(shStu) {
   const last = shStu.getLastRow();
   if (last < 2) return jsonOut_([]);
 
-  const data = shStu.getRange(2, 1, last - 1, 5).getValues();
+  const data = shStu.getRange(2, 1, last - 1, 7).getValues();
   const out = data.map(r => ({
     mssv: cellToString(r[0]),
     name: cellToString(r[1]),
     class: cellToString(r[2]),
-    finger_id: cellToString(r[3]),  // giữ được "0"
+    finger_id: cellToString(r[3]),
     rfid_uid: cellToString(r[4]),
+    birthday: cellToString(r[5]),
+    gender: cellToString(r[6]),
   }));
   return jsonOut_(out);
 }
 
-
-// 2) ENROLL: thêm/cập nhật sinh viên (KHÔNG ghi status)
+// 2) ENROLL
 function handleEnroll(body, shStu) {
   try {
     const mssv = (body.mssv || "").trim();
@@ -73,30 +75,33 @@ function handleEnroll(body, shStu) {
     const clazz = (body.clazz || body.class || "").trim();
     const finger_id = body.finger_id;
     const rfid_uid = (body.rfid_uid || "").trim();
+    const birthdayVal = formatDateStr_(body.birthday);
+    const genderVal = parseGender_(body.ismale);
 
     if (!mssv || !fullname || !clazz || finger_id === undefined) {
-      return jsonOut_({
-        result: "error",
-        message: "Missing required fields: mssv, fullname/name, class/clazz, finger_id"
-      });
+      return jsonOut_({ result: "error", message: "Missing fields" });
     }
 
     const lock = LockService.getScriptLock();
     lock.tryLock(5000);
     try {
-      const last = shStu.getLastRow();
+      // const last = shStu.getLastRow();
 
-      // Thêm mới: 5 cột
-      shStu.getRange(shStu.getLastRow() + 1, 1, 1, 5)
-        .setValues([[mssv, fullname, clazz, finger_id, rfid_uid]]);
+      // if (last >= 2) {
+      //   const rows = shStu.getRange(2, 1, last - 1, 7).getValues();
+      //   for (let i = 0; i < rows.length; i++) {
+      //     const rowMssv = String(rows[i][0] || "").trim();
+      //     if (rowMssv === mssv) {
+      //       shStu.getRange(2 + i, 2, 1, 6)
+      //            .setValues([[fullname, clazz, finger_id, rfid_uid, birthdayVal, genderVal]]);
 
-      return jsonOut_({
-        result: "success",
-        message: "Student enrolled successfully",
-        mssv,
-        finger_id,
-        rfid_uid
-      });
+      //       return jsonOut_({ result: "success", message: "Student updated", mssv });
+      //     }
+      //   }
+      // }
+
+      shStu.appendRow([mssv, fullname, clazz, finger_id, rfid_uid, birthdayVal, genderVal]);
+      return jsonOut_({ result: "success", message: "Student enrolled", mssv });
 
     } finally {
       autoResizeCols_(shStu);
@@ -107,59 +112,38 @@ function handleEnroll(body, shStu) {
   }
 }
 
-// 3) DELETE: xoá một dòng theo mssv hoặc finger_id (giữ nguyên logic, chỉ đọc 5 cột)
+// 3) DELETE
 function handleDelete(body, shStu) {
   try {
     const mssv = (body.mssv || "").trim();
     const finger_id = (body.finger_id ?? "").toString().trim();
-    if (!mssv && !finger_id) {
-      return jsonOut_({ result: "error", message: "Missing identifier: require mssv or finger_id" });
-    }
+    if (!mssv && !finger_id) return jsonOut_({ result: "error", message: "Missing id" });
 
     const lock = LockService.getScriptLock();
     lock.tryLock(5000);
     try {
       const last = shStu.getLastRow();
-      if (last < 2) return jsonOut_({ result: "error", message: "Students sheet is empty" });
+      if (last < 2) return jsonOut_({ result: "error", message: "Empty sheet" });
 
-      // Đọc 5 cột
-      const data = shStu.getRange(2, 1, last - 1, 5).getValues();
+      const data = shStu.getRange(2, 1, last - 1, 7).getValues();
       let targetRow = -1;
-      let matched = null;
 
       for (let i = 0; i < data.length; i++) {
-        const row = data[i];
-        const rowMssv = String(row[0] || "").trim();
-        const rowFinger = String(row[3] || "").trim();
-
+        const rowMssv = String(data[i][0] || "").trim();
+        const rowFinger = String(data[i][3] || "").trim();
         const mssvOk = mssv ? (rowMssv === mssv) : true;
         const fingerOk = finger_id ? (rowFinger === finger_id) : true;
 
         if (mssvOk && fingerOk) {
           targetRow = 2 + i;
-          matched = { mssv: rowMssv, finger_id: rowFinger };
           break;
         }
       }
 
-      if (targetRow === -1) {
-        return jsonOut_({ result: "error", message: "Student not found" });
-      }
-
-      if (mssv && finger_id) {
-        if (matched.mssv !== mssv || matched.finger_id !== finger_id) {
-          return jsonOut_({ result: "error", message: "mssv and finger_id do not match the same row" });
-        }
-      }
+      if (targetRow === -1) return jsonOut_({ result: "error", message: "Not found" });
 
       shStu.deleteRow(targetRow);
-      return jsonOut_({
-        result: "success",
-        message: "Student deleted",
-        mssv: matched.mssv,
-        finger_id: matched.finger_id
-      });
-
+      return jsonOut_({ result: "success", message: "Deleted" });
     } finally {
       autoResizeCols_(shStu);
       lock.releaseLock();
@@ -168,33 +152,27 @@ function handleDelete(body, shStu) {
     return jsonOut_({ result: "error", message: "Delete error: " + err.message });
   }
 }
+
+// 4) UPDATE
 function handleUpdate(body, shStu) {
   try {
     const mssv = (body.mssv || "").trim();
     const fullname = (body.fullname || body.name || "").trim();
     const clazz = (body.clazz || body.class || "").trim();
-
-    const finger_id = (body.finger_id !== undefined && body.finger_id !== null)
-      ? String(body.finger_id).trim()
-      : "";
+    const finger_id = (body.finger_id !== undefined && body.finger_id !== null) ? String(body.finger_id).trim() : "";
     const rfid_uid = (body.rfid_uid || "").trim();
+    const birthdayVal = formatDateStr_(body.birthday);
+    const genderVal = parseGender_(body.ismale);
 
-    if (!mssv) {
-      return jsonOut_({
-        result: "error",
-        message: "Missing required field: mssv"
-      });
-    }
+    if (!mssv) return jsonOut_({ result: "error", message: "Missing mssv" });
 
     const lock = LockService.getScriptLock();
     lock.tryLock(5000);
 
     try {
       const last = shStu.getLastRow();
-
       if (last >= 2) {
         const listMssv = shStu.getRange(2, 1, last - 1, 1).getValues();
-
         for (let i = listMssv.length - 1; i >= 0; i--) {
           const currentMssv = String(listMssv[i][0] || "").trim();
           if (currentMssv === mssv) {
@@ -203,61 +181,43 @@ function handleUpdate(body, shStu) {
           }
         }
       }
-      shStu.appendRow([mssv, fullname, clazz, finger_id, rfid_uid]);
-
-      return jsonOut_({
-        result: "success",
-        message: "Student overwritten successfully",
-        mssv,
-        fullname,
-        clazz,
-        finger_id,
-        rfid_uid
-      });
+      shStu.appendRow([mssv, fullname, clazz, finger_id, rfid_uid, birthdayVal, genderVal]);
+      return jsonOut_({ result: "success", message: "Overwritten", mssv });
 
     } finally {
       autoResizeCols_(shStu);
       lock.releaseLock();
     }
-
   } catch (err) {
-    return jsonOut_({
-      result: "error",
-      message: "Update error: " + err.message
-    });
+    return jsonOut_({ result: "error", message: "Update error: " + err.message });
   }
 }
 
+// 5) LOG
 function handleLog(body, shLog) {
   try {
-    // Có thể nhận 1 object hoặc array
     const items = Array.isArray(body) ? body : [body];
     const rows = [];
     const lock = LockService.getScriptLock();
     lock.tryLock(5000);
     try {
       for (const item of items) {
-        // ===== 2) Chuẩn hóa timestamp =====
         let ts = null;
-
-        // Format mới: field "time" là epoch (seconds hoặc ms)
-        if (item.time !== undefined && item.time !== null && item.time !== "") {
+        if (item.time) {
           const tNum = Number(item.time);
-          if (!isNaN(tNum)) {
-            ts = new Date(tNum < 1e12 ? tNum * 1000 : tNum); // <1e12 → giây, else ms
-          }
+          if (!isNaN(tNum)) ts = new Date(tNum < 1e12 ? tNum * 1000 : tNum);
         }
-
-        // Fallback: nếu không có "time" thì dùng "timestamp" (string) hoặc now
         if (!ts) {
           const tsInput = (item.timestamp || "");
-          ts = tsInput ? parseDataLoose_(tsInput) : new Date();
+          ts = tsInput ? new Date(tsInput) : new Date();
         }
+        // Format timestamp đẹp cho Log luôn
+        const tsStr = Utilities.formatDate(ts, "GMT+7", "yyyy-MM-dd HH:mm:ss");
 
         const mssv = String(item.mssv || item.student_id || "").trim();
-        const name = String(item.name || item.name || "").trim();
-        // ===== 4) Ghi vào Attendance_Log: timestamp, mssv, name, finger_id, rfid_uid =====
-        rows.push([ts, mssv, name]);
+        const name = String(item.name || item.fullname || "").trim();
+
+        rows.push([tsStr, mssv, name]);
       }
 
       if (rows.length > 0) {
@@ -267,43 +227,59 @@ function handleLog(body, shLog) {
     } finally {
       lock.releaseLock();
     }
-
     return jsonOut_({ result: "success", appended: rows.length });
   } catch (err) {
-    return jsonOut_({ result: "error", message: "Search error: " + err.message });
+    return jsonOut_({ result: "error", message: "Log error: " + err.message });
   }
 }
 
-
-
 /****************************
- *  UTILITIES
+ * UTILITIES
  ****************************/
+
 function ensureSheetsAndHeaders_() {
   const ss = SpreadsheetApp.openById(SHEET_ID);
   const shStu = ss.getSheetByName(STUDENTS_SHEET) || ss.insertSheet(STUDENTS_SHEET);
   const shLog = ss.getSheetByName(LOG_SHEET) || ss.insertSheet(LOG_SHEET);
 
-  // Students: giờ CHUẨN chỉ 5 cột
   if (shStu.getLastRow() === 0) {
-    shStu.getRange(1, 1, 1, 5)
-      .setValues([["mssv", "name", "class", "finger_id", "rfid_uid"]]);
+    shStu.getRange(1, 1, 1, 7)
+      .setValues([["mssv", "name", "class", "finger_id", "rfid_uid", "birthday", "gender"]]);
+
+    shStu.getRange("F:G").setNumberFormat("@");
   }
 
   if (shLog.getLastRow() === 0) {
-    shLog.getRange(1, 1, 1, 5)
-      .setValues([["timestamp", "mssv", "name", "finger_id", "rfid_uid"]]);
-    shLog.getRange("A:A").setNumberFormat("yyyy-mm-dd hh:mm:ss");
+    shLog.getRange(1, 1, 1, 3).setValues([["timestamp", "mssv", "name"]]);
+    shLog.getRange("A:A").setNumberFormat("@"); // Set cột A là text để giữ format yyyy-mm-dd hh:mm:ss
   }
 
   return { shStu, shLog };
 }
 
-function parseDataLoose_(s) {
-  const str = String(s).trim();
-  const isoish = str.includes(" ") ? str.replace(" ", "T") : str;
-  const d = new Date(isoish);
-  return isNaN(d.getTime()) ? new Date() : d;
+function formatDateStr_(val) {
+  if (!val) return "";
+  let d = null;
+  const num = Number(val);
+
+  if (!isNaN(num) && num > 0) {
+    d = new Date(num < 1e12 ? num * 1000 : num);
+  } else {
+    d = new Date(val);
+  }
+
+  if (!d || isNaN(d.getTime())) return "";
+
+  // Quan trọng: Format cứng thành chuỗi theo GMT+7
+  return Utilities.formatDate(d, "GMT+7", "dd/MM/yyyy");
+}
+
+function parseGender_(val) {
+  if (val === undefined || val === null || val === "") return "";
+  const s = String(val).toLowerCase();
+  if (s === "1" || s === "true") return "Nam";
+  if (s === "0" || s === "false") return "Nữ";
+  return s;
 }
 
 function jsonOut_(obj) {

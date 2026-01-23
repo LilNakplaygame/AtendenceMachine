@@ -5,7 +5,7 @@
 #define SPEAKER_DOUT 25
 #define SPEAKER_BCLK 21
 #define SPEAKER_WS 22
-#define BUFFER_SIZE 2048
+#define BUFFER_SIZE 4096
 
 static const char *TAG = "SPEAKER";
 
@@ -48,6 +48,7 @@ esp_err_t Speaker_Init()
     }
     return err;
 }
+
 esp_err_t Speaker_Speak(const char *path)
 {
     FILE *file = fopen(path, "rb");
@@ -56,8 +57,21 @@ esp_err_t Speaker_Speak(const char *path)
         ESP_LOGE("AUDIO", "Failed to open file: %s", path);
         return ESP_FAIL;
     }
+    else
+    {
+        printf("%s\n", path);
+    }
     size_t chunk_written = 0;
+    gpio_set_level(17, 0);
     i2s_channel_enable(speaker_handle);
+    memset(buffer, 0, BUFFER_SIZE);
+    for (int i = 0; i < 5; i++)
+    {
+        i2s_channel_write(speaker_handle, buffer, BUFFER_SIZE, &chunk_written, portMAX_DELAY);
+    }
+    gpio_set_level(17, 1);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    bool is_first_chunk = true;
     while (true)
     {
         size_t read_size = fread(buffer, 1, BUFFER_SIZE, file);
@@ -65,12 +79,27 @@ esp_err_t Speaker_Speak(const char *path)
         {
             break;
         }
+        if (is_first_chunk)
+        {
+            int16_t *samples = (int16_t *)buffer;
+            int sample_count = read_size / 2;
+
+            for (int i = 0; i < sample_count; i++)
+            {
+                float fade_factor = (float)i / sample_count;
+                samples[i] = (int16_t)(samples[i] * fade_factor);
+            }
+            is_first_chunk = false;
+        }
         i2s_channel_write(speaker_handle, buffer, read_size, &chunk_written, portMAX_DELAY);
         vTaskDelay(1);
     }
 
     memset(buffer, 0, BUFFER_SIZE);
     i2s_channel_write(speaker_handle, buffer, BUFFER_SIZE, &chunk_written, portMAX_DELAY);
+
+    gpio_set_level(17, 0);
+    vTaskDelay(pdMS_TO_TICKS(10));
 
     i2s_channel_disable(speaker_handle);
     fclose(file);

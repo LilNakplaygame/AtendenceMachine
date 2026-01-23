@@ -15,8 +15,8 @@ bool interrupt = false;
 
 void Init()
 {
-    wifi_init_sta();
-    _http_client_init();
+    // wifi_init_sta();
+    // _http_client_init();
     TFT_Init();
     data_spi_bus_init();
     W25Q_init();
@@ -35,10 +35,10 @@ void send_task(void *pvParameters)
     display_t *display = (display_t *)malloc(sizeof(display_t));
     while (1)
     {
-        display->gif_name = GIF_HAPPYBIRTHDAY;
-        display->image_name = SUCCESS;
+        display->gif_name = GIF_20_11;
+        display->image_name = ACCESS;
         xQueueSend(QueuetoTFT, (void *)&display, portMAX_DELAY);
-        vTaskDelay(pdMS_TO_TICKS(15000));
+        vTaskDelay(pdMS_TO_TICKS(25000));
     }
     free(display);
 }
@@ -52,6 +52,7 @@ void TFT_task(void *pvParameters)
         interrupt = false;
         TFT_Unsleep();
         TFT_ShowImageFromSD(display->image_name);
+        Speaker_Speak(image_path_array[display->image_name].audio_path);
         TickType_t start_tick = xTaskGetTickCount();
         while (xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(2000))
         {
@@ -143,11 +144,15 @@ void task_manager()
 {
     Init();
     TFT_FillScreen(TFT_RED);
+    SDcard_list("/sdcard", 0);
     // prompt_content();
-    Test_Sheet();
-    test_log();
-    vTaskDelay(pdMS_TO_TICKS(5000));
+    // SDcard_list("/sdcard", 0);
+    // Test_Sheet();
+    // test_log();
+    vTaskDelay(pdMS_TO_TICKS(2000));
     ESP_LOGW("MAIN", "start main task");
+    TFT_ShowImageFromSD(SUCCESS);
+    // Speaker_Speak("/sdcard/TDD.wav");
     QueuetoSpeaker = xQueueCreate(1, sizeof(display_t *));
     QueuetoTFT = xQueueCreate(1, sizeof(display_t *));
     xTaskCreate(send_task, "send_task", 2048, NULL, 1, &send_task_handle);

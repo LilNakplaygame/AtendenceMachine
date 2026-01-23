@@ -9,8 +9,8 @@
 #include "esp_netif.h"
 #include "esp_sntp.h"
 
-#define WIFI_SSID "B4-1013"
-#define WIFI_PASS "10133122"
+#define WIFI_SSID "Ltan"
+#define WIFI_PASS "123123123"
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT BIT1
 #define MAX_RETRY 5
