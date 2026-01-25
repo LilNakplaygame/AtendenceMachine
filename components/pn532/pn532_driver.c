@@ -38,7 +38,6 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
 
     if (io_handle->reset != GPIO_NUM_NC)
     {
-        // configure Reset pin
         io_conf.intr_type = GPIO_INTR_DISABLE;
         io_conf.mode = GPIO_MODE_OUTPUT;
         io_conf.pin_bit_mask = ((1ULL) << io_handle->reset);
@@ -312,7 +311,6 @@ esp_err_t pn532_wait_ready(pn532_io_handle_t io_handle, int32_t timeout)
         {
             err = pn532_poll_ready(io_handle, timeout);
         }
-        ESP_LOGE(TAG, "Gặp lỗi rồi 1 : %s", esp_err_to_name(err));
         return err;
     }
 
@@ -331,8 +329,6 @@ esp_err_t pn532_wait_ready(pn532_io_handle_t io_handle, int32_t timeout)
     {
         return ESP_OK;
     }
-    ESP_LOGE(TAG, "Gặp lỗi rồi: %s", esp_err_to_name(res));
-
     return ESP_FAIL;
 #else
     uint16_t timer = 0;
@@ -457,4 +453,65 @@ esp_err_t pn532_read_ack(pn532_io_handle_t io_handle)
     }
 
     return ESP_OK;
+}
+
+esp_err_t pn532_hard_power_down(pn532_io_handle_t io_handle)
+{
+    if (io_handle == NULL)
+        return ESP_ERR_INVALID_ARG;
+    if (io_handle->reset == GPIO_NUM_NC)
+        return ESP_ERR_NOT_SUPPORTED;
+
+    ESP_LOGD(TAG, "PN532 Hard Power Down (RST Low)");
+
+    gpio_set_level(io_handle->reset, 0);
+
+    io_handle->isSAMConfigDone = false;
+
+    vTaskDelay(pdMS_TO_TICKS(2));
+
+    return ESP_OK;
+}
+
+esp_err_t pn532_hard_wake_up(pn532_io_handle_t io_handle)
+{
+    if (io_handle == NULL)
+        return ESP_ERR_INVALID_ARG;
+    if (io_handle->reset == GPIO_NUM_NC)
+        return ESP_ERR_NOT_SUPPORTED;
+
+    ESP_LOGD(TAG, "PN532 Hard Wake Up (RST High)");
+
+    gpio_set_level(io_handle->reset, 1);
+
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+#ifdef CONFIG_ENABLE_IRQ_ISR
+    if (io_handle->IRQQueue != NULL)
+    {
+        xQueueReset(io_handle->IRQQueue);
+    }
+#endif
+
+    ESP_LOGD(TAG, "Configuring SAM...");
+    esp_err_t err = pn532_SAM_config(io_handle);
+
+    if (err == ESP_OK)
+    {
+        io_handle->isSAMConfigDone = true;
+        ESP_LOGD(TAG, "Wake up & Config Success");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Wake up failed at SAM Config: %s", esp_err_to_name(err));
+
+#ifdef CONFIG_ENABLE_IRQ_ISR
+        if (io_handle->IRQQueue != NULL)
+        {
+            xQueueReset(io_handle->IRQQueue);
+        }
+#endif
+    }
+
+    return err;
 }

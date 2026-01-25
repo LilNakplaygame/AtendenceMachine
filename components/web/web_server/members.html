@@ -68,6 +68,15 @@
                 <label for="clazz">Class:</label>
                 <input type="text" id="clazz" name="clazz" required />
 
+                <label for="dob">Date of Birth:</label>
+                <input type="date" id="dob" name="dob" required />
+
+                <label for="gender">Gender:</label>
+                <select id="gender" name="gender">
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                </select>
+
                 <div class="modal-actions single">
                     <input type="submit" value="Enroll" />
                 </div>
@@ -102,6 +111,15 @@
 
                 <label for="up_clazz">Class:</label>
                 <input type="text" id="up_clazz" name="clazz" required />
+
+                <label for="up_dob">Date of Birth:</label>
+                <input type="date" id="up_dob" name="dob" required />
+
+                <label for="up_gender">Gender:</label>
+                <select id="up_gender" name="gender">
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                </select>
 
                 <div class="modal-actions single">
                     <input type="submit" value="Update" />
@@ -141,12 +159,16 @@
         function closeMembersModal() { membersModal.classList.add('hidden'); membersModal.setAttribute('aria-hidden', 'true'); }
 
         function openUpdateModal(member) {
-            // ĐÃ SỬA: dùng key student_id và name
             document.getElementById('up_student_id').value = member.student_id || "";
             document.getElementById('up_name').value = member.name || "";
             document.getElementById('up_clazz').value = member.clazz || "";
-            updateModal.classList.remove('hidden'); updateModal.setAttribute('aria-hidden', 'false');
+            document.getElementById('up_dob').value = member.dob || "";
+            document.getElementById('up_gender').value = member.gender || "Male";
+
+            updateModal.classList.remove('hidden');
+            updateModal.setAttribute('aria-hidden', 'false');
         }
+
         function closeUpdateModal() { updateModal.classList.add('hidden'); updateModal.setAttribute('aria-hidden', 'true'); }
 
         function escapeHtml(str) {
@@ -154,8 +176,7 @@
             return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
         }
 
-        // ====== API functions ======
-        function enrollMember(student_id, name, clazz) {
+        function enrollMember(student_id, name, clazz, dob, gender) {
             return new Promise((resolve) => {
                 const req = new XMLHttpRequest();
                 req.onreadystatechange = function () {
@@ -172,7 +193,14 @@
                 };
                 req.open("POST", "/enroll", true);
                 req.setRequestHeader("Content-Type", "application/json");
-                req.send(JSON.stringify({ student_id: student_id, name: name, class: clazz }));
+
+                req.send(JSON.stringify({
+                    student_id: student_id,
+                    name: name,
+                    class: clazz,
+                    dob: dob,
+                    gender: gender
+                }));
             });
         }
 
@@ -205,7 +233,6 @@
             req.send();
         }
 
-        // ĐÃ SỬA: tham số student_id
         function deleteMember(student_id, finger_id) {
             if (!student_id && !finger_id) return;
             if (!confirm(`Delete member ${student_id || ''}?`)) return;
@@ -309,39 +336,48 @@
                 <table class="table-members">
                     <thead>
                         <tr>
-                            <th>Student ID</th><th>Name</th><th>Class</th><th>FID</th><th>RFID</th>
-                            <th class="actions-header">Actions</th>
+                            <th>Student ID</th>
+                            <th>Name</th>
+                            <th>Class</th>
+                            <th>Date of Birth</th> <th>Gender</th>        <th class="actions-header">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
             `;
             members.forEach(m => {
-                // ĐÃ SỬA: dùng student_id
                 const rawStudentId = (m.student_id || "").trim();
                 const rawName = (m.name || "").trim();
                 const rawClazz = (m.class || "").trim();
-                const rawFinger = (m.finger_id || "").toString().trim();
-                const rawRfid = (m.rfid_uid || "").trim();
+
+                const rawDob = (m.dob || "").trim();
+                const rawGender = (m.gender || "").trim();
+
+                const rawFinger = (m.finger_id || 0);
 
                 html += `
                     <tr>
                         <td>${escapeHtml(rawStudentId)}</td>
+                        
                         <td class="name-cell" 
                             data-student-id="${rawStudentId}" 
                             data-name="${rawName}" 
-                            data-clazz="${rawClazz}">
+                            data-clazz="${rawClazz}"
+                            data-dob="${rawDob}"
+                            data-gender="${rawGender}">
                             ${escapeHtml(rawName)}
                         </td>
+                        
                         <td>${escapeHtml(rawClazz)}</td>
-                        <td>${escapeHtml(rawFinger)}</td>
-                        <td>${escapeHtml(rawRfid)}</td>
-                        <td class="actions-cell">
+                        <td>${escapeHtml(rawDob)}</td>    <td>${escapeHtml(rawGender)}</td> <td class="actions-cell">
                             <button class="btn-update-member" 
                                 data-student-id="${rawStudentId}" 
                                 data-name="${rawName}" 
-                                data-clazz="${rawClazz}">
+                                data-clazz="${rawClazz}"
+                                data-dob="${rawDob}"       
+                                data-gender="${rawGender}">
                                 Update
                             </button>
+                            
                             <button class="btn-delete-member" 
                                 data-student-id="${rawStudentId}" 
                                 data-finger="${rawFinger}">
@@ -357,15 +393,24 @@
         async function handleEnrollSubmit(e) {
             e.preventDefault();
             if (isProcessing) return;
-            // ĐÃ SỬA: lấy giá trị từ student_id
+
             const student_id = document.getElementById('student_id').value.trim();
             const name = document.getElementById('name').value.trim();
             const clazz = document.getElementById('clazz').value.trim();
-            if (!student_id || !name || !clazz) return;
+            const dob = document.getElementById('dob').value;
+            const gender = document.getElementById('gender').value;
 
-            isProcessing = true; closeEnrollModal(); showLoader(true);
-            const ok = await enrollMember(student_id, name, clazz);
-            isProcessing = false; showLoader(false);
+            if (!student_id || !name || !clazz || !dob) return;
+
+            isProcessing = true;
+            closeEnrollModal();
+            showLoader(true);
+
+            const ok = await enrollMember(student_id, name, clazz, dob, gender);
+
+            isProcessing = false;
+            showLoader(false);
+
             syncResult.textContent = '';
             enrollResult.textContent = ok ? 'Enroll success' : 'Enroll failed';
             enrollForm.reset();
@@ -373,21 +418,36 @@
 
         async function handleUpdateSubmit(e) {
             e.preventDefault();
-            // ĐÃ SỬA: lấy giá trị từ up_student_id
+
             const student_id = document.getElementById('up_student_id').value.trim();
             const name = document.getElementById('up_name').value.trim();
             const clazz = document.getElementById('up_clazz').value.trim();
+            const dob = document.getElementById('up_dob').value;       // Mới
+            const gender = document.getElementById('up_gender').value; // Mới
+
             if (!student_id || !name || !clazz) return;
 
             showLoader(true);
-            const payload = { student_id: student_id, name: name, class: clazz };
+
+            const payload = {
+                student_id: student_id,
+                name: name,
+                class: clazz,
+                dob: dob,
+                gender: gender
+            };
+
             const { ok, resp } = await updateMember(payload);
             showLoader(false);
-            if (ok) { closeUpdateModal(); loadMembersList(); }
-            else { alert(resp.message || "Update failed"); }
+
+            if (ok) {
+                closeUpdateModal();
+                loadMembersList();
+            } else {
+                alert(resp.message || "Update failed");
+            }
         }
 
-        // Wire events
         openEnrollBtn?.addEventListener('click', openEnrollModal);
         closeEnrollEls.forEach(el => el.addEventListener('click', closeEnrollModal));
         enrollForm?.addEventListener('submit', handleEnrollSubmit);
@@ -402,12 +462,13 @@
             const updateBtn = e.target.closest('.btn-update-member');
             const deleteBtn = e.target.closest('.btn-delete-member');
 
-            // ĐÃ SỬA: Lấy attribute data-student-id
             if (updateBtn) {
                 openUpdateModal({
                     student_id: updateBtn.getAttribute('data-student-id'),
                     name: updateBtn.getAttribute('data-name'),
-                    clazz: updateBtn.getAttribute('data-clazz')
+                    clazz: updateBtn.getAttribute('data-clazz'),
+                    dob: updateBtn.getAttribute('data-dob'),
+                    gender: updateBtn.getAttribute('data-gender')
                 });
                 return;
             }

@@ -68,7 +68,6 @@ esp_err_t web_portal_init(void)
 
 esp_err_t web_portal_open(void)
 {
-    // 1. Nếu đã mở rồi thì gia hạn timer
     if (s_is_open)
     {
         web_portal_kick();

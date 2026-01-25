@@ -8,7 +8,7 @@ idf_component_register(
         json           
         
         pn532
-        as608_service
+        as608
         app_button
         wifi_manager         
         app_mdns
@@ -17,4 +17,12 @@ idf_component_register(
         littlefs_loggers
         http_client  
         web
+        TFT
+        wifi_station 
+        SDcard
+        PNG_converter 
+        audio 
+        W25Q 
+        esp_driver_dac
+        bsp_data_spi_bus
 )

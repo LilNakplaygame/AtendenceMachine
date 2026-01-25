@@ -385,7 +385,7 @@ void wifi_manager_start(void)
     esp_err_t err = esp_wifi_start();
     if (err == ESP_OK)
     {
-        esp_wifi_set_ps(WIFI_PS_NONE);
+        // esp_wifi_set_ps(WIFI_PS_NONE);
         WIFI_LOGI("WiFi Started");
     }
     else
@@ -422,11 +422,11 @@ void wifi_manager_release(void)
     if (s_wifi_mutex == NULL)
         return;
 
-    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY); // Khóa lại
+    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
 
     if (s_wifi_user_count > 0)
     {
-        s_wifi_user_count--; // Giảm số lượng người dùng
+        s_wifi_user_count--;
     }
 
     if (s_wifi_user_count == 0)

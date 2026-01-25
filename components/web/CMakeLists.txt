@@ -14,6 +14,7 @@ idf_component_register(
         esp_timer      
         lwip          
         esp_http_client 
+        app_update
 
         wifi_manager
         app_mdns

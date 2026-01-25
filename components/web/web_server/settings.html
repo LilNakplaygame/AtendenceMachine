@@ -25,6 +25,7 @@
 
     <section class="wifi-config">
         <div class="content">
+
             <div class="card-grid">
                 <div class="card-wifi">
                     <form id="changePassForm" class="form-wifi form-settings">
@@ -39,17 +40,35 @@
 
                         <input type="submit" value="Change password" />
                     </form>
-
-
                     <div id="change-pass-result" class="value"></div>
                 </div>
-
             </div>
+
+            <div class="card-grid" style="margin-top: 20px;">
+                <div class="card-wifi">
+                    <form id="otaForm" class="form-wifi form-settings">
+                        <label for="otaFile">Select Firmware (.bin)</label>
+                        <input type="file" id="otaFile" accept=".bin" required style="padding: 10px 0; width: 100%;" />
+
+                        <div id="progress-container"
+                            style="display:none; width: 100%; background-color: #f3f3f3; border-radius: 4px; margin: 10px 0;">
+                            <div id="progress-bar"
+                                style="width: 0%; height: 20px; background-color: #0056b3; border-radius: 4px; text-align: center; line-height: 20px; color: white; font-size: 12px;">
+                                0%</div>
+                        </div>
+
+                        <input type="submit" value="Update Firmware" id="btn-ota-upload" />
+                    </form>
+                    <div id="ota-result" class="value"></div>
+                </div>
+            </div>
+
             <div class="deep-sleep-wrap">
                 <button id="btn-deep-sleep" type="button" class="btn-deep-sleep">
                     Enter deep sleep
                 </button>
             </div>
+
         </div>
     </section>
 
@@ -109,6 +128,57 @@
             req.send(payload);
         });
 
+        const otaForm = document.getElementById('otaForm');
+        const otaResult = document.getElementById('ota-result');
+        const progressBar = document.getElementById('progress-bar');
+        const progressContainer = document.getElementById('progress-container');
+
+        otaForm?.addEventListener('submit', function (e) {
+            e.preventDefault();
+
+            const fileInput = document.getElementById('otaFile');
+            const file = fileInput.files[0];
+
+            if (!file) {
+                otaResult.textContent = "Please select a .bin file first.";
+                return;
+            }
+
+            otaResult.textContent = "";
+            progressContainer.style.display = 'block';
+            progressBar.style.width = '0%';
+            progressBar.textContent = '0%';
+
+            const formData = new FormData();
+            formData.append("update", file);
+
+            const req = new XMLHttpRequest();
+
+            req.upload.addEventListener("progress", function (evt) {
+                if (evt.lengthComputable) {
+                    const percentComplete = Math.round((evt.loaded / evt.total) * 100);
+                    progressBar.style.width = percentComplete + '%';
+                    progressBar.textContent = percentComplete + '%';
+                }
+            }, false);
+
+            req.onreadystatechange = function () {
+                if (req.readyState === 4) {
+                    if (req.status === 200) {
+                        progressBar.style.backgroundColor = "#28a745";
+                        otaResult.textContent = "Update Success! Device is restarting...";
+                        otaForm.reset();
+                        setTimeout(() => { window.location.reload(); }, 5000);
+                    } else {
+                        progressBar.style.backgroundColor = "#dc3545";
+                        otaResult.textContent = "Update Failed. Status: " + req.status;
+                    }
+                }
+            };
+            req.open("POST", "/settings/update", true);
+            req.send(formData);
+        });
+
         const btnDeepSleep = document.getElementById('btn-deep-sleep');
         btnDeepSleep?.addEventListener('click', function () {
             const ok = confirm("Are you sure you want to put the device into deep sleep?");
@@ -129,7 +199,6 @@
                 }
             };
 
-            // endpoint backend m tự chỉnh cho đúng
             req.open("POST", "/settings/deep_sleep", true);
             req.setRequestHeader("Content-Type", "application/json");
             req.send("{}");

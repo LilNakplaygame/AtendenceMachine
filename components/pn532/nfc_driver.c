@@ -193,7 +193,6 @@ esp_err_t nfc_driver_autopoll(nfc_tag_info_t *out_tag, uint32_t timeout_ms)
 
     if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "Gặp lỗi rồi: %s", esp_err_to_name(err));
         return err;
     }
     // Kiểm tra xem có bắt được thẻ nào không
@@ -318,4 +317,20 @@ esp_err_t nfc_driver_write_block(uint8_t block_num, const nfc_block_data_t *in_b
 #endif
 
     return ESP_OK;
+}
+
+esp_err_t nfc_driver_sleep(void)
+{
+    if (!pn532_handle)
+        return ESP_FAIL;
+    return pn532_hard_power_down(pn532_handle);
+}
+
+esp_err_t nfc_driver_wake(void)
+{
+    if (!pn532_handle)
+    {
+        return ESP_FAIL;
+    }
+    return pn532_hard_wake_up(pn532_handle);
 }
