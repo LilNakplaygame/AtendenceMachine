@@ -6,6 +6,8 @@
 #include "esp_check.h"
 #include "Sheet.h"
 #include "cJSON.h"
+const char *SERIAL_NUMBER = "AM000";
+
 static const char *TAG = "SHEET";
 
 static const char *STUDENT_SHEET_PATH = "/sdcard/sheets/stu.bin";
@@ -44,7 +46,15 @@ esp_err_t Sheet_Enroll(Student_Sheet_Object_t *student)
     act.action_type = ENROLL_ACTION;
     act.student_data = *student;
     fwrite(&act, ACT_SIZE, 1, f_act);
-    ESP_LOGE(TAG, "Enroll success!");
+    struct tm bd;
+    localtime_r(&student->birthday, &bd);
+    ESP_LOGI(TAG, "Enroll success: ");
+    printf("%.*s, %.*s, %.*s, %u, %.*s, %02d/%02d/%04d, %s\n",
+           sizeof(student->student_id), student->student_id,
+           sizeof(student->name), student->name,
+           sizeof(student->clazz), student->clazz,
+           student->finger_uid, sizeof(student->card_uid), student->card_uid,
+           bd.tm_mday, bd.tm_mon + 1, bd.tm_year + 1900, student->ismale ? "Nam" : "Nu");
     fclose(f_act);
 
     return ESP_OK;
@@ -179,6 +189,15 @@ esp_err_t Sheet_Update(Student_Sheet_Object_t *student)
                 fwrite(&act, ACT_SIZE, 1, f_act);
             }
             fwrite(student, STU_SIZE, 1, f_dst);
+            struct tm bd;
+            localtime_r(&student->birthday, &bd);
+            ESP_LOGI(TAG, "Update success: ");
+            printf("%.*s, %.*s, %.*s, %u, %.*s, %02d/%02d/%04d, %s\n",
+                   sizeof(student->student_id), student->student_id,
+                   sizeof(student->name), student->name,
+                   sizeof(student->clazz), student->clazz,
+                   student->finger_uid, sizeof(student->card_uid), student->card_uid,
+                   bd.tm_mday, bd.tm_mon + 1, bd.tm_year + 1900, student->ismale ? "Nam" : "Nu");
         }
         else
         {
@@ -235,8 +254,8 @@ esp_err_t Sheet_PostNewAction(bool (*post)(char *))
         {
         case DELETE_ACTION:
             len = snprintf(post_data, sizeof(post_data),
-                           "{\"action\":\"delete\", \"mssv\":\"%.*s\"}",
-                           (int)sizeof(temp.student_data.student_id), temp.student_data.student_id);
+                           "{\"serial\":\"%s\",\"action\":\"delete\", \"mssv\":\"%.*s\"}",
+                           SERIAL_NUMBER, (int)sizeof(temp.student_data.student_id), temp.student_data.student_id);
             break;
 
         case UPDATE_ACTION:
@@ -245,8 +264,8 @@ esp_err_t Sheet_PostNewAction(bool (*post)(char *))
             const char *action_str = (temp.action_type == ENROLL_ACTION) ? "enroll" : "update";
 
             len = snprintf(post_data, sizeof(post_data),
-                           "{\"action\":\"%s\", \"mssv\":\"%.*s\", \"name\":\"%.*s\", \"class\":\"%.*s\", \"finger_id\":\"%u\", \"rfid_uid\":\"%.*s\", \"birthday\":\"%lld\", \"ismale\":\"%d\"}",
-                           action_str,
+                           "{\"serial\":\"%s\",\"action\":\"%s\", \"mssv\":\"%.*s\", \"name\":\"%.*s\", \"class\":\"%.*s\", \"finger_id\":\"%u\", \"rfid_uid\":\"%.*s\", \"birthday\":\"%lld\", \"ismale\":\"%d\"}",
+                           SERIAL_NUMBER, action_str,
                            (int)sizeof(temp.student_data.student_id), temp.student_data.student_id,
                            (int)sizeof(temp.student_data.name), temp.student_data.name,
                            (int)sizeof(temp.student_data.clazz), temp.student_data.clazz,
@@ -295,7 +314,8 @@ esp_err_t Sheet_PostNewLog(bool (*post)(char *))
     {
         int len = 0;
         len = snprintf(post_data, sizeof(post_data),
-                       "{\"action\":\"log\",\"time\":\"%lld\",\"mssv\":\"%.*s\",\"name\":\"%.*s\"}",
+                       "{\"serial\":\"%s\",\"action\":\"log\",\"time\":\"%lld\",\"member_id\":\"%.*s\",\"name\":\"%.*s\"}",
+                       SERIAL_NUMBER,
                        temp.timestamp,
                        sizeof(temp.student_data.student_id), temp.student_data.student_id,
                        sizeof(temp.student_data.name), temp.student_data.name);

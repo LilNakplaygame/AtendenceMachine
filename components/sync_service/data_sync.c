@@ -6,7 +6,6 @@
 // Modules
 #include "http_client_.h"
 #include "littlefs_loggers.h"
-#include "Sheet.h"
 #include "cJSON.h"
 
 static const char *TAG = "Data_Sync_Core";
@@ -93,3 +92,19 @@ esp_err_t data_sync_execute_process(void)
     }
     return err;
 }
+
+// esp_err_t data_sync_current_log(Log_Sheet_Object_t *object)
+// {
+//     char post_data[256];
+//     int len = 0;
+//     len = snprintf(post_data, sizeof(post_data),
+//                    "{\"action\":\"log\",\"time\":\"%lld\",\"mssv\":\"%.*s\",\"name\":\"%.*s\"}",
+//                    object->timestamp,
+//                    sizeof(object->student_data.student_id), object->student_data.student_id,
+//                    sizeof(object->student_data.name), object->student_data.name);
+//     if (len <= 0 || data_sync_post(post_data) == false)
+//     {
+//         return ESP_FAIL;
+//     }
+//     return ESP_OK;
+// }

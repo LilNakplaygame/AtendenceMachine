@@ -17,11 +17,16 @@
 // #include "http_client_.h"
 // #include "Prompt.h"
 // #include "bsp_data_spi_bus.h"
+// #include "esp_timer.h"
+// #include "Sheet.h"
+// #include "data_sync.h"
 
 // typedef struct
 // {
 //     GIF_name gif_name;
 //     IMAGE image_name;
+//     Student_Sheet_Object_t student;
+//     char *content;
 // } display_t;
 
 // extern bool interrupt;

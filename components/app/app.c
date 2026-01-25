@@ -637,6 +637,59 @@ static void _rollback(uint16_t fid)
     }
 }
 
+static void Check_In(display_t *display, Student_Sheet_Object_t *student)
+{
+    bool is_found = false;
+    esp_err_t err = Sheet_Search(student, &is_found);
+    if (err != ESP_OK || !is_found)
+    {
+        display->image_name = DENY;
+        display->gif_name = (GIF_name)-1;
+        return;
+    }
+
+    display->image_name = ACCESS;
+    display->gif_name = (GIF_name)-1;
+    time_t now = time(NULL);
+    Log_Sheet_Object_t log = {
+        .timestamp = now,
+        .student_data = *student};
+    Sheet_LogCheckIn(&log);
+    struct tm current_time;
+    localtime_r(&now, &current_time);
+
+    time_t birth_t = (time_t)student->birthday;
+    struct tm birth_time;
+    localtime_r(&birth_t, &birth_time);
+
+    if (current_time.tm_mday == birth_time.tm_mday &&
+        current_time.tm_mon == birth_time.tm_mon)
+    {
+        display->gif_name = GIF_HAPPYBIRTHDAY;
+        return;
+    }
+    if (current_time.tm_mday == 20 && current_time.tm_mon + 1 == 11)
+    {
+        display->gif_name = GIF_20_11;
+        return;
+    }
+
+    if (!student->ismale)
+    {
+        if (current_time.tm_mday == 8 && current_time.tm_mon + 1 == 3)
+        {
+            display->gif_name = GIF_8_3;
+            return;
+        }
+
+        if (current_time.tm_mday == 20 && current_time.tm_mon + 1 == 10)
+        {
+            display->gif_name = GIF_20_10;
+            return;
+        }
+    }
+}
+
 static esp_err_t save_record(attendance_record_t *record)
 {
     record->timestamp = (uint32_t)time(NULL);
@@ -662,10 +715,12 @@ static esp_err_t save_record(attendance_record_t *record)
         if (display == NULL)
         {
             ESP_LOGE(TAG, "Heap exhausted! Cannot alloc display msg");
-            return ESP_ERR_NO_MEM; // Thoát ngay
+            return ESP_ERR_NO_MEM;
         }
-        display->gif_name = GIF_HAPPYBIRTHDAY;
-        display->image_name = DATASYNCH;
+        Student_Sheet_Object_t obj = {
+            .finger_uid = record->data.fingerprint.finger_id};
+        memcpy(&obj.card_uid, &record->data.card.uid, sizeof(obj.card_uid));
+        Check_In(display, &obj);
         printf("start\n");
         xQueueSend(QueuetoTFT, (void *)&display, portMAX_DELAY);
         free(display);

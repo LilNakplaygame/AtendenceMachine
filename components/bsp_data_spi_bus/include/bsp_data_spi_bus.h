@@ -34,7 +34,8 @@ typedef enum
     CARD,
     SUCCESS,
     DATASYNCH,
-    IMAGE_NUM
+    IMAGE_NUM,
+    SCREENOFF
 } IMAGE;
 
 extern const IMAGE_infor image_path_array[IMAGE_NUM];

@@ -1,36 +1,43 @@
-const SHEET_ID = "1oZqDZL-zgtxDX7aIFAT--R2hbxfWEX9K4d2if8oW1bo";
-const STUDENTS_SHEET = "Students";
-const LOG_SHEET = "Attendance_Log";
+const MASTER_DB_ID = "1oZqDZL-zgtxDX7aIFAT--R2hbxfWEX9K4d2if8oW1bo";
+const MAP_SHEET_NAME = "Device_Config";
 
-// Hàm chuyển đổi dữ liệu ô sang chuỗi (tránh lỗi null/undefined)
-function cellToString(v) {
-  if (v instanceof Date) {
-    // Nếu đọc ra là ngày tháng, trả về format dd/MM/yyyy
-    return Utilities.formatDate(v, "GMT+7", "dd/MM/yyyy");
-  }
-  return (v === null || v === undefined) ? "" : String(v).trim();
-}
-
-function autoResizeCols_(sheet) {
-  try {
-    sheet.autoResizeColumns(1, 7);
-  } catch (e) { }
-}
+const TARGET_MEMBERS_SHEET = "MEMBERS";
+const TARGET_LOG_SHEET = "ATTENDANCE_LOG";
 
 function doPost(e) {
   try {
     const body = JSON.parse(e.postData.contents);
-    const { shStu, shLog } = ensureSheetsAndHeaders_();
+
+    const serial = (body.device_serial || body.serial || "").trim();
+    const action = String(body.action || "").toLowerCase();
+
+    if (!serial) return jsonOut_({ result: "error", message: "Missing device_serial" });
+
+    if (action === "setup" || action === "register_device") {
+      return handleSetup(serial, body.user_email);
+    }
+
+    if (action === "add_email" || action === "share_device") {
+      return handleAddEmail(serial, body.email_to_add || body.email);
+    }
+
+    const targetSS = getTargetSpreadsheet_(serial);
+    if (!targetSS) {
+      return jsonOut_({ result: "error", message: "Device not registered or invalid serial" });
+    }
+
+    const { shStu, shLog } = ensureTargetSheets_(targetSS);
 
     if (!Array.isArray(body)) {
-      const action = String(body.action || "").toLowerCase();
       if (action === "list") return handleList(shStu);
       if (action === "enroll") return handleEnroll(body, shStu);
       if (action === "delete") return handleDelete(body, shStu);
       if (action === "update") return handleUpdate(body, shStu);
       if (action === "log") return handleLog(body, shLog);
     }
+
     return handleLog(body, shLog);
+
   } catch (error) {
     return jsonOut_({ result: "error", message: error.message });
   }
@@ -38,16 +45,123 @@ function doPost(e) {
 
 function doGet(e) {
   try {
-    const { shStu } = ensureSheetsAndHeaders_();
+    const serial = (e.parameter.serial || "").trim();
+    if (!serial) return jsonOut_({ result: "error", message: "Missing serial param" });
+
+    const targetSS = getTargetSpreadsheet_(serial);
+    if (!targetSS) return jsonOut_({ result: "error", message: "Device not found" });
+
+    const { shStu } = ensureTargetSheets_(targetSS);
     return handleList(shStu);
+
   } catch (error) {
     return jsonOut_({ result: "error", message: error.message });
   }
 }
 
+// =======================================================
+// MAP SERIAL <-> SHEET ID
+// =======================================================
+
+function getTargetSpreadsheet_(serial) {
+  const cache = CacheService.getScriptCache();
+
+  const cachedId = cache.get(serial);
+  if (cachedId) {
+    try {
+      return SpreadsheetApp.openById(cachedId);
+    } catch (e) {
+      cache.remove(serial);
+    }
+  }
+
+  const masterSS = SpreadsheetApp.openById(MASTER_DB_ID);
+  let mapSheet = masterSS.getSheetByName(MAP_SHEET_NAME);
+
+  if (!mapSheet) {
+    mapSheet = masterSS.insertSheet(MAP_SHEET_NAME);
+    mapSheet.appendRow(["device_serial", "target_sheet_id", "created_at", "owner_email"]);
+    return null;
+  }
+
+  const data = mapSheet.getDataRange().getValues();
+  for (let i = data.length - 1; i >= 1; i--) {
+    if (String(data[i][0]).trim() === serial) {
+      const targetId = String(data[i][1]).trim();
+      cache.put(serial, targetId, 21600);
+      return SpreadsheetApp.openById(targetId);
+    }
+  }
+  return null;
+}
+
+// =======================================================
+// UTILITIES
+// =======================================================
+function ensureTargetSheets_(ss) {
+  const shStu = ss.getSheetByName(TARGET_MEMBERS_SHEET) || ss.insertSheet(TARGET_MEMBERS_SHEET);
+  const shLog = ss.getSheetByName(TARGET_LOG_SHEET) || ss.insertSheet(TARGET_LOG_SHEET);
+
+  if (shStu.getLastRow() === 0) {
+    shStu.getRange(1, 1, 1, 7)
+      .setValues([["member_id", "name", "department", "finger_id", "rfid_uid", "birthday", "gender"]]);
+    shStu.getRange("F:G").setNumberFormat("@");
+  }
+
+  if (shLog.getLastRow() === 0) {
+    shLog.getRange(1, 1, 1, 3).setValues([["timestamp", "member_id", "name"]]);
+    shLog.getRange("A:A").setNumberFormat("@");
+  }
+  return { shStu, shLog };
+}
+
 /****************************
  * HANDLERS
  ****************************/
+// 0)SETUP
+function handleSetup(serial, email) {
+
+  if (!email || String(email).trim() === "") return jsonOut_({ result: "error", message: "Missing user_email. Email is required to share access" });
+
+  const lock = LockService.getScriptLock();
+  lock.tryLock(10000);
+
+  try {
+    if (getTargetSpreadsheet_(serial)) {
+      return jsonOut_({ result: "error", message: "Device already registered" });
+    }
+
+    const newSS = SpreadsheetApp.create("ATTENDANCE MACHINE - " + serial);
+    const newId = newSS.getId();
+
+    if (email) {
+      try { newSS.addEditor(email); } catch (e) { }
+    }
+    ensureTargetSheets_(newSS);
+
+    const masterSS = SpreadsheetApp.openById(MASTER_DB_ID);
+    const mapSheet = masterSS.getSheetByName(MAP_SHEET_NAME) || masterSS.insertSheet(MAP_SHEET_NAME);
+
+    if (mapSheet.getLastRow() === 0) {
+      mapSheet.appendRow(["device_serial", "target_sheet_id", "created_at", "owner_email"]);
+    }
+
+    mapSheet.appendRow([serial, newId, new Date(), email || ""]);
+
+    return jsonOut_({
+      result: "success",
+      message: "Setup completed",
+      serial: serial,
+      new_sheet_id: newId,
+      url: newSS.getUrl()
+    });
+
+  } catch (e) {
+    return jsonOut_({ result: "error", message: "Setup failed: " + e.message });
+  } finally {
+    lock.releaseLock();
+  }
+}
 
 // 1) LIST
 function handleList(shStu) {
@@ -56,9 +170,9 @@ function handleList(shStu) {
 
   const data = shStu.getRange(2, 1, last - 1, 7).getValues();
   const out = data.map(r => ({
-    mssv: cellToString(r[0]),
+    member_id: cellToString(r[0]),
     name: cellToString(r[1]),
-    class: cellToString(r[2]),
+    department: cellToString(r[2]),
     finger_id: cellToString(r[3]),
     rfid_uid: cellToString(r[4]),
     birthday: cellToString(r[5]),
@@ -70,38 +184,23 @@ function handleList(shStu) {
 // 2) ENROLL
 function handleEnroll(body, shStu) {
   try {
-    const mssv = (body.mssv || "").trim();
-    const fullname = (body.fullname || body.name || "").trim();
-    const clazz = (body.clazz || body.class || "").trim();
+    const member_id = (body.member_id || "").trim();
+    const fullname = (body.name || "").trim();
+    const department = (body.department || "").trim();
     const finger_id = body.finger_id;
     const rfid_uid = (body.rfid_uid || "").trim();
     const birthdayVal = formatDateStr_(body.birthday);
     const genderVal = parseGender_(body.ismale);
 
-    if (!mssv || !fullname || !clazz || finger_id === undefined) {
+    if (!member_id || !fullname || !department || finger_id === undefined) {
       return jsonOut_({ result: "error", message: "Missing fields" });
     }
 
     const lock = LockService.getScriptLock();
     lock.tryLock(5000);
     try {
-      // const last = shStu.getLastRow();
-
-      // if (last >= 2) {
-      //   const rows = shStu.getRange(2, 1, last - 1, 7).getValues();
-      //   for (let i = 0; i < rows.length; i++) {
-      //     const rowMssv = String(rows[i][0] || "").trim();
-      //     if (rowMssv === mssv) {
-      //       shStu.getRange(2 + i, 2, 1, 6)
-      //            .setValues([[fullname, clazz, finger_id, rfid_uid, birthdayVal, genderVal]]);
-
-      //       return jsonOut_({ result: "success", message: "Student updated", mssv });
-      //     }
-      //   }
-      // }
-
-      shStu.appendRow([mssv, fullname, clazz, finger_id, rfid_uid, birthdayVal, genderVal]);
-      return jsonOut_({ result: "success", message: "Student enrolled", mssv });
+      shStu.appendRow([member_id, fullname, department, finger_id, rfid_uid, birthdayVal, genderVal]);
+      return jsonOut_({ result: "success", message: "member enrolled", member_id });
 
     } finally {
       autoResizeCols_(shStu);
@@ -115,9 +214,9 @@ function handleEnroll(body, shStu) {
 // 3) DELETE
 function handleDelete(body, shStu) {
   try {
-    const mssv = (body.mssv || "").trim();
+    const member_id = (body.member_id || "").trim();
     const finger_id = (body.finger_id ?? "").toString().trim();
-    if (!mssv && !finger_id) return jsonOut_({ result: "error", message: "Missing id" });
+    if (!member_id && !finger_id) return jsonOut_({ result: "error", message: "Missing id" });
 
     const lock = LockService.getScriptLock();
     lock.tryLock(5000);
@@ -129,12 +228,12 @@ function handleDelete(body, shStu) {
       let targetRow = -1;
 
       for (let i = 0; i < data.length; i++) {
-        const rowMssv = String(data[i][0] || "").trim();
+        const rowmember_id = String(data[i][0] || "").trim();
         const rowFinger = String(data[i][3] || "").trim();
-        const mssvOk = mssv ? (rowMssv === mssv) : true;
+        const member_idOk = member_id ? (rowmember_id === member_id) : true;
         const fingerOk = finger_id ? (rowFinger === finger_id) : true;
 
-        if (mssvOk && fingerOk) {
+        if (member_idOk && fingerOk) {
           targetRow = 2 + i;
           break;
         }
@@ -156,15 +255,15 @@ function handleDelete(body, shStu) {
 // 4) UPDATE
 function handleUpdate(body, shStu) {
   try {
-    const mssv = (body.mssv || "").trim();
+    const member_id = (body.member_id || "").trim();
     const fullname = (body.fullname || body.name || "").trim();
-    const clazz = (body.clazz || body.class || "").trim();
+    const department = (body.department || "").trim();
     const finger_id = (body.finger_id !== undefined && body.finger_id !== null) ? String(body.finger_id).trim() : "";
     const rfid_uid = (body.rfid_uid || "").trim();
     const birthdayVal = formatDateStr_(body.birthday);
     const genderVal = parseGender_(body.ismale);
 
-    if (!mssv) return jsonOut_({ result: "error", message: "Missing mssv" });
+    if (!member_id) return jsonOut_({ result: "error", message: "Missing member_id" });
 
     const lock = LockService.getScriptLock();
     lock.tryLock(5000);
@@ -172,17 +271,17 @@ function handleUpdate(body, shStu) {
     try {
       const last = shStu.getLastRow();
       if (last >= 2) {
-        const listMssv = shStu.getRange(2, 1, last - 1, 1).getValues();
-        for (let i = listMssv.length - 1; i >= 0; i--) {
-          const currentMssv = String(listMssv[i][0] || "").trim();
-          if (currentMssv === mssv) {
+        const listmember_id = shStu.getRange(2, 1, last - 1, 1).getValues();
+        for (let i = listmember_id.length - 1; i >= 0; i--) {
+          const currentmember_id = String(listmember_id[i][0] || "").trim();
+          if (currentmember_id === member_id) {
             shStu.deleteRow(i + 2);
             break;
           }
         }
       }
-      shStu.appendRow([mssv, fullname, clazz, finger_id, rfid_uid, birthdayVal, genderVal]);
-      return jsonOut_({ result: "success", message: "Overwritten", mssv });
+      shStu.appendRow([member_id, fullname, department, finger_id, rfid_uid, birthdayVal, genderVal]);
+      return jsonOut_({ result: "success", message: "Overwritten", member_id });
 
     } finally {
       autoResizeCols_(shStu);
@@ -211,13 +310,12 @@ function handleLog(body, shLog) {
           const tsInput = (item.timestamp || "");
           ts = tsInput ? new Date(tsInput) : new Date();
         }
-        // Format timestamp đẹp cho Log luôn
         const tsStr = Utilities.formatDate(ts, "GMT+7", "yyyy-MM-dd HH:mm:ss");
 
-        const mssv = String(item.mssv || item.student_id || "").trim();
+        const member_id = String(item.member_id || "").trim();
         const name = String(item.name || item.fullname || "").trim();
 
-        rows.push([tsStr, mssv, name]);
+        rows.push([tsStr, member_id, name]);
       }
 
       if (rows.length > 0) {
@@ -233,29 +331,95 @@ function handleLog(body, shLog) {
   }
 }
 
-/****************************
- * UTILITIES
- ****************************/
-
-function ensureSheetsAndHeaders_() {
-  const ss = SpreadsheetApp.openById(SHEET_ID);
-  const shStu = ss.getSheetByName(STUDENTS_SHEET) || ss.insertSheet(STUDENTS_SHEET);
-  const shLog = ss.getSheetByName(LOG_SHEET) || ss.insertSheet(LOG_SHEET);
-
-  if (shStu.getLastRow() === 0) {
-    shStu.getRange(1, 1, 1, 7)
-      .setValues([["mssv", "name", "class", "finger_id", "rfid_uid", "birthday", "gender"]]);
-
-    shStu.getRange("F:G").setNumberFormat("@");
+// 6) ADD EMAIL (Đã sửa lỗi logic tìm cột trống)
+function handleAddEmail(serial, emailToAdd) {
+  if (!serial) return jsonOut_({ result: "error", message: "Missing serial" });
+  if (!emailToAdd || String(emailToAdd).trim() === "") {
+    return jsonOut_({ result: "error", message: "Missing email to add" });
   }
 
-  if (shLog.getLastRow() === 0) {
-    shLog.getRange(1, 1, 1, 3).setValues([["timestamp", "mssv", "name"]]);
-    shLog.getRange("A:A").setNumberFormat("@"); // Set cột A là text để giữ format yyyy-mm-dd hh:mm:ss
-  }
+  const lock = LockService.getScriptLock();
+  lock.tryLock(10000);
 
-  return { shStu, shLog };
+  try {
+    const masterSS = SpreadsheetApp.openById(MASTER_DB_ID);
+    const mapSheet = masterSS.getSheetByName(MAP_SHEET_NAME);
+
+    if (!mapSheet) return jsonOut_({ result: "error", message: "System error: Map sheet not found" });
+
+    const data = mapSheet.getDataRange().getValues();
+
+    let targetId = null;
+    let rowIndex = -1;
+
+    // Tìm dòng chứa Serial
+    for (let i = 1; i < data.length; i++) {
+      if (String(data[i][0]).trim() === serial) {
+        targetId = String(data[i][1]).trim();
+        rowIndex = i;
+        break;
+      }
+    }
+
+    if (!targetId || rowIndex === -1) {
+      return jsonOut_({ result: "error", message: "Device not found" });
+    }
+
+    try {
+      const targetSS = SpreadsheetApp.openById(targetId);
+      targetSS.addEditor(emailToAdd);
+    } catch (e) {
+      return jsonOut_({ result: "error", message: "Failed to share. Invalid email?" });
+    }
+
+    const currentRow = data[rowIndex];
+    let writeColIndex = -1;
+
+    for (let c = 3; c < currentRow.length; c++) {
+      const cellValue = String(currentRow[c]).trim();
+
+      if (cellValue === emailToAdd) {
+        return jsonOut_({ result: "error", message: "Email already exists in database" });
+      }
+
+      if (cellValue === "" && writeColIndex === -1) {
+        writeColIndex = c;
+      }
+    }
+
+    if (writeColIndex === -1) {
+      writeColIndex = currentRow.length;
+    }
+
+    mapSheet.getRange(rowIndex + 1, writeColIndex + 1).setValue(emailToAdd);
+
+    return jsonOut_({
+      result: "success",
+      message: "Email added to Sheet permission and Master DB",
+      serial: serial,
+      added_email: emailToAdd,
+    });
+
+  } catch (e) {
+    return jsonOut_({ result: "error", message: "Error: " + e.message });
+  } finally {
+    lock.releaseLock();
+  }
 }
+
+function cellToString(v) {
+  if (v instanceof Date) {
+    return Utilities.formatDate(v, "GMT+7", "dd/MM/yyyy");
+  }
+  return (v === null || v === undefined) ? "" : String(v).trim();
+}
+
+function autoResizeCols_(sheet) {
+  try {
+    sheet.autoResizeColumns(1, 7);
+  } catch (e) { }
+}
+
 
 function formatDateStr_(val) {
   if (!val) return "";
@@ -269,8 +433,6 @@ function formatDateStr_(val) {
   }
 
   if (!d || isNaN(d.getTime())) return "";
-
-  // Quan trọng: Format cứng thành chuỗi theo GMT+7
   return Utilities.formatDate(d, "GMT+7", "dd/MM/yyyy");
 }
 

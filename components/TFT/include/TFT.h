@@ -8,6 +8,7 @@
 #include "freertos/task.h"
 #include "W25Q.h"
 #include "SDcard.h"
+#include "Sheet.h"
 #include "bsp_data_spi_bus.h"
 
 #define TFT_SCREEN_WIDTH 320
@@ -106,4 +107,15 @@ esp_err_t TFT_ShowImageFromSD(IMAGE name);
  */
 void TFT_ShowGIFfromEEPROM(GIF_name name);
 
+/**
+ * @brief Phủ trắng màn hình rồi tắt.
+ */
+void TFT_ShutDown();
+
+/**
+ * @brief In thông tin thành viên ra màn hình.
+ * @param[in] student: con trỏ tới thông tin thành viên cần in.
+ * @param[in] event_content: con trỏ tới vùng nhớ chứa nội dung của việc in (Enroll, Update,...)
+ */
+void TFT_ShowStudentInfor(Student_Sheet_Object_t *student, char *event_content);
 #endif

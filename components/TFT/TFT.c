@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "TFT.h"
 #include "app.h"
+#include "task_manager.h"
 
 #define CHUNK_SIZE MAX_SPI_CHUNK_SIZE / 2 // Đảm bảo phù hơp vói dung lượng bus
 #define CHUNK_WIDTH 320
@@ -287,7 +288,7 @@ static void TFT_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_
     }
 }
 
-void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor)
+static void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor)
 {
     while (*str)
     {
@@ -311,6 +312,13 @@ void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint
         x += font.width;
         str++;
     }
+}
+
+void TFT_PrintCentered(uint16_t y, const char *text, FontDef font, uint16_t color, uint16_t bgcolor)
+{
+    uint16_t text_width = strlen(text) * font.width;
+    uint16_t x = (text_width < 320) ? (320 - text_width) / 2 : 0;
+    TFT_WriteString(x, y, text, font, color, bgcolor);
 }
 
 void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color)
@@ -427,4 +435,61 @@ void TFT_ShowGIFfromEEPROM(GIF_name name)
         vTaskDelay(pdMS_TO_TICKS(50));
         infor.addr += IMAGE_ADDR_OFFSET;
     }
+}
+
+void TFT_ShutDown()
+{
+    TFT_FillScreen(TFT_WHITE);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    TFT_Sleep();
+    vTaskDelay(pdMS_TO_TICKS(100));
+}
+
+void TFT_ShowStudentInfor(Student_Sheet_Object_t *student, char *event_content)
+{
+    char buffer[64];
+    int32_t BACKGROUND = TFT_WHITE;
+    int32_t FONT_COLOR = TFT_BLACK;
+    TFT_FillScreen(BACKGROUND);
+    TFT_PrintCentered(5, event_content, Font_16x26, TFT_GREEN, BACKGROUND);
+
+    snprintf(buffer, sizeof(buffer), "%.*s", (int)sizeof(student->name), student->name);
+    TFT_PrintCentered(40, buffer, Font_16x26, FONT_COLOR, BACKGROUND);
+
+    uint16_t y_pos = 90;
+    uint16_t line_height = 25;
+    uint16_t x_label = 20;
+    uint16_t x_value = 140;
+
+    TFT_WriteString(x_label, y_pos, "MSSV:", Font_11x18, FONT_COLOR, BACKGROUND);
+
+    snprintf(buffer, sizeof(buffer), "%.*s", (int)sizeof(student->student_id), student->student_id);
+    TFT_WriteString(x_value, y_pos, buffer, Font_11x18, FONT_COLOR, BACKGROUND);
+
+    y_pos += line_height;
+
+    TFT_WriteString(x_label, y_pos, "Lop:", Font_11x18, FONT_COLOR, BACKGROUND);
+
+    snprintf(buffer, sizeof(buffer), "%.*s", (int)sizeof(student->clazz), student->clazz);
+    TFT_WriteString(x_value, y_pos, buffer, Font_11x18, FONT_COLOR, BACKGROUND);
+
+    y_pos += line_height;
+
+    TFT_WriteString(x_label, y_pos, "Ngay sinh:", Font_11x18, FONT_COLOR, BACKGROUND);
+
+    time_t birthday_t = (time_t)student->birthday;
+    struct tm ts;
+    localtime_r(&birthday_t, &ts);
+
+    snprintf(buffer, sizeof(buffer), "%02d/%02d/%04d",
+             ts.tm_mday, ts.tm_mon + 1, ts.tm_year + 1900);
+
+    TFT_WriteString(x_value, y_pos, buffer, Font_11x18, FONT_COLOR, BACKGROUND);
+
+    y_pos += line_height;
+
+    TFT_WriteString(x_label, y_pos, "Gioi tinh:", Font_11x18, FONT_COLOR, BACKGROUND);
+
+    const char *gender_str = student->ismale ? "Nam" : "Nu";
+    TFT_WriteString(x_value, y_pos, gender_str, Font_11x18, FONT_COLOR, BACKGROUND);
 }
