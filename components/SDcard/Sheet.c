@@ -30,26 +30,53 @@ esp_err_t Sheet_ClearAll()
 
 esp_err_t Sheet_Enroll(Student_Sheet_Object_t *student)
 {
-    FILE *f = fopen(STUDENT_SHEET_PATH, "ab");
-    if (!f)
-        return ESP_FAIL;
-    fwrite(student, STU_SIZE, 1, f);
-    fclose(f);
+    Student_Sheet_Object_t temp;
+    FILE *f_check = fopen(STUDENT_SHEET_PATH, "rb");
+    bool exists = false;
+    if (f_check)
+    {
+        while (fread(&temp, STU_SIZE, 1, f_check) == 1)
+        {
+            if (strncmp(temp.student_id, student->student_id, sizeof(temp.student_id)) == 0)
+            {
+                exists = true;
+                if (student->finger_uid == 0 && temp.finger_uid > 0)
+                    student->finger_uid = temp.finger_uid;
+                if (student->card_uid[0] == 0 && temp.card_uid[0] != 0)
+                    strncpy(student->card_uid, temp.card_uid, sizeof(student->card_uid));
+                break;
+            }
+        }
+        fclose(f_check);
+    }
 
-    FILE *f_act = fopen(NEW_ACTION_SHEET_PATH, "ab");
-    if (!f_act)
-        return ESP_FAIL;
+    if (exists)
+    {
+        ESP_LOGI(TAG, "User exists, switching to Update mode");
+        return Sheet_Update(student);
+    }
+    else
+    {
+        FILE *f = fopen(STUDENT_SHEET_PATH, "ab");
+        if (!f)
+            return ESP_FAIL;
+        fwrite(student, STU_SIZE, 1, f);
+        fclose(f);
 
-    Action_Log_Object_t act;
-    act.action_type = ENROLL_ACTION;
-    act.student_data = *student;
-    fwrite(&act, ACT_SIZE, 1, f_act);
-    ESP_LOGE(TAG, "Enroll success!");
-    fclose(f_act);
+        FILE *f_act = fopen(NEW_ACTION_SHEET_PATH, "ab");
+        if (!f_act)
+            return ESP_FAIL;
 
-    return ESP_OK;
+        Action_Log_Object_t act;
+        act.action_type = ENROLL_ACTION;
+        act.student_data = *student;
+        fwrite(&act, ACT_SIZE, 1, f_act);
+        ESP_LOGI(TAG, "Enroll new user success!");
+        fclose(f_act);
+
+        return ESP_OK;
+    }
 }
-
 esp_err_t Sheet_Search(Student_Sheet_Object_t *student, bool *result)
 {
     *result = false;

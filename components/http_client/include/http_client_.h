@@ -9,6 +9,20 @@ extern "C"
 {
 #endif
 
+    typedef enum
+    {
+        GAS_MODE_MANUAL = 0,
+        GAS_MODE_AUTO = 1
+    } gas_mode_t;
+
+    typedef struct
+    {
+        gas_mode_t mode;
+        char url[256];
+        char email[64];
+        bool is_configured;
+    } google_config_t;
+
     /**
      * @brief Khởi tạo HTTP client, load URL từ NVS.
      * @return ESP_OK nếu thành công.
@@ -28,7 +42,7 @@ extern "C"
      * @param[in] out_buf_len Độ dài của buffer.
      * @return ESP_OK nếu thành công.
      */
-    esp_err_t _http_client_get(char *response_bug, size_t response_len);
+    esp_err_t _http_client_get(const char *url, char *response_buf, size_t response_len);
 
     /**
      * @brief Cập nhật URL mới vào RAM và lưu xuống NVS.
@@ -53,6 +67,18 @@ extern "C"
      * @return ESP_OK nếu thành công
      */
     esp_err_t http_client_promt_content(char *post_data, char *JSON_response);
+
+    void http_client_get_url(char *buf, size_t len);
+
+    void http_client_get_google_config(google_config_t *config);
+
+    esp_err_t http_client_set_manual(const char *url);
+
+    esp_err_t http_client_set_auto(const char *email);
+
+    void http_client_get_google_config(google_config_t *config);
+
+    esp_err_t http_client_generate_url_from_email(const char *email, char *out_url, size_t out_len);
 
 #ifdef __cplusplus
 }

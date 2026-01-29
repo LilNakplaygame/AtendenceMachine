@@ -16,6 +16,10 @@ static const char *TAG = "HTTP_Client";
 #define NVS_KEY_GAS_URL "gas_url"
 #define NVS_SPEECH_URL "speech_url"
 #define NVS_SPEECH_APIKEY "speech_apikey"
+#define NVS_KEY_GAS_MODE "gas_mode"
+#define NVS_KEY_GAS_EMAIL "gas_email"
+
+#define MASTER_GAS_URL "https://script.google.com/macros/s/YOUR_MASTER_SCRIPT_ID/exec"
 
 #define HTTP_TIMEOUT_MS 15000
 #define HTTP_MAX_URL_LEN 256
@@ -38,6 +42,9 @@ typedef struct
 
 static char s_cached_url[HTTP_MAX_URL_LEN] = {0};
 static bool s_is_initialized = false;
+
+static gas_mode_t s_current_mode = GAS_MODE_MANUAL;
+static char s_current_email[64] = {0};
 
 static esp_err_t _perform_manual_get(const char *url, char *out_buf, size_t out_len);
 
@@ -182,6 +189,7 @@ esp_err_t _http_client_init(void)
     if (s_is_initialized)
         return ESP_OK;
 
+    // Khởi tạo NVS
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND)
     {
@@ -194,21 +202,36 @@ esp_err_t _http_client_init(void)
 
     if (err == ESP_OK)
     {
+        // 1. Load URL cũ
         size_t len = sizeof(s_cached_url);
-        err = nvs_get_str(nvs_handle, NVS_KEY_GAS_URL, s_cached_url, &len);
-        nvs_close(nvs_handle);
-
-        if (err == ESP_OK)
+        if (nvs_get_str(nvs_handle, NVS_KEY_GAS_URL, s_cached_url, &len) == ESP_OK)
         {
-            s_is_initialized = true;
             ESP_LOGI(TAG, "Init OK. Loaded URL: %s", s_cached_url);
         }
         else
         {
-            ESP_LOGW(TAG, "URL not found in NVS");
             s_cached_url[0] = '\0';
-            s_is_initialized = true; // Vẫn tính là init xong, chờ update URL
         }
+
+        // 2. Load Mode (Auto/Manual) - PHẦN MỚI THÊM
+        uint8_t mode_val = 0;
+        if (nvs_get_u8(nvs_handle, NVS_KEY_GAS_MODE, &mode_val) == ESP_OK)
+        {
+            s_current_mode = (gas_mode_t)mode_val;
+        }
+        else
+        {
+            s_current_mode = GAS_MODE_MANUAL;
+        }
+
+        size_t email_len = sizeof(s_current_email);
+        if (nvs_get_str(nvs_handle, NVS_KEY_GAS_EMAIL, s_current_email, &email_len) != ESP_OK)
+        {
+            s_current_email[0] = '\0';
+        }
+
+        nvs_close(nvs_handle);
+        s_is_initialized = true;
     }
     else
     {
@@ -243,24 +266,25 @@ esp_err_t _http_client_update_url(const char *new_url)
     return err;
 }
 
-/*
- * GET API: Wrapper gọi hàm _perform_manual_get
- */
-esp_err_t _http_client_get(char *response_buf, size_t response_len)
+esp_err_t _http_client_get(const char *url, char *response_buf, size_t response_len)
 {
-    if (!s_is_initialized || s_cached_url[0] == '\0')
+    const char *target_url = url;
+
+    if (target_url == NULL)
     {
-        ESP_LOGE(TAG, "Client not initialized or URL missing");
-        return ESP_ERR_INVALID_STATE;
+        if (!s_is_initialized || s_cached_url[0] == '\0')
+        {
+            ESP_LOGE(TAG, "Client not initialized or URL missing");
+            return ESP_ERR_INVALID_STATE;
+        }
+        target_url = s_cached_url;
     }
 
-    return _perform_manual_get(s_cached_url, response_buf, response_len);
+    return _perform_manual_get(target_url, response_buf, response_len);
 }
 
 esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t response_len)
 {
-    // snprintf(s_cached_url, sizeof(s_cached_url), "https://script.google.com/macros/s/AKfycbwCS5g71H2ShjyzPuTpHouwMdNYJfcUBOPnIRBobrCqQEEPDRaKWfm3A6Dex2eQZRNqFw/exec");
-    // s_is_initialized = 1;
     if (!s_is_initialized || s_cached_url[0] == '\0')
         return ESP_ERR_INVALID_STATE;
     if (!post_data)
@@ -280,9 +304,8 @@ esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t re
         return ESP_ERR_NO_MEM;
     }
 
-    // Context cho POST: Chỉ cần hứng Redirect URL, chưa cần ghi response body (thường body của 302 là HTML rác)
     http_request_context_t ctx = {
-        .buffer = NULL, // POST 302 thường không chứa dữ liệu ta cần ở body, nên để NULL
+        .buffer = NULL,
         .buffer_len = 0,
         .data_len = 0,
         .redirect_url = redirect_url_buf,
@@ -315,7 +338,7 @@ esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t re
         ESP_LOGE(TAG, "POST Failed: %s", esp_err_to_name(err));
     }
 
-    esp_http_client_cleanup(client);
+    (client);
 
     if (err == ESP_OK && (status_code == 302 || status_code == 307))
     {
@@ -431,5 +454,135 @@ esp_err_t http_client_promt_content(char *post_data, char *JSON_response)
     {
         ESP_LOGE(TAG, "post failed, status code: %d", status_code);
     }
+    return err;
+}
+
+void http_client_get_url(char *buf, size_t len)
+{
+    if (buf && len > 0)
+    {
+        if (s_is_initialized && s_cached_url[0] != '\0')
+        {
+            strncpy(buf, s_cached_url, len - 1);
+            buf[len - 1] = '\0';
+        }
+        else
+        {
+            buf[0] = '\0';
+        }
+    }
+}
+
+esp_err_t http_client_set_manual(const char *url)
+{
+    // 1. Lưu URL vào NVS (Sử dụng hàm có sẵn của bạn)
+    esp_err_t err = _http_client_update_url(url);
+    if (err != ESP_OK)
+        return err;
+
+    // 2. Lưu Mode Manual vào NVS
+    nvs_handle_t nvs_handle;
+    if (nvs_open(NVS_NS_SERVER, NVS_READWRITE, &nvs_handle) == ESP_OK)
+    {
+        nvs_set_u8(nvs_handle, NVS_KEY_GAS_MODE, GAS_MODE_MANUAL);
+        nvs_commit(nvs_handle);
+        nvs_close(nvs_handle);
+
+        // Cập nhật biến RAM
+        s_current_mode = GAS_MODE_MANUAL;
+        s_current_email[0] = '\0'; // Xóa email cũ nếu có
+    }
+    return ESP_OK;
+}
+
+void http_client_get_google_config(google_config_t *config)
+{
+    if (!config)
+        return;
+
+    // Lấy URL hiện tại đang lưu
+    http_client_get_url(config->url, sizeof(config->url));
+
+    // Lấy Mode và Email từ biến static (đã load ở init)
+    config->mode = s_current_mode;
+    strncpy(config->email, s_current_email, sizeof(config->email));
+
+    // Logic: Nếu URL dài hơn 10 ký tự thì coi như đã Config xong
+    config->is_configured = (strlen(config->url) > 10);
+}
+
+esp_err_t http_client_generate_url_from_email(const char *email, char *out_url, size_t out_len)
+{
+    if (!email || !out_url)
+        return ESP_ERR_INVALID_ARG;
+    memset(out_url, 0, out_len);
+
+    // 1. Tạo JSON payload gửi đi
+    char post_data[128];
+    snprintf(post_data, sizeof(post_data), "{\"action\":\"create\",\"email\":\"%s\"}", email);
+
+    // 2. Buffer nhận JSON phản hồi
+    char *json_resp = calloc(1, HTTP_MAX_JSON_SIZE);
+    if (!json_resp)
+        return ESP_ERR_NO_MEM;
+
+    // 3. CHIÊU TRÁO URL (QUAN TRỌNG)
+    // Backup URL hiện tại
+    char backup_url[HTTP_MAX_URL_LEN];
+    strncpy(backup_url, s_cached_url, HTTP_MAX_URL_LEN);
+
+    // Gán URL của Master Script vào s_cached_url để hàm POST gửi đúng chỗ
+    strncpy(s_cached_url, MASTER_GAS_URL, HTTP_MAX_URL_LEN);
+
+    // Đánh dấu init để hàm POST không chặn
+    bool was_initialized = s_is_initialized;
+    s_is_initialized = true;
+
+    // 4. GỌI HÀM POST CÓ SẴN CỦA BẠN
+    ESP_LOGI(TAG, "Auto-Gen: Requesting URL for %s...", email);
+    esp_err_t err = _http_client_post(post_data, json_resp, HTTP_MAX_JSON_SIZE);
+
+    // 5. TRẢ LẠI URL CŨ NGAY LẬP TỨC (Restore)
+    strncpy(s_cached_url, backup_url, HTTP_MAX_URL_LEN);
+    s_is_initialized = was_initialized;
+
+    if (err != ESP_OK)
+    {
+        free(json_resp);
+        ESP_LOGE(TAG, "Auto-Gen: Request failed!");
+        return err;
+    }
+
+    // 6. Parse JSON để lấy link mới
+    ESP_LOGI(TAG, "Master Resp: %s", json_resp);
+    cJSON *root = cJSON_Parse(json_resp);
+    if (root)
+    {
+        cJSON *url_item = cJSON_GetObjectItem(root, "url");
+        if (cJSON_IsString(url_item) && url_item->valuestring != NULL)
+        {
+            strncpy(out_url, url_item->valuestring, out_len - 1);
+
+            // Lưu tạm email vào biến RAM để UI hiển thị lần sau
+            strncpy(s_current_email, email, sizeof(s_current_email) - 1);
+            // Lưu tạm mode Auto (nhưng chưa lưu NVS, chờ User bấm Save)
+            s_current_mode = GAS_MODE_AUTO;
+
+            err = ESP_OK;
+        }
+        else
+        {
+            ESP_LOGE(TAG, "JSON missing 'url' field");
+            err = ESP_FAIL;
+        }
+        cJSON_Delete(root);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "JSON Parse Error");
+        err = ESP_FAIL;
+    }
+
+    free(json_resp);
     return err;
 }

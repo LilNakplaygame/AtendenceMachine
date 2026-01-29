@@ -3,93 +3,67 @@
 #include <string.h>
 #include <stdlib.h>
 
-// Modules
 #include "http_client_.h"
-#include "littlefs_loggers.h"
 #include "Sheet.h"
-#include "cJSON.h"
 
-static const char *TAG = "Data_Sync_Core";
-#define SYNC_BUFFER_SIZE (8 * 1024)
-
-// Struct hỗ trợ đóng gói JSON
-typedef struct
-{
-    char *buffer;
-    size_t max_len;
-    size_t current_len;
-    bool is_first;
-    bool overflow;
-} json_build_ctx_t;
-
-// Callback ghép chuỗi JSON
-static bool log_to_json_array_cb(const char *json_line, void *ctx_void)
-{
-    json_build_ctx_t *ctx = (json_build_ctx_t *)ctx_void;
-    size_t line_len = strlen(json_line);
-    size_t needed = line_len + (ctx->is_first ? 0 : 1);
-
-    if (ctx->current_len + needed >= ctx->max_len - 2)
-    {
-        ctx->overflow = true;
-        return false;
-    }
-
-    if (!ctx->is_first)
-    {
-        strcat(ctx->buffer, ",");
-        ctx->current_len++;
-    }
-
-    strcat(ctx->buffer, json_line);
-    ctx->current_len += line_len;
-    ctx->is_first = false;
-    return true;
-}
+static const char *TAG = "Data_Sync";
 
 static bool data_sync_post(char *post_data)
 {
-    printf("post data: %s\n", post_data);
-    _http_client_init();
+    ESP_LOGI(TAG, "Posting: %s", post_data);
 
-    char response_buf[256];
+    char response_buf[512];
     memset(response_buf, 0, sizeof(response_buf));
 
+    // Gọi module HTTP Client để gửi POST
     esp_err_t err = _http_client_post(post_data, response_buf, sizeof(response_buf));
 
     if (err == ESP_OK)
     {
-        ESP_LOGI(TAG, "HTTP OK. Server response: %s", response_buf);
-        if (strstr(response_buf, "success") != NULL)
+        if (strstr(response_buf, "success") != NULL || strstr(response_buf, "Success") != NULL)
         {
-            ESP_LOGI(TAG, ">> Data synced CONFIRMED. Clearing local storage.");
-            return true;
+            ESP_LOGI(TAG, ">> Server OK. Data synced.");
+            return true; // Trả về true để Sheet.c biết là gửi xong và xóa file
         }
         else
         {
-            ESP_LOGE(TAG, ">> Server reported ERROR! Logs will NOT be deleted.");
-            return false;
+            ESP_LOGW(TAG, ">> Server received but returned error: %s", response_buf);
+            return false; // Trả về false để Sheet.c KHÔNG xóa file (gửi lại sau)
         }
     }
     else
     {
-        ESP_LOGE(TAG, ">> Transport failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, ">> Network Transport failed: %s", esp_err_to_name(err));
     }
+
     return false;
 }
 
 esp_err_t data_sync_execute_process(void)
 {
-    esp_err_t err = Sheet_PostNewAction(data_sync_post);
-    if (err != ESP_OK)
+    ESP_LOGI(TAG, "Starting Data Sync Process...");
+
+    esp_err_t err_action = Sheet_PostNewAction(data_sync_post);
+
+    if (err_action != ESP_OK)
     {
-        ESP_LOGE(TAG, "sync new action failed");
-        return err;
+        ESP_LOGD(TAG, "No pending actions or sync incomplete.");
     }
-    err = Sheet_PostNewLog(data_sync_post);
-    if (err != ESP_OK)
+    else
     {
-        ESP_LOGE(TAG, "sync log failed");
+        ESP_LOGI(TAG, "Action Sync Completed.");
     }
-    return err;
+
+    esp_err_t err_log = Sheet_PostNewLog(data_sync_post);
+
+    if (err_log != ESP_OK)
+    {
+        ESP_LOGD(TAG, "No pending logs or sync incomplete.");
+    }
+    else
+    {
+        ESP_LOGI(TAG, "Log Sync Completed.");
+    }
+
+    return ESP_OK;
 }

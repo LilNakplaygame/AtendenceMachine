@@ -31,7 +31,8 @@ static const char *TAG = "APP";
 #define TASK_STACK_SIZE 4096
 #define FP_ENROLL_TIMEOUT_MS 10000
 #define CARD_ENROLL_TIMEOUT_MS 10000
-#define BIT_ENROLL_MODE (1 << 0)
+#define BIT_ENROLL_FINGER (1 << 0)
+#define BIT_ENROLL_RFID (1 << 1)
 
 bool interrupt = false;
 
@@ -205,18 +206,6 @@ esp_err_t app_init(void)
     // xTaskCreatePinnedToCore(task_rfid, "app_rfid", TASK_STACK_SIZE, NULL, 5, NULL, 1);
     xTaskCreatePinnedToCore(task_finger, "app_finger", TASK_STACK_SIZE, NULL, 5, NULL, 1);
 
-    // wifi_manager_retain();
-
-    // esp_err_t err = start_webserver();
-
-    // if (err != ESP_OK)
-    // {
-    //     ESP_LOGE(TAG, "Cannot start webserver (%s)", esp_err_to_name(err));
-    //     wifi_manager_stop();
-    //     return err;
-    // }
-    // app_mdns_advertise_web(80);
-
     return ESP_OK;
 }
 
@@ -236,88 +225,102 @@ static int64_t convert_string_to_timestamp(const char *date_str)
     return 0;
 }
 
-esp_err_t app_user_enroll(const app_user_t *info, app_res_t *out_res)
-{
+/* app.c */
 
+// Thêm tham số type: 0 = Finger, 1 = Card
+esp_err_t app_user_enroll(const app_user_t *info, int type, app_res_t *out_res)
+{
     memset(out_res, 0, sizeof(app_res_t));
 
-    // 1. Kiểm tra đầu vào
+    // 1. Validate đầu vào
     if (!info || strlen(info->student_id) == 0)
     {
+        ESP_LOGE(TAG, "Enroll failed: Missing Student ID");
         return ESP_ERR_INVALID_ARG;
     }
 
-    ESP_LOGI(TAG, ">>> REGISTER START (SD MODE): %s", info->name);
+    ESP_LOGI(TAG, ">>> REGISTER START: User=%s | Type=%s", info->name, (type == 0) ? "Finger" : "Card");
 
-    char uid[32] = {0};
+    esp_err_t err = ESP_FAIL;
 
-    // Bật cờ để UI hiển thị đang enroll
-    xEventGroupSetBits(s_evt_group, BIT_ENROLL_MODE);
-
-    // 2. Quét thẻ từ (RF Card)
-    // esp_err_t err_card = _step_scan_card(uid, sizeof(uid));
-    // if (err_card != ESP_OK)
-    // {
-    //     ESP_LOGW(TAG, "Register cancelled: Card scan failed");
-    //     xEventGroupClearBits(s_evt_group, BIT_ENROLL_MODE);
-    //     return err_card;
-    // }
-
-    uint16_t fid = 0;
-    esp_err_t err_finger = _step_scan_finger(&fid);
-    if (err_finger != ESP_OK)
+    // 3. Phân luồng xử lý dựa trên Type
+    if (type == 0)
     {
-        ESP_LOGW(TAG, "Register cancelled: Finger scan failed");
-        xEventGroupClearBits(s_evt_group, BIT_ENROLL_MODE);
-        return err_finger;
+        xEventGroupSetBits(s_evt_group, BIT_ENROLL_FINGER);
+        uint16_t fid = 0;
+        err = _step_scan_finger(&fid);
+        xEventGroupClearBits(s_evt_group, BIT_ENROLL_RFID);
+        if (err == ESP_OK)
+        {
+            out_res->finger_id = fid;
+            ESP_LOGI(TAG, "Fingerprint enrolled successfully. ID: %d", fid);
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Fingerprint enroll failed or timed out");
+        }
     }
-
-    xEventGroupClearBits(s_evt_group, BIT_ENROLL_MODE);
-
-    Student_Sheet_Object_t new_student;
-    memset(&new_student, 0, sizeof(Student_Sheet_Object_t));
-
-    strncpy(new_student.student_id, info->student_id, sizeof(new_student.student_id) - 1);
-    strncpy(new_student.name, info->name, sizeof(new_student.name) - 1);
-    strncpy(new_student.clazz, info->class, sizeof(new_student.clazz) - 1);
-
-    new_student.finger_uid = fid;
-    strncpy(new_student.card_uid, uid, sizeof(new_student.card_uid) - 1);
-
-    new_student.birthday = convert_string_to_timestamp(info->dob);
-
-    if (strcasecmp(info->gender, "Male") == 0)
+    else if (type == 1)
     {
-        new_student.ismale = true;
+        xEventGroupSetBits(s_evt_group, BIT_ENROLL_RFID);
+        char uid[32] = {0};
+        err = _step_scan_card(uid, sizeof(uid));
+        xEventGroupClearBits(s_evt_group, BIT_ENROLL_RFID);
+        if (err == ESP_OK)
+        {
+            strcpy(out_res->card_uid, uid);
+            ESP_LOGI(TAG, "Card enrolled successfully. UID: %s", uid);
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Card enroll failed or timed out");
+        }
     }
     else
     {
-        new_student.ismale = false;
+        ESP_LOGE(TAG, "Unknown enroll type: %d", type);
+        err = ESP_ERR_INVALID_ARG;
     }
 
-    ESP_LOGI(TAG, "Saving to SD Card...");
-    esp_err_t err_sd = Sheet_Enroll(&new_student);
+    if (err != ESP_OK)
+        return err;
+
+    Student_Sheet_Object_t student_obj;
+    memset(&student_obj, 0, sizeof(Student_Sheet_Object_t));
+
+    strncpy(student_obj.student_id, info->student_id, sizeof(student_obj.student_id) - 1);
+    strncpy(student_obj.name, info->name, sizeof(student_obj.name) - 1);
+    strncpy(student_obj.clazz, info->class, sizeof(student_obj.clazz) - 1);
+    student_obj.birthday = convert_string_to_timestamp(info->dob);
+    student_obj.ismale = (strcasecmp(info->gender, "Male") == 0);
+
+    // Lưu các thông tin mới quét được
+    if (type == 0)
+        student_obj.finger_uid = out_res->finger_id;
+    if (type == 1)
+        strncpy(student_obj.card_uid, out_res->card_uid, sizeof(student_obj.card_uid) - 1);
+
+    ESP_LOGI(TAG, "Saving User to SD Card...");
+
+    esp_err_t err_sd = Sheet_Enroll(&student_obj);
 
     if (err_sd != ESP_OK)
     {
-        ESP_LOGE(TAG, "Save to SD failed (Err: %d) -> Rolling back...", err_sd);
-        _rollback(fid);
+        ESP_LOGE(TAG, "Save to SD failed -> Rolling back sensor data...");
+        if (type == 0)
+            _rollback(out_res->finger_id);
         return ESP_FAIL;
     }
 
-    out_res->finger_id = fid;
-    strcpy(out_res->card_uid, uid);
-    ESP_LOGI(TAG, "<<< REGISTER DONE SUCCESSFULLY (Saved to SD)!");
+    ESP_LOGI(TAG, "Enroll saved locally. Syncing...");
+    sync_service_trigger_push();
 
-    if (display == NULL)
+    if (display != NULL)
     {
-        ESP_LOGE(TAG, "Heap exhausted! Cannot alloc display msg");
-        return ESP_ERR_NO_MEM;
+        display->gif_name = -1;
+        display->image_name = REGISTER;
+        xQueueSend(QueuetoTFT, (void *)&display, portMAX_DELAY);
     }
-    display->gif_name = -1;
-    display->image_name = REGISTER;
-    printf("start\n");
-    xQueueSend(QueuetoTFT, (void *)&display, portMAX_DELAY);
 
     return ESP_OK;
 }
@@ -457,63 +460,6 @@ static void timestamp_to_date_str(int64_t timestamp, char *out_str, size_t size)
         strftime(out_str, size, "%Y-%m-%d", timeinfo);
     else if (size > 0)
         out_str[0] = '\0';
-}
-
-esp_err_t app_user_list(char *buffer, size_t max_len)
-{
-    if (buffer == NULL || max_len == 0)
-        return ESP_ERR_INVALID_ARG;
-
-    memset(buffer, 0, max_len);
-    strcpy(buffer, "[");
-
-    size_t current_len = 1;
-    bool first = true;
-
-    Student_Sheet_Object_t stu;
-
-    if (Sheet_List_Begin() != ESP_OK)
-    {
-        strcat(buffer, "]");
-        return ESP_OK;
-    }
-
-    while (Sheet_List_Next(&stu) == ESP_OK)
-    {
-
-        if (current_len + 300 > max_len)
-            break;
-
-        if (!first)
-        {
-            strcat(buffer, ",");
-            current_len++;
-        }
-        first = false;
-
-        char date_str[16] = {0};
-        timestamp_to_date_str(stu.birthday, date_str, sizeof(date_str));
-
-        char *gender_str = stu.ismale ? "Male" : "Female";
-
-        char entry[300];
-        int len = snprintf(entry, sizeof(entry),
-                           "{\"student_id\":\"%.*s\",\"name\":\"%.*s\",\"class\":\"%.*s\",\"dob\":\"%s\",\"gender\":\"%s\",\"finger_id\":%u}",
-                           (int)sizeof(stu.student_id), stu.student_id,
-                           (int)sizeof(stu.name), stu.name,
-                           (int)sizeof(stu.clazz), stu.clazz,
-                           date_str,
-                           gender_str,
-                           stu.finger_uid);
-
-        strcat(buffer, entry);
-        current_len += len;
-    }
-
-    Sheet_List_End();
-
-    strcat(buffer, "]");
-    return ESP_OK;
 }
 
 static esp_err_t _step_scan_finger(uint16_t *out_id)
@@ -677,54 +623,54 @@ static esp_err_t save_record(attendance_record_t *record)
     return err;
 }
 
-// static void task_rfid(void *arg)
-// {
-//     ESP_LOGI(TAG, "RFID Task Started (Single Producer Mode)");
+static void task_rfid(void *arg)
+{
+    ESP_LOGI(TAG, "RFID Task Started (Single Producer Mode)");
 
-//     nfc_tag_info_t tag;
-//     char uid_str[21];
-//     char *error_msg = "ERROR";
+    nfc_tag_info_t tag;
+    char uid_str[21];
+    char *error_msg = "ERROR";
 
-//     while (1)
-//     {
-//         // nfc_service_wake();
-//         esp_err_t ret = nfc_service_check_card(&tag, 10);
-//         // nfc_service_sleep();
-//         if (ret == ESP_OK)
-//         {
-//             char *ptr = uid_str;
-//             for (int i = 0; i < tag.uid_len; i++)
-//             {
-//                 ptr += sprintf(ptr, "%02X", tag.uid[i]);
-//             }
+    while (1)
+    {
+        // nfc_service_wake();
+        esp_err_t ret = nfc_service_check_card(&tag, 10);
+        // nfc_service_sleep();
+        if (ret == ESP_OK)
+        {
+            char *ptr = uid_str;
+            for (int i = 0; i < tag.uid_len; i++)
+            {
+                ptr += sprintf(ptr, "%02X", tag.uid[i]);
+            }
 
-//             ESP_LOGI(TAG, "Card Detected: %s", uid_str);
+            ESP_LOGI(TAG, "Card Detected: %s", uid_str);
 
-//             EventBits_t bits = xEventGroupGetBits(s_evt_group);
+            EventBits_t bits = xEventGroupGetBits(s_evt_group);
 
-//             if (bits & BIT_ENROLL_MODE)
-//             {
-//                 ESP_LOGI(TAG, "Enroll Mode: Sending UID to Queue...");
-//                 xQueueOverwrite(s_rfid_enroll_queue, uid_str);
-//             }
-//             else
-//             {
-//                 ESP_LOGI(TAG, "Attendance Mode: Processing...");
+            if (bits & BIT_ENROLL_RFID)
+            {
+                ESP_LOGI(TAG, "Enroll Mode: Sending UID to Queue...");
+                xQueueOverwrite(s_rfid_enroll_queue, uid_str);
+            }
+            else
+            {
+                ESP_LOGI(TAG, "Attendance Mode: Processing...");
 
-//                 attendance_record_t record;
-//                 memset(&record, 0, sizeof(attendance_record_t));
-//                 record.type = ATTENDANCE_TYPE_CARD;
+                attendance_record_t record;
+                memset(&record, 0, sizeof(attendance_record_t));
+                record.type = ATTENDANCE_TYPE_CARD;
 
-//                 strlcpy(record.data.card.uid, uid_str, sizeof(record.data.card.uid));
+                strlcpy(record.data.card.uid, uid_str, sizeof(record.data.card.uid));
 
-//                 save_record(&record);
-//             }
+                save_record(&record);
+            }
 
-//             vTaskDelay(pdMS_TO_TICKS(2000));
-//         }
-//         vTaskDelay(pdMS_TO_TICKS(500));
-//     }
-// }
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
 
 static void task_finger(void *arg)
 {
@@ -736,7 +682,7 @@ static void task_finger(void *arg)
         if (ret == ESP_OK)
         {
             EventBits_t bits = xEventGroupGetBits(s_evt_group);
-            if (bits & BIT_ENROLL_MODE)
+            if (bits & BIT_ENROLL_FINGER)
             {
                 uint16_t target_id;
                 if (as608_get_next_free_id(&target_id) != ESP_OK)

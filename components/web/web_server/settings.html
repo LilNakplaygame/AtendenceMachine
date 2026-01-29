@@ -63,6 +63,56 @@
                 </div>
             </div>
 
+            <div class="card-grid" style="margin-top: 20px;">
+                <div class="card-wifi">
+                    <div
+                        style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                        <h3 style="margin: 0; font-size: 16px;">Google Sheet Sync</h3>
+                        <span id="config-status" style="font-size: 12px; font-weight: bold; color: #dc3545;">
+                            ● Not Configured
+                        </span>
+                    </div>
+
+                    <form id="gsheetForm" class="form-wifi form-settings">
+                        <div class="mini-tabs">
+                            <div id="tab-manual" class="mini-tab-btn active">Manual Input</div>
+                            <div id="tab-auto" class="mini-tab-btn">Auto Generate</div>
+                        </div>
+
+                        <input type="hidden" id="gsheetMode" value="manual">
+
+                        <div id="manual-section">
+                            <label for="gasUrl">Google Apps Script URL (Web App)</label>
+                            <input type="text" id="gasUrl" placeholder="https://script.google.com/macros/s/..." required
+                                style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; font-size: 16px;" />
+                            <p style="font-size: 12px; color: #888; margin-top: 5px; margin-bottom: 15px;">
+                                Paste your existing script URL here.
+                            </p>
+                        </div>
+
+                        <div id="auto-section" style="display:none;">
+                            <label for="userEmail">Google Account Email</label>
+                            <input type="email" id="userEmail" placeholder="example@gmail.com"
+                                style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; font-size: 16px;" />
+                            <p style="font-size: 12px; color: #888; margin-top: 5px; margin-bottom: 15px;">
+                                Enter email to authorize access to the new Sheet.
+                            </p>
+                        </div>
+
+                        <input type="submit" value="Save" />
+                    </form>
+
+                    <div id="gsheet-result" class="value"></div>
+
+                    <div id="gsheet-link-wrap"
+                        style="display:none; margin-top: 15px; padding: 10px; background: #e9ecef; border-radius: 4px;">
+                        <span style="font-weight: bold; font-size: 12px; color: #555;">Current Sheet:</span><br>
+                        <a id="generated-link" href="#" target="_blank"
+                            style="word-break: break-all; color: #0056b3; text-decoration: none;"></a>
+                    </div>
+                </div>
+            </div>
+
             <div class="deep-sleep-wrap">
                 <button id="btn-deep-sleep" type="button" class="btn-deep-sleep">
                     Enter deep sleep
@@ -203,6 +253,168 @@
             req.setRequestHeader("Content-Type", "application/json");
             req.send("{}");
         });
+
+
+        const gsheetForm = document.getElementById('gsheetForm');
+
+        const tabManual = document.getElementById('tab-manual');
+        const tabAuto = document.getElementById('tab-auto');
+        const hiddenModeInput = document.getElementById('gsheetMode');
+
+        const manualSection = document.getElementById('manual-section');
+        const autoSection = document.getElementById('auto-section');
+
+        const gsheetResult = document.getElementById('gsheet-result');
+        const gsheetLinkWrap = document.getElementById('gsheet-link-wrap');
+        const generatedLink = document.getElementById('generated-link');
+        const configStatus = document.getElementById('config-status'); // Thêm dòng này
+
+        function switchTab(mode) {
+            hiddenModeInput.value = mode;
+
+            if (mode === 'auto') {
+                tabAuto.classList.add('active');
+                tabManual.classList.remove('active');
+                manualSection.style.display = 'none';
+                autoSection.style.display = 'block';
+                document.getElementById('gasUrl').required = false;
+                document.getElementById('userEmail').required = true;
+            } else {
+                tabManual.classList.add('active');
+                tabAuto.classList.remove('active');
+                manualSection.style.display = 'block';
+                autoSection.style.display = 'none';
+                document.getElementById('gasUrl').required = true;
+                document.getElementById('userEmail').required = false;
+            }
+        }
+
+        tabManual?.addEventListener('click', () => switchTab('manual'));
+        tabAuto?.addEventListener('click', () => switchTab('auto'));
+
+        gsheetForm?.addEventListener('submit', function (e) {
+            e.preventDefault();
+
+            const mode = hiddenModeInput.value;
+            let payload = { mode: mode };
+
+            if (mode === 'manual') {
+                const gasUrl = document.getElementById('gasUrl').value.trim();
+                if (!gasUrl) return;
+                payload.gas_url = gasUrl;
+            } else {
+                const email = document.getElementById('userEmail').value.trim();
+                if (!email) return;
+                payload.user_email = email;
+            }
+
+            // Thông báo loading khác nhau tùy mode
+            if (mode === 'auto') {
+                gsheetResult.textContent = "Generating Sheet, please wait (5-10s)...";
+                gsheetResult.style.color = "blue";
+            } else {
+                gsheetResult.textContent = "Saving configuration...";
+                gsheetResult.style.color = "#555";
+            }
+
+            showLoader(true);
+            gsheetLinkWrap.style.display = 'none'; // Tạm ẩn link cũ
+
+            const req = new XMLHttpRequest();
+            req.onreadystatechange = function () {
+                if (req.readyState === 4) {
+                    showLoader(false);
+                    let resp = {};
+                    try { resp = JSON.parse(req.responseText || "{}"); } catch (e) { }
+
+                    if (req.status === 200) {
+
+                        // [CASE 1] Auto Generate thành công -> Trả về Link
+                        if (resp.status === "generated" && resp.sheet_link) {
+                            // Điền link vào ô Manual
+                            document.getElementById('gasUrl').value = resp.sheet_link;
+
+                            // Chuyển tab để user thấy link
+                            switchTab('manual');
+
+                            // Thông báo hành động tiếp theo
+                            gsheetResult.textContent = "Sheet Created! Verify URL above and click 'Save' to finish.";
+                            gsheetResult.style.color = "#d39e00"; // Màu cam cảnh báo
+
+                            // Hiển thị link bên dưới để bấm thử
+                            generatedLink.href = resp.sheet_link;
+                            generatedLink.textContent = resp.sheet_link;
+                            gsheetLinkWrap.style.display = 'block';
+                        }
+                        // [CASE 2] Manual Save thành công -> Đã lưu NVS
+                        else if (resp.status === "saved") {
+                            gsheetResult.textContent = "Configuration Saved Successfully!";
+                            gsheetResult.style.color = "green";
+
+                            // Cập nhật trạng thái Connected
+                            configStatus.innerHTML = '● Connected';
+                            configStatus.style.color = '#28a745';
+
+                            // Hiển thị link hiện tại
+                            const currentUrl = document.getElementById('gasUrl').value;
+                            generatedLink.href = currentUrl;
+                            generatedLink.textContent = currentUrl;
+                            gsheetLinkWrap.style.display = 'block';
+                        }
+                        // [CASE 3] Lỗi
+                        else {
+                            gsheetResult.textContent = resp.message ? ("Error: " + resp.message) : "Operation failed.";
+                            gsheetResult.style.color = "red";
+                        }
+                    } else {
+                        gsheetResult.textContent = "Network Error.";
+                        gsheetResult.style.color = "red";
+                    }
+                }
+            };
+
+            req.open("POST", "/settings/google_config", true);
+            req.setRequestHeader("Content-Type", "application/json");
+            req.send(JSON.stringify(payload));
+        });
+
+        function loadGoogleConfig() {
+            const req = new XMLHttpRequest();
+            req.onreadystatechange = function () {
+                if (req.readyState === 4 && req.status === 200) {
+                    try {
+                        const config = JSON.parse(req.responseText);
+
+                        // Load dữ liệu
+                        if (config.mode) switchTab(config.mode);
+                        else switchTab('manual');
+
+                        if (config.gas_url) document.getElementById('gasUrl').value = config.gas_url;
+                        if (config.user_email) document.getElementById('userEmail').value = config.user_email;
+
+                        // Check trạng thái Configured
+                        if (config.gas_url && config.gas_url.length > 10) {
+                            configStatus.innerHTML = '● Connected';
+                            configStatus.style.color = '#28a745';
+
+                            generatedLink.href = config.gas_url;
+                            generatedLink.textContent = config.gas_url;
+                            gsheetLinkWrap.style.display = 'block';
+                        } else {
+                            configStatus.innerHTML = '● Not Configured';
+                            configStatus.style.color = '#dc3545';
+                            gsheetLinkWrap.style.display = 'none';
+                        }
+                    } catch (e) {
+                        switchTab('manual');
+                    }
+                }
+            };
+            req.open("GET", "/settings/get_google_config", true);
+            req.send();
+        }
+
+        loadGoogleConfig();
     </script>
 </body>
 
