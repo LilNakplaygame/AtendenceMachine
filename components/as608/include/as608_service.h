@@ -27,7 +27,7 @@ extern "C"
     esp_err_t as608_service_delete_id(uint16_t finger_id, uint16_t count);
     esp_err_t as608_service_delete_all(void);
     esp_err_t as608_get_next_free_id(uint16_t *out_id);
-
+    void as608_service_resume(void);
 #ifdef __cplusplus
 }
 #endif

@@ -2,327 +2,361 @@
 <html lang="en">
 
 <head>
-    <meta charset="utf-8" />
-    <title>Members Manager</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
-    <link rel="stylesheet" href="style.css" />
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Member Management</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        /* Tinh chỉnh riêng cho trang Members */
+
+        /* Thanh tìm kiếm */
+        .search-wrapper {
+            position: relative;
+            margin-bottom: 20px;
+        }
+
+        .search-box {
+            width: 100%;
+            padding: 12px 15px;
+            border: 2px solid #e1e4e8;
+            border-radius: 6px;
+            font-size: 16px;
+            transition: border-color 0.3s;
+        }
+
+        .search-box:focus {
+            border-color: #034078;
+            outline: none;
+        }
+
+        /* Phân trang */
+        .pagination {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 15px;
+            margin-top: 25px;
+            padding-top: 15px;
+            border-top: 1px solid #eee;
+        }
+
+        .page-btn {
+            padding: 8px 16px;
+            background: #fff;
+            border: 1px solid #034078;
+            color: #034078;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.2s;
+        }
+
+        .page-btn:hover:not(:disabled) {
+            background: #034078;
+            color: #fff;
+        }
+
+        .page-btn:disabled {
+            border-color: #ccc;
+            color: #ccc;
+            cursor: not-allowed;
+        }
+
+        #pageIndicator {
+            font-weight: bold;
+            color: #555;
+        }
+
+        /* Toast Notification */
+        #toast {
+            visibility: hidden;
+            min-width: 150px;
+            background-color: #333;
+            color: #fff;
+            text-align: center;
+            border-radius: 50px;
+            padding: 12px 24px;
+            position: fixed;
+            z-index: 9999;
+            left: 50%;
+            bottom: 30px;
+            transform: translateX(-50%);
+            font-size: 14px;
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
+            opacity: 0;
+            transition: opacity 0.3s, bottom 0.3s;
+        }
+
+        #toast.show {
+            visibility: visible;
+            opacity: 1;
+            bottom: 50px;
+        }
+
+        /* Control Panel Grid */
+        .control-panel-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+
+        .action-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 50px;
+            border-radius: 6px;
+            color: white;
+            border: none;
+            font-weight: bold;
+            cursor: pointer;
+            font-size: 14px;
+            transition: transform 0.1s;
+        }
+
+        .action-btn:active {
+            transform: scale(0.98);
+        }
+
+        /* Responsive */
+        @media (max-width: 600px) {
+            .control-panel-grid {
+                grid-template-columns: 1fr;
+            }
+
+            td:nth-child(3),
+            th:nth-child(3),
+            td:nth-child(4),
+            th:nth-child(4) {
+                display: none;
+            }
+        }
+    </style>
 </head>
 
 <body>
+    <div id="loader">
+        <div class="loading"></div>
+    </div>
+
     <section class="topnav">
         <div class="tabs-container">
             <a class="tab" href="/wifi_manager">Wifi Config</a>
-            <a class="tab" href="/">Members</a>
+            <a class="tab" href="/" style="color: #022b52; background-color: #f0f4f8;">Members</a>
             <a class="tab" href="/settings">Settings</a>
             <span class="tab-slider slider-members"></span>
         </div>
     </section>
 
-    <section class="wifi-config">
-        <div class="content" style="max-width: 1000px;">
-            <div class="card-grid">
-                <div class="card-wifi">
-                    <h2>Control Panel</h2>
-                    <div class="dashboard-grid">
-                        <button id="btn-load-list" class="dash-btn btn-enroll">
-                            <span class="icon">📋</span>
-                            <span class="text">Reload List</span>
-                        </button>
-                        <button id="btn-update" class="dash-btn btn-update">
-                            <span class="icon">📥</span>
-                            <span class="text">Update Data</span>
-                        </button>
-                        <button id="btn-sync" class="dash-btn btn-sync">
-                            <span class="icon">☁️</span>
-                            <span class="text">Sync Logs</span>
-                        </button>
-                    </div>
-                    <div id="main-status" class="status-box">System Initializing...</div>
+    <div class="wifi-config">
+        <div class="content">
+
+            <div id="toast">Notification</div>
+
+            <div class="card-list" style="margin-top: 0;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                    <h3>Control Panel</h3>
+                    <span id="statusText" style="font-size: 12px; color: #888;">Ready</span>
+                </div>
+
+                <div class="control-panel-grid">
+                    <button class="action-btn btn-enroll" onclick="loadMembers()">
+                        Reload List
+                    </button>
+
+                    <button class="action-btn btn-update" onclick="performAction('update')">
+                        Update to SD
+                    </button>
+
+                    <button class="action-btn btn-sync" onclick="performAction('sync_logs')">
+                        Sync Logs
+                    </button>
                 </div>
             </div>
 
             <div class="card-list">
                 <h3>Member List</h3>
+                <br>
+
+                <div class="search-wrapper">
+                    <input type="text" id="searchInput" class="search-box" placeholder="Search Name or ID..."
+                        onkeyup="filterMembers()">
+                </div>
+
                 <div style="overflow-x:auto;">
-                    <table id="members-table">
+                    <table>
                         <thead>
                             <tr>
                                 <th>ID</th>
-                                <th>Full Name</th>
+                                <th>Name</th>
                                 <th>Class</th>
-                                <th>Birth Date</th>
                                 <th>Gender</th>
-                                <th style="text-align:center;">Fingerprint</th>
-                                <th style="text-align:center;">RFID Card</th>
+                                <th class="status-cell">Finger</th>
+                                <th class="status-cell">Card</th>
                             </tr>
                         </thead>
-                        <tbody id="members-body">
-                            <tr>
-                                <td colspan="7" style="text-align:center;">Click "Reload List" to fetch data...</td>
-                            </tr>
+                        <tbody id="memberTableBody">
                         </tbody>
                     </table>
                 </div>
-            </div>
 
-        </div>
-    </section>
+                <div class="pagination" id="paginationControls">
+                    <button onclick="changePage(-1)" id="btnPrev" class="page-btn">Prev</button>
+                    <span id="pageIndicator">Page 1 / 1</span>
+                    <button onclick="changePage(1)" id="btnNext" class="page-btn">Next</button>
+                </div>
 
-    <div id="scan-modal" class="modal hidden">
-        <div class="modal-backdrop"></div>
-        <div class="modal-dialog" style="text-align:center;">
-            <div class="modal-header" style="justify-content: center;">
-                <h3 id="modal-title">USER ENROLLMENT</h3>
-            </div>
-            <div class="form-wifi" style="text-align: center;">
-                <h2 id="scan-name" style="margin:10px 0; color:#034078;">...</h2>
-                <p>ID: <span id="scan-id" style="font-weight:bold;">...</span></p>
-
-                <div class="loading" style="margin: 20px auto; width: 60px; height: 60px;"></div>
-
-                <p id="scan-msg" style="font-weight:bold;">Place Finger OR Swipe Card</p>
-
-                <div class="modal-actions single">
-                    <button class="btn-delete-member" onclick="closeModal('scan-modal')">Cancel</button>
+                <div style="text-align: center; margin-top: 10px; font-size: 12px; color: #666;">
+                    Total: <span id="totalMembers">0</span> members
                 </div>
             </div>
         </div>
     </div>
 
     <script>
-        const IS_TEST_MODE = true;
+        // --- GLOBAL VARIABLES ---
+        let allMembers = [];
+        let filteredMembers = [];
+        let currentPage = 1;
+        const itemsPerPage = 10;
 
-        const MOCK_DATA = {
-            url: { url: "https://script.google.com/macros/s/AKfycbx.../exec" },
-            members: [
-                { id: "101", name: "Nguyễn Văn A", class: "12A1", dob: "2006-01-01", gender: "Nam", finger_id: 5, rfid: "" },
-                { id: "102", name: "Trần Thị B", class: "12A2", dob: "2006-02-02", gender: "Nữ", finger_id: -1, rfid: "A1B2C3" },
-                { id: "103", name: "Lê Văn C", class: "11B5", dob: "2007-05-10", gender: "Nam", finger_id: 2, rfid: "X9Y8Z7" },
-                { id: "104", name: "Phạm Thị D", class: "10C1", dob: "2008-09-09", gender: "Nữ", finger_id: -1, rfid: "" }
-            ],
-            enroll_success: { status: "success", msg: "Enrollment Complete" },
-            generic_success: { status: "success" }
-        };
+        // --- UI HELPERS ---
 
-        const btnLoadList = document.getElementById('btn-load-list');
-        const btnUpdate = document.getElementById('btn-update');
-        const btnSync = document.getElementById('btn-sync');
-        const statusBox = document.getElementById('main-status');
-        const tableBody = document.getElementById('members-body');
-
-        // Đã xóa các biến tham chiếu đến input URL/Email
-
-        async function apiCall(endpoint, options = {}) {
-            if (IS_TEST_MODE) {
-                console.log(`[TEST] Calling: ${endpoint}`, options);
-                await new Promise(r => setTimeout(r, 600));
-                if (endpoint === '/get-url') return MOCK_DATA.url;
-                if (endpoint === '/get-members') return MOCK_DATA.members;
-                if (endpoint === '/enroll') return MOCK_DATA.enroll_success;
-                if (['/save-url', '/update-list', '/sync-logs'].includes(endpoint)) return MOCK_DATA.generic_success;
-                return {};
-            } else {
-                const req = await fetch(endpoint, options);
-                return await req.json();
-            }
+        // [NEW]: Hàm bật/tắt Loader toàn màn hình
+        function showLoader(show) {
+            const loader = document.getElementById('loader');
+            if (loader) loader.style.display = show ? 'flex' : 'none';
         }
 
-        function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
-        function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
-
-        function setStatus(text, color) {
-            if (statusBox) {
-                statusBox.textContent = text;
-                statusBox.style.color = color || "black";
-            }
+        function showToast(msg) {
+            const toast = document.getElementById("toast");
+            toast.innerText = msg;
+            toast.className = "show";
+            document.getElementById("statusText").innerText = msg;
+            setTimeout(() => { toast.className = toast.className.replace("show", ""); }, 3000);
         }
 
-        function enableButtons(enabled) {
-            const val = !enabled;
-            const opacity = enabled ? '1' : '0.5';
-            const cursor = enabled ? 'pointer' : 'not-allowed';
-            if (btnLoadList) { btnLoadList.disabled = val; btnLoadList.style.opacity = opacity; btnLoadList.style.cursor = cursor; }
-            if (btnUpdate) { btnUpdate.disabled = val; btnUpdate.style.opacity = opacity; btnUpdate.style.cursor = cursor; }
-            if (btnSync) { btnSync.disabled = val; btnSync.style.opacity = opacity; btnSync.style.cursor = cursor; }
-        }
+        // --- CORE LOGIC ---
 
-        window.addEventListener('DOMContentLoaded', checkEspUrl);
-
-        // Vẫn giữ hàm này để check xem thiết bị đã config chưa, nếu chưa thì disable nút
-        async function checkEspUrl() {
-            try {
-                const data = await apiCall('/get-url');
-                const url = data.url || "";
-
-                // Logic hiển thị trạng thái hệ thống
-                if (url.length > 10 && url.includes("http")) {
-                    enableButtons(true);
-                    setStatus(IS_TEST_MODE ? "System Ready (TEST MODE)" : "System Ready", "green");
-                    fetchMembers(); // Tự động tải danh sách nếu đã sẵn sàng
-                } else {
-                    enableButtons(false);
-                    setStatus("Please configure in Settings!", "red");
-                    tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:red;">Missing Configuration. Go to Settings tab.</td></tr>';
-                }
-            } catch (e) {
-                setStatus("Device Disconnected", "red");
-                enableButtons(false);
-            }
-        }
-
-        async function fetchMembers() {
-            if (btnLoadList.disabled) return;
-            setStatus("Loading members...", "blue");
-            tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;">Loading...</td></tr>';
+        async function loadMembers() {
+            showLoader(true); // Hiện loader to
+            showToast("Loading Data...");
 
             try {
-                const members = await apiCall('/get-members');
-                renderTable(members);
-                setStatus("Members loaded", "green");
-            } catch (e) {
-                setStatus("Failed to load list", "red");
-                tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:red;">Error loading data</td></tr>';
+                // Gọi API lấy danh sách
+                const response = await fetch('/reload');
+                if (!response.ok) throw new Error("API Error");
+
+                const data = await response.json();
+
+                allMembers = data;
+                filteredMembers = data;
+                currentPage = 1;
+
+                renderTable();
+                showToast("Data Loaded Successfully");
+            } catch (error) {
+                console.error(error);
+                showToast("Load Failed");
+            } finally {
+                showLoader(false); // Ẩn loader
             }
         }
 
-        // --- RENDER TABLE (Đã bỏ icon tay/thẻ, chỉ giữ dấu check) ---
-        function renderTable(data) {
-            tableBody.innerHTML = "";
+        function filterMembers() {
+            const query = document.getElementById("searchInput").value.toLowerCase();
+            filteredMembers = allMembers.filter(m =>
+                (m.name && m.name.toLowerCase().includes(query)) ||
+                (m.student_id && m.student_id.toLowerCase().includes(query))
+            );
+            currentPage = 1;
+            renderTable();
+        }
 
-            if (data.length === 0) {
-                tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;">No members found. Please "Update Data".</td></tr>';
+        function renderTable() {
+            const tbody = document.getElementById("memberTableBody");
+            tbody.innerHTML = "";
+            document.getElementById("totalMembers").innerText = filteredMembers.length;
+
+            if (filteredMembers.length === 0) {
+                tbody.innerHTML = "<tr><td colspan='6' style='text-align:center; padding: 20px; color: #999;'>No members found</td></tr>";
+                document.getElementById("pageIndicator").innerText = "0 / 0";
                 return;
             }
 
-            data.sort((a, b) => {
-                const aFull = (a.finger_id > 0 && a.rfid.length > 0);
-                const bFull = (b.finger_id > 0 && b.rfid.length > 0);
-                return (aFull === bFull) ? 0 : (aFull ? 1 : -1);
-            });
+            const totalPages = Math.ceil(filteredMembers.length / itemsPerPage);
+            if (currentPage > totalPages) currentPage = totalPages;
+            if (currentPage < 1) currentPage = 1;
 
-            data.forEach(user => {
-                const tr = document.createElement('tr');
-                tr.id = `row-${user.id}`;
+            const start = (currentPage - 1) * itemsPerPage;
+            const end = start + itemsPerPage;
+            const pageData = filteredMembers.slice(start, end);
 
-                // --- XỬ LÝ CỘT VÂN TAY (Bỏ icon 🖐) ---
-                let fingerCellContent;
-                if (user.finger_id && parseInt(user.finger_id) > 0) {
-                    // Đã có -> Hiện dấu tích xanh
-                    fingerCellContent = `<span class="registered-icon" title="ID: ${user.finger_id}" style="color:green; font-weight:bold;">✔</span>`;
-                } else {
-                    // Chưa có -> Nút Enroll
-                    fingerCellContent = `<button class="btn-cell-enroll" onclick="startEnroll('${user.id}', '${user.name}', '${user.class}', '${user.dob}', '${user.gender}', 'finger')">+ Enroll</button>`;
-                }
+            pageData.forEach(user => {
+                const fingerColor = user.finger_uid > 0 ? 'green' : '#ccc';
+                const cardColor = (user.card_uid && user.card_uid.length > 0) ? 'green' : '#ccc';
 
-                // --- XỬ LÝ CỘT THẺ TỪ (Bỏ icon 💳) ---
-                let cardCellContent;
-                if (user.rfid && user.rfid.length > 0) {
-                    // Đã có -> Hiện dấu tích xanh
-                    cardCellContent = `<span class="registered-icon" title="UID: ${user.rfid}" style="color:green; font-weight:bold;">✔</span>`;
-                } else {
-                    // Chưa có -> Nút Enroll
-                    cardCellContent = `<button class="btn-cell-enroll" onclick="startEnroll('${user.id}', '${user.name}', '${user.class}', '${user.dob}', '${user.gender}', 'card')">+ Enroll</button>`;
-                }
-
-                tr.innerHTML = `
-                    <td><b>${user.id}</b></td>
-                    <td>${user.name}</td>
-                    <td>${user.class}</td>
-                    <td>${user.dob}</td>
-                    <td>${user.gender}</td>
-                    <td class="status-cell">${fingerCellContent}</td>
-                    <td class="status-cell">${cardCellContent}</td>
+                const row = `
+                    <tr>
+                        <td><b>${user.student_id || '---'}</b></td>
+                        <td>${user.name || 'Unknown'}</td>
+                        <td>${user.clazz || '-'}</td>
+                        <td>${user.ismale ? 'Male' : 'Female'}</td>
+                        <td class="status-cell"><span style="color:${fingerColor}; font-size: 1.2rem;">●</span></td>
+                        <td class="status-cell"><span style="color:${cardColor}; font-size: 1.2rem;">●</span></td>
+                    </tr>
                 `;
-                tableBody.appendChild(tr);
+                tbody.insertAdjacentHTML('beforeend', row);
             });
+
+            document.getElementById("pageIndicator").innerText = `Page ${currentPage} / ${totalPages}`;
+            document.getElementById("btnPrev").disabled = (currentPage === 1);
+            document.getElementById("btnNext").disabled = (currentPage === totalPages);
         }
 
-        if (btnLoadList) btnLoadList.addEventListener('click', fetchMembers);
+        function changePage(delta) {
+            currentPage += delta;
+            renderTable();
+        }
 
-        window.startEnroll = async function (id, name, clazz, dob, gender, type) {
-            openModal('scan-modal');
-            document.getElementById('scan-name').textContent = name;
-            document.getElementById('scan-id').textContent = id;
+        async function performAction(action) {
+            showLoader(true); // Hiện loader to
 
-            const msg = document.getElementById('scan-msg');
-            msg.style.color = "black";
+            const msg = (action === 'update') ? "Updating..." : "Syncing...";
+            showToast(msg);
 
-            if (type === 'finger') {
-                msg.innerHTML = "👉 Vui lòng đặt <b>NGÓN TAY</b> lên cảm biến";
-            } else if (type === 'card') {
-                msg.innerHTML = "👉 Vui lòng quẹt <b>THẺ TỪ</b>";
+            let url = '';
+            if (action === 'update') {
+                url = '/update-list';
             } else {
-                msg.textContent = "Waiting for Finger OR Card...";
+                url = '/sync';
             }
 
             try {
-                const res = await apiCall('/enroll', {
+                const response = await fetch(url, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ student_id: id, name: name, class: clazz, dob: dob, gender: gender, type: type })
+                    body: '{}'
                 });
 
-                if (res.status === 'success') {
-                    msg.style.color = 'green';
-                    msg.innerHTML = `✅ <b>THÀNH CÔNG!</b>`;
+                const result = await response.json();
 
-                    if (IS_TEST_MODE) {
-                        const u = MOCK_DATA.members.find(x => x.id === id);
-                        if (u) {
-                            if (type === 'finger') u.finger_id = 99;
-                            if (type === 'card') u.rfid = "NEW_CARD";
-                        }
-                    }
-
-                    setTimeout(() => {
-                        closeModal('scan-modal');
-                        fetchMembers();
-                    }, 1500);
-
+                if (response.ok && result.status === 'success') {
+                    showToast("Success");
+                    if (action === 'update') setTimeout(loadMembers, 2000);
                 } else {
-                    msg.style.color = 'red';
-                    let err = res.message || "Lỗi thiết bị";
-                    if (err === "timeout") err = "Hết thời gian (Không nhận được tín hiệu)";
-                    if (err.includes("duplicate")) err = "Dữ liệu đã tồn tại!";
-                    msg.innerHTML = `❌ <b>THẤT BẠI:</b> ${err}`;
+                    showToast("Failed: " + (result.message || "Unknown error"));
                 }
-            } catch (err) {
-                msg.style.color = 'red';
-                msg.textContent = "⚠️ Mất kết nối!";
+            } catch (e) {
+                console.error(e);
+                showToast("Connection Error");
+            } finally {
+                showLoader(false); // Ẩn loader
             }
-        };
-
-        if (btnUpdate) {
-            btnUpdate.addEventListener('click', async () => {
-                if (btnUpdate.disabled) return;
-                if (!confirm("Download list from Google Sheet?")) return;
-                setStatus("Downloading...", "blue");
-                try {
-                    const res = await apiCall('/update-list');
-                    if (res.status === 'success') {
-                        setStatus("Update Success!", "green");
-                        if (IS_TEST_MODE) { MOCK_DATA.members.forEach(u => { u.finger_id = -1; u.rfid = ""; }); }
-                        setTimeout(() => fetchMembers(), 500);
-                    } else {
-                        setStatus("Update Failed: " + res.message, "red");
-                    }
-                } catch (e) { setStatus("Connection Error", "red"); }
-            });
         }
 
-        if (btnSync) {
-            btnSync.addEventListener('click', async () => {
-                if (btnSync.disabled) return;
-                setStatus("Uploading logs...", "blue");
-                try {
-                    const res = await apiCall('/sync-logs', { method: 'POST' });
-                    setStatus(res.status === 'success' ? "Sync Success!" : "Sync Failed", res.status === 'success' ? "green" : "red");
-                } catch (e) { setStatus("Connection Error", "red"); }
-            });
-        }
-
-        // Đã xóa event listener cho nút Save URL vì nút đó đã bị xóa
+        window.onload = loadMembers;
     </script>
 </body>
 

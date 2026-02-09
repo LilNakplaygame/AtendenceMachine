@@ -23,6 +23,8 @@
 #define IP_LOCK_TIMEOUT_SEC 300
 #define MAX_JSON_BODY_SIZE 4096
 
+#define BUFFER_SIZE 4096
+
 static const char *TAG = "HTTP_SERVER";
 static httpd_handle_t s_server = NULL;
 
@@ -150,9 +152,6 @@ static esp_err_t http_get_json_body(httpd_req_t *req, cJSON **root)
     return ESP_OK;
 }
 
-/**
- * @brief Đọc và bỏ qua body (để làm sạch socket)
- */
 static void http_drain_body(httpd_req_t *req)
 {
     char dump[128];
@@ -407,13 +406,12 @@ static esp_err_t members_enroll_handler(httpd_req_t *req)
     if ((item = cJSON_GetObjectItem(root, "gender")) && item->valuestring)
         strncpy(user_info.gender, item->valuestring, sizeof(user_info.gender) - 1);
 
-    // --- 2. Parsing loại đăng ký (MỚI THÊM) ---
-    int enroll_type = 0; // Mặc định là 0 (Finger)
+    int enroll_type = 0;
     if ((item = cJSON_GetObjectItem(root, "type")) && item->valuestring)
     {
         if (strcmp(item->valuestring, "card") == 0)
         {
-            enroll_type = 1; // 1 = Card
+            enroll_type = 1;
         }
     }
 
@@ -447,72 +445,58 @@ static esp_err_t members_enroll_handler(httpd_req_t *req)
     }
 }
 
-static esp_err_t members_list_handler(httpd_req_t *req)
+static esp_err_t members_reload_handler(httpd_req_t *req)
 {
+    // 1. Kiểm tra quyền và thiết lập header
     if (check_permissions(req, false) != ESP_OK)
-    {
         return ESP_OK;
-    }
-
     set_no_cache(req);
-    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_type(req, "application/json");
 
+    // 2. Bắt đầu đọc file
     if (Sheet_List_Begin() != ESP_OK)
     {
         return httpd_resp_sendstr(req, "[]");
     }
 
-    // 4. Bắt đầu gửi JSON Array: Gửi dấu mở ngoặc "["
-    // Sử dụng httpd_resp_send_chunk để gửi từng phần
-    if (httpd_resp_send_chunk(req, "[", 1) != ESP_OK)
+    esp_err_t ret = ESP_OK;
+    char *big_buffer = malloc(BUFFER_SIZE);
+    if (!big_buffer)
     {
         Sheet_List_End();
-        return ESP_FAIL;
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
     }
+
+    // Gửi ký tự mở đầu mảng JSON
+    httpd_resp_send_chunk(req, "[", 1);
 
     Student_Sheet_Object_t stu;
-    // Cấp phát buffer tạm để chứa chuỗi JSON của 1 sinh viên.
-    // 512 bytes là đủ cho một object JSON sinh viên.
-    char *json_buffer = malloc(512);
-    if (!json_buffer)
-    {
-        ESP_LOGE(TAG, "Failed to allocate memory for JSON buffer");
-        Sheet_List_End();
-        // Gửi chunk cuối cùng để kết thúc response dù có lỗi
-        httpd_resp_send_chunk(req, NULL, 0);
-        return ESP_ERR_NO_MEM;
-    }
-
     bool first_item = true;
+    int offset = 0;
 
-    // 5. Vòng lặp đọc từng sinh viên từ file
+    // 3. Vòng lặp đọc và gom nhóm dữ liệu (Batching)
     while (Sheet_List_Next(&stu) == ESP_OK)
     {
-        // Nếu không phải phần tử đầu tiên, gửi dấu phẩy "," trước để ngăn cách các object JSON
+        // Dự phòng khoảng 300-350 byte cho mỗi bản ghi sinh viên
+        if (offset + 350 > BUFFER_SIZE)
+        {
+            ret = httpd_resp_send_chunk(req, big_buffer, offset);
+            if (ret != ESP_OK)
+                break;
+            offset = 0;
+        }
+
+        // Thêm dấu phẩy phân tách giữa các object JSON
+        int prep_len = 0;
         if (!first_item)
         {
-            if (httpd_resp_send_chunk(req, ",", 1) != ESP_OK)
-            {
-                free(json_buffer);
-                Sheet_List_End();
-                return ESP_FAIL;
-            }
+            big_buffer[offset++] = ',';
         }
         first_item = false;
 
-        // 6. Format dữ liệu sinh viên thành chuỗi JSON
-        // Lưu ý: Đảm bảo các trường trong struct Student_Sheet_Object_t khớp với format
-        // Giả sử struct Student_Sheet_Object_t có các trường: student_id, name, clazz, birthday, ismale, finger_uid, card_uid
-        int len = snprintf(json_buffer, 512,
-                           "{"
-                           "\"id\":\"%.*s\","
-                           "\"name\":\"%.*s\","
-                           "\"class\":\"%.*s\","
-                           "\"dob\":\"%lld\","  // Giả sử birthday là int64 timestamp
-                           "\"gender\":\"%s\"," // ismale là bool/int -> chuyển thành chuỗi "Male"/"Female"
-                           "\"finger_id\":%u,"
-                           "\"rfid\":\"%.*s\""
-                           "}",
+        // Ghi trực tiếp dữ liệu vào buffer (Tối ưu: dùng snprintf để tránh tràn buffer)
+        int len = snprintf(big_buffer + offset, BUFFER_SIZE - offset,
+                           "{\"id\":\"%.*s\",\"name\":\"%.*s\",\"class\":\"%.*s\",\"dob\":%lld,\"gender\":\"%s\",\"finger_id\":%u,\"rfid\":\"%.*s\"}",
                            (int)sizeof(stu.student_id), stu.student_id,
                            (int)sizeof(stu.name), stu.name,
                            (int)sizeof(stu.clazz), stu.clazz,
@@ -521,27 +505,46 @@ static esp_err_t members_list_handler(httpd_req_t *req)
                            stu.finger_uid,
                            (int)sizeof(stu.card_uid), stu.card_uid);
 
-        // 7. Gửi chuỗi JSON của user này đi ngay lập tức
         if (len > 0)
-        {
-            if (httpd_resp_send_chunk(req, json_buffer, len) != ESP_OK)
-            {
-                free(json_buffer);
-                Sheet_List_End();
-                return ESP_FAIL;
-            }
-        }
+            offset += len;
     }
 
-    // 8. Kết thúc JSON Array: Gửi dấu đóng ngoặc "]"
-    httpd_resp_send_chunk(req, "]", 1);
+    if (ret == ESP_OK && offset > 0)
+    {
+        ret = httpd_resp_send_chunk(req, big_buffer, offset);
+    }
 
+    httpd_resp_send_chunk(req, "]", 1);
     httpd_resp_send_chunk(req, NULL, 0);
 
-    free(json_buffer);
+    free(big_buffer);
     Sheet_List_End();
 
-    return ESP_OK;
+    return ret;
+}
+
+static esp_err_t members_update_list_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+
+    set_no_cache(req);
+    http_drain_body(req);
+
+    ESP_LOGI(TAG, "Received Request: Update Data from Cloud...");
+
+    esp_err_t err = app_update_from_cloud();
+
+    if (err == ESP_OK)
+    {
+        return send_json_status(req, true, NULL); // {"status": "success"}
+    }
+    else
+    {
+        // Có thể trả về lý do cụ thể hơn nếu muốn
+        ESP_LOGE(TAG, "Update failed with error: %s", esp_err_to_name(err));
+        return send_json_status(req, false, "update_process_failed");
+    }
 }
 
 static esp_err_t members_delete_handler(httpd_req_t *req)
@@ -630,21 +633,21 @@ static esp_err_t settings_get_google_config_handler(httpd_req_t *req)
         return ESP_OK;
     set_no_cache(req);
 
-    // Lấy thông tin từ http_client (đã bao gồm URL, Mode, Email, Configured status)
-    google_config_t config = {0};
-    http_client_get_google_config(&config);
+    char master_url[HTTP_MAX_URL_LEN] = {0};
+    char sheet_url[HTTP_MAX_URL_LEN] = {0};
+
+    http_client_get_master_url(master_url, sizeof(master_url));
+    http_client_get_sheet_view_url(sheet_url, sizeof(sheet_url));
 
     char *json_resp = malloc(1024);
     if (!json_resp)
         return ESP_FAIL;
 
-    // Trả về JSON cho Frontend hiển thị
     snprintf(json_resp, 1024,
-             "{\"mode\":\"%s\", \"gas_url\":\"%s\", \"user_email\":\"%s\", \"configured\":%s}",
-             (config.mode == GAS_MODE_AUTO) ? "auto" : "manual",
-             config.url,
-             config.email,
-             config.is_configured ? "true" : "false");
+             "{\"master_url\":\"%s\",\"sheet_url\":\"%s\",\"configured\":%s}",
+             master_url,
+             sheet_url,
+             (strlen(master_url) > 10) ? "true" : "false");
 
     httpd_resp_set_type(req, "application/json");
     esp_err_t ret = httpd_resp_sendstr(req, json_resp);
@@ -655,76 +658,61 @@ static esp_err_t settings_get_google_config_handler(httpd_req_t *req)
 
 static esp_err_t settings_save_google_config_handler(httpd_req_t *req)
 {
-    // 1. Check quyền
     if (check_permissions(req, true) != ESP_OK)
         return ESP_OK;
     set_no_cache(req);
 
-    // 2. Parse JSON
     cJSON *root = NULL;
     if (http_get_json_body(req, &root) != ESP_OK)
         return ESP_FAIL;
 
-    cJSON *mode_item = cJSON_GetObjectItem(root, "mode");
-    const char *mode = (cJSON_IsString(mode_item)) ? mode_item->valuestring : "manual";
-
     esp_err_t err = ESP_FAIL;
     char msg[64] = {0};
-    char generated_url[512] = {0};
+    char sheet_url[512] = {0};
 
-    // --- CASE 1: MANUAL (User bấm Save ở tab Manual -> LƯU VÀO NVS) ---
-    if (strcmp(mode, "manual") == 0)
+    cJSON *master_url_item = cJSON_GetObjectItem(root, "master_url");
+    if (cJSON_IsString(master_url_item) && master_url_item->valuestring[0] != '\0')
     {
-        cJSON *url_item = cJSON_GetObjectItem(root, "gas_url");
-        if (cJSON_IsString(url_item) && url_item->valuestring[0] != '\0')
-        {
-            // Gọi hàm lưu chính thức
-            err = http_client_set_manual(url_item->valuestring);
-            if (err != ESP_OK)
-                strcpy(msg, "save_error");
-        }
-        else
-        {
-            strcpy(msg, "missing_url");
-            err = ESP_ERR_INVALID_ARG;
-        }
+        err = http_client_set_master_url(master_url_item->valuestring);
+
+        if (err != ESP_OK)
+            strcpy(msg, "save_error");
     }
-    // --- CASE 2: AUTO (User bấm Save ở tab Auto -> CHỈ XIN LINK, KHÔNG LƯU) ---
-    else if (strcmp(mode, "auto") == 0)
+    else
     {
         cJSON *email_item = cJSON_GetObjectItem(root, "user_email");
+
         if (cJSON_IsString(email_item) && email_item->valuestring[0] != '\0')
         {
-            // Gọi hàm xin link (chưa lưu NVS)
-            err = http_client_generate_url_from_email(email_item->valuestring, generated_url, sizeof(generated_url));
+            err = http_client_generate_url_from_email(
+                email_item->valuestring,
+                sheet_url,
+                sizeof(sheet_url));
 
             if (err != ESP_OK)
             {
-                strcpy(msg, "master_server_error"); // Lỗi kết nối đến Google Script
+                strcpy(msg, "setup_failed");
             }
         }
         else
         {
-            strcpy(msg, "missing_email");
+            strcpy(msg, "missing_fields");
             err = ESP_ERR_INVALID_ARG;
         }
-    }
-    else
-    {
-        strcpy(msg, "invalid_mode");
     }
 
     cJSON_Delete(root);
 
-    // 3. Trả về JSON Response
     httpd_resp_set_type(req, "application/json");
     char resp_str[1024];
 
     if (err == ESP_OK)
     {
-        if (strcmp(mode, "auto") == 0 && strlen(generated_url) > 0)
+        if (strlen(sheet_url) > 0)
         {
-            snprintf(resp_str, sizeof(resp_str), "{\"status\":\"generated\", \"sheet_link\":\"%s\"}", generated_url);
+            snprintf(resp_str, sizeof(resp_str),
+                     "{\"status\":\"success\",\"sheet_url\":\"%s\"}",
+                     sheet_url);
         }
         else
         {
@@ -733,7 +721,9 @@ static esp_err_t settings_save_google_config_handler(httpd_req_t *req)
     }
     else
     {
-        snprintf(resp_str, sizeof(resp_str), "{\"status\":\"fail\", \"message\":\"%s\"}", msg);
+        snprintf(resp_str, sizeof(resp_str),
+                 "{\"status\":\"fail\",\"message\":\"%s\"}",
+                 msg);
     }
 
     return httpd_resp_sendstr(req, resp_str);
@@ -848,23 +838,34 @@ static esp_err_t deep_sleep_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-static esp_err_t members_get_url_handler(httpd_req_t *req)
+static esp_err_t members_sync_logs_handler(httpd_req_t *req)
 {
-    if (check_permissions(req, false) != ESP_OK)
-    {
+    // 1. Kiểm tra quyền Operator/Admin
+    if (check_permissions(req, true) != ESP_OK)
         return ESP_OK;
-    }
 
+    // 2. Dọn sạch buffer request (quan trọng để tránh lỗi socket)
     set_no_cache(req);
+    http_drain_body(req);
 
-    char url_buf[512] = {0};
-    http_client_get_url(url_buf, sizeof(url_buf));
+    ESP_LOGI(TAG, "Web Request: Sync Logs to Cloud...");
 
-    char resp[600] = {0};
-    snprintf(resp, sizeof(resp), "{\"url\":\"%s\"}", url_buf);
+    // 3. GỌI LOGIC XỬ LÝ CHÍNH BÊN APP.C
+    // Hàm này sẽ thực hiện toàn bộ quy trình: Đọc thẻ nhớ -> Gửi HTTP -> Xóa thẻ nhớ
+    esp_err_t err = app_sync_logs_to_cloud();
 
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, resp);
+    // 4. Phản hồi kết quả cho Web
+    if (err == ESP_OK)
+    {
+        // Thành công (hoặc không có log nào để gửi)
+        return send_json_status(req, true, NULL);
+    }
+    else
+    {
+        // Thất bại (Lỗi Wifi, Lỗi thẻ nhớ, hoặc Server từ chối)
+        ESP_LOGE(TAG, "Sync failed: %s", esp_err_to_name(err));
+        return send_json_status(req, false, "sync_process_failed");
+    }
 }
 
 static esp_err_t ota_update_handler(httpd_req_t *req)
@@ -1015,14 +1016,14 @@ esp_err_t start_webserver(void)
         {"/settings", HTTP_GET, settings_handler, NULL},
         {"/wifi_manager/getSsid", HTTP_GET, get_ssid_handler, NULL},
         {"/wifi_manager/scan", HTTP_GET, scan_handler, NULL},
-        {"/list", HTTP_GET, members_list_handler, NULL},
+        {"/reload", HTTP_GET, members_reload_handler, NULL},
         {"/wifi_manager/cfgwifi", HTTP_POST, cfgwifi_handler, NULL},
         {"/enroll", HTTP_POST, members_enroll_handler, NULL},
         {"/delete", HTTP_POST, members_delete_handler, NULL},
         {"/update", HTTP_POST, members_update_handler, NULL},
         {"/sync", HTTP_POST, members_sync_handler, NULL},
-        {"/get-url", HTTP_GET, members_get_url_handler, NULL},
-        {"/url", HTTP_POST, members_save_url_handler, NULL},
+        {"/sync-logs", HTTP_POST, members_sync_logs_handler, NULL},
+        {"/update-list", HTTP_POST, members_update_list_handler, NULL},
         {"/settings/change_password", HTTP_POST, settings_change_password_handler, NULL},
         {"/settings/deep_sleep", HTTP_POST, deep_sleep_handler, NULL},
         {"/settings/get_google_config", HTTP_GET, settings_get_google_config_handler, NULL},

@@ -3,9 +3,12 @@
 #include <errno.h>
 
 static const char *TAG = "SDcard";
+static sdmmc_card_t *s_card = NULL;
 
 esp_err_t SDcard_Init()
 {
+    if (s_card != NULL)
+        return ESP_OK;
     esp_err_t err = ESP_FAIL;
     esp_vfs_fat_sdmmc_mount_config_t mount_config = {
         .format_if_mount_failed = false,
@@ -21,7 +24,7 @@ esp_err_t SDcard_Init()
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     host.max_freq_khz = 12000;
     host.slot = SPI2_HOST;
-    err = esp_vfs_fat_sdspi_mount(SD_path, &host, &slot_config, &mount_config, &card);
+    err = esp_vfs_fat_sdspi_mount(SD_path, &host, &slot_config, &mount_config, &s_card);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to mount filesystem.");
@@ -31,7 +34,14 @@ esp_err_t SDcard_Init()
     {
         ESP_LOGI(TAG, "SD card mounted at %s\n", SD_path);
     }
-    sdmmc_card_print_info(stdout, card);
+    if (err == ESP_OK)
+    {
+        sdmmc_card_print_info(stdout, s_card);
+    }
+    else
+    {
+        s_card = NULL;
+    }
     return err;
 }
 
@@ -113,4 +123,20 @@ esp_err_t SDcard_list(const char *base_path, int depth)
     }
     closedir(dir);
     return ESP_OK;
+}
+
+esp_err_t SDcard_Unmount(void)
+{
+    if (s_card == NULL)
+        return ESP_OK;
+
+    // Tháo driver thẻ nhớ ra
+    esp_err_t err = esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
+
+    if (err == ESP_OK)
+    {
+        ESP_LOGI(TAG, "SD Card Unmounted successfully");
+        s_card = NULL; // Reset biến về NULL
+    }
+    return err;
 }

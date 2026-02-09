@@ -60,12 +60,12 @@ esp_err_t as608_service_scan(uint8_t buffer_id, uint32_t timeout_ms)
         AS608_UNLOCK();
         return ret;
     }
+
     ESP_LOGI(TAG, "Finger detected! Processing...");
 
     ret = cmd_get_image();
     if (ret != ESP_OK)
     {
-        as608_resume_irq();
         AS608_UNLOCK();
         ESP_LOGE(TAG, "Get Img Fail: %d", ret);
         return ret;
@@ -74,12 +74,10 @@ esp_err_t as608_service_scan(uint8_t buffer_id, uint32_t timeout_ms)
     ret = cmd_img_to_tz(buffer_id);
     if (ret != ESP_OK)
     {
-        as608_resume_irq();
         AS608_UNLOCK();
         ESP_LOGE(TAG, "Img2Tz Fail: %d", ret);
         return ret;
     }
-    as608_resume_irq();
     AS608_UNLOCK();
     return ESP_OK;
 }
@@ -195,4 +193,9 @@ esp_err_t as608_get_next_free_id(uint16_t *out_id)
     ESP_LOGW(TAG, "Library Full!");
     AS608_UNLOCK();
     return ESP_FAIL;
+}
+
+void as608_service_resume(void)
+{
+    as608_resume_irq();
 }

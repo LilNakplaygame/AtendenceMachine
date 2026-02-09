@@ -49,12 +49,16 @@ typedef struct
 
 esp_err_t app_init(void);
 
-esp_err_t app_user_enroll(const app_user_t *info, app_res_t *out_res);
+esp_err_t app_user_enroll(const app_user_t *info, int type, app_res_t *out_res);
 
 esp_err_t app_user_delete(const char *mssv, int finger_id);
 
 esp_err_t app_user_update(const app_user_t *info);
 
 esp_err_t app_user_list(char *buffer, size_t max_len);
+
+esp_err_t app_update_from_cloud(void);
+
+esp_err_t app_sync_logs_to_cloud(void);
 
 #endif

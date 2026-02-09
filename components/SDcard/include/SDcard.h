@@ -74,3 +74,5 @@ esp_err_t SDcard_Delete(const char *path);
  * - ESP_FAIL nếu không mở được thư mục
  */
 esp_err_t SDcard_list(const char *base_path, int depth);
+
+esp_err_t SDcard_Unmount(void);

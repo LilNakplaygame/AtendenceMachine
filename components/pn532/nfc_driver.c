@@ -8,7 +8,7 @@
 // ================= CONFIG DEBUG =================
 // Đổi thành 0 nếu muốn tắt chế độ Debug (chỉ hiện lỗi)
 // Đổi thành 1 để hiện chi tiết quá trình init và dữ liệu đọc/ghi
-// #define DEBUG_NFC 1
+#define DEBUG_NFC 0
 
 static const char *TAG = "NFC_DRIVER";
 

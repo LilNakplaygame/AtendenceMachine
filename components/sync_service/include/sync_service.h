@@ -49,6 +49,8 @@ extern "C"
      */
     void sync_service_enter_deep_sleep(void);
 
+    esp_err_t sync_service_trigger_push(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,115 @@
+// ==================================================================
+// NEW: Version Check (Smart Sync)
+// ==================================================================
+esp_err_t http_client_check_version(char *out_version, size_t out_len)
+{
+    if (strlen(s_master_url) == 0 || !s_is_initialized)
+    {
+        ESP_LOGE(TAG, "❌ Master URL not configured");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    // Get device serial
+    uint8_t mac[6];
+    char serial_str[18];
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(serial_str, sizeof(serial_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
+    // Build request
+    char post_data[128];
+    snprintf(post_data, sizeof(post_data),
+             "{\"action\":\"check_version\",\"device_serial\":\"%s\"}",
+             serial_str);
+
+    char rx_buf[256];
+    memset(rx_buf, 0, sizeof(rx_buf));
+
+    ESP_LOGI(TAG, "📡 Checking server version...");
+    esp_err_t err = _http_client_post(post_data, rx_buf, sizeof(rx_buf));
+
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "❌ Version check failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    // Parse JSON response
+    cJSON *root = cJSON_Parse(rx_buf);
+    if (root == NULL)
+    {
+        ESP_LOGE(TAG, "❌ Failed to parse version response");
+        return ESP_FAIL;
+    }
+
+    cJSON *version_item = cJSON_GetObjectItem(root, "version");
+    if (version_item && version_item->valuestring)
+    {
+        strncpy(out_version, version_item->valuestring, out_len - 1);
+        out_version[out_len - 1] = '\0';
+        ESP_LOGI(TAG, "✅ Server version: %s", out_version);
+        cJSON_Delete(root);
+        return ESP_OK;
+    }
+
+    cJSON_Delete(root);
+    return ESP_FAIL;
+}
+
+// ==================================================================
+// NEW: Fetch Members in CSV Format
+// ==================================================================
+esp_err_t http_client_fetch_csv(char **out_csv, size_t *out_len)
+{
+    if (strlen(s_master_url) == 0 || !s_is_initialized)
+    {
+        ESP_LOGE(TAG, "❌ Master URL not configured");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    // Get device serial
+    uint8_t mac[6];
+    char serial_str[18];
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(serial_str, sizeof(serial_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
+    // Build request
+    char post_data[128];
+    snprintf(post_data, sizeof(post_data),
+             "{\"action\":\"get_users_csv\",\"device_serial\":\"%s\"}",
+             serial_str);
+
+    // Allocate buffer for CSV data
+    char *csv_buf = calloc(1, HTTP_MAX_JSON_SIZE);
+    if (!csv_buf)
+    {
+        ESP_LOGE(TAG, "❌ Failed to allocate CSV buffer");
+        return ESP_ERR_NO_MEM;
+    }
+
+    ESP_LOGI(TAG, "📥 Fetching members (CSV format)...");
+    esp_err_t err = _http_client_post(post_data, csv_buf, HTTP_MAX_JSON_SIZE);
+
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "❌ CSV fetch failed: %s", esp_err_to_name(err));
+        free(csv_buf);
+        return err;
+    }
+
+    size_t len = strlen(csv_buf);
+    if (len == 0)
+    {
+        ESP_LOGI(TAG, "ℹ️ No members found");
+        free(csv_buf);
+        *out_csv = NULL;
+        *out_len = 0;
+        return ESP_OK;
+    }
+
+    ESP_LOGI(TAG, "✅ Received %d bytes of CSV data", len);
+    *out_csv = csv_buf;  // Caller must free this!
+    *out_len = len;
+    return ESP_OK;
+}

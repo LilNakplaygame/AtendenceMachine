@@ -41,5 +41,6 @@ esp_err_t data_spi_bus_init(void)
         ESP_LOGE(TAG, "bus init failed");
         return err;
     }
+    ESP_LOGI(TAG, "data bus init success!");
     return ESP_OK;
 }

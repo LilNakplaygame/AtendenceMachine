@@ -14,11 +14,6 @@
 #include "cJSON.h"
 #include "app_mdns.h"
 
-/* ============================================================ */
-/* ================== DEBUG CONFIGURATION ===================== */
-/* ============================================================ */
-
-// Set 1 để BẬT log, 0 để TẮT toàn bộ log của module này
 #define DEBUG_WIFI_MANAGER 1
 
 static const char *TAG = "WIFI_MGR";
@@ -36,9 +31,6 @@ static const char *TAG = "WIFI_MGR";
 #define WIFI_LOGE(format, ...) ((void)0)
 #endif
 
-/* ============================================================ */
-
-/* --- Config Defaults --- */
 #define DEFAULT_STA_SSID "câm"
 #define DEFAULT_STA_PASS "24042006"
 #define DEFAULT_AP_SSID "ATTENDENCE MACHINE"
@@ -122,7 +114,6 @@ static void event_handler(void *arg, esp_event_base_t event_base,
     }
 }
 
-/* --- Internal Helper --- */
 static void wifi_init_softap(void)
 {
     esp_netif_create_default_wifi_ap();
@@ -160,8 +151,6 @@ static void wifi_init_sta(void)
     }
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
 }
-
-/* --- Public Functions --- */
 
 void wifi_manager_init(void)
 {
@@ -385,7 +374,7 @@ void wifi_manager_start(void)
     esp_err_t err = esp_wifi_start();
     if (err == ESP_OK)
     {
-        // esp_wifi_set_ps(WIFI_PS_NONE);
+        esp_wifi_set_ps(WIFI_PS_NONE);
         WIFI_LOGI("WiFi Started");
     }
     else
@@ -404,7 +393,6 @@ void wifi_manager_retain(void)
 
     xSemaphoreTake(s_wifi_mutex, portMAX_DELAY); // Khóa lại để tránh tranh chấp
 
-    // Nếu biến đếm đang là 0, nghĩa là WiFi đang tắt, cần bật lên
     if (s_wifi_user_count == 0)
     {
         WIFI_LOGI("[Power] First user detected. Starting WiFi...");
@@ -431,15 +419,14 @@ void wifi_manager_release(void)
 
     if (s_wifi_user_count == 0)
     {
-        // Nếu không còn ai dùng nữa -> Tắt WiFi và Đi ngủ
         WIFI_LOGI("[Power] No users left (Count=0). Stopping Wifi.");
 
-        wifi_manager_stop(); // Tắt WiFi
+        wifi_manager_stop();
     }
     else
     {
         WIFI_LOGI("[Power] Release called. Users remaining: %d. Keeping WiFi ON.", s_wifi_user_count);
     }
 
-    xSemaphoreGive(s_wifi_mutex); // Mở khóa
+    xSemaphoreGive(s_wifi_mutex);
 }

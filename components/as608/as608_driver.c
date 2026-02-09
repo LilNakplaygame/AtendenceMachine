@@ -303,8 +303,8 @@ esp_err_t as608_driver_init(as608_config_t *config)
         .pull_down_en = GPIO_PULLDOWN_ENABLE,
         .intr_type = GPIO_INTR_POSEDGE};
     CHECK(gpio_config(&io_conf));
-    CHECK(gpio_wakeup_enable(s_cfg.irq_pin, GPIO_INTR_HIGH_LEVEL));
-    CHECK(esp_sleep_enable_gpio_wakeup());
+    // CHECK(gpio_wakeup_enable(s_cfg.irq_pin, GPIO_INTR_HIGH_LEVEL));
+    // CHECK(esp_sleep_enable_gpio_wakeup());
     esp_err_t err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
     {
