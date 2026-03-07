@@ -68,7 +68,7 @@ void init()
     TFT_Init();
     W25Q_init();
     SDcard_Init();
-    Speaker_Init();
+    // Speaker_Init();
     display = (display_t *)malloc(sizeof(display_t));
     // Sheet_ClearAll();
 }
@@ -95,7 +95,21 @@ void TFT_task(void *pvParameters)
         xQueueReceive(QueuetoTFT, (void *)&display, portMAX_DELAY);
         interrupt = false;
         TFT_Unsleep();
+        if (display->image_name == SCREENOFF)
+        {
+            TFT_ShutDown();
+            continue;
+        }
+        if (display->image_name == SHOWINFO)
+        {
+            TFT_ShowStudentInfor(&(display->student), display->content);
+            free(display);
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            TFT_ShutDown();
+            continue;
+        }
         TFT_ShowImageFromSD(display->image_name);
+        // Speaker_Speak(image_path_array[display->image_name].audio_path);
         TickType_t start_tick = xTaskGetTickCount();
         while (xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(2000))
         {
@@ -116,11 +130,8 @@ void TFT_task(void *pvParameters)
                     break;
                 TFT_ShowGIFfromEEPROM(display->gif_name);
             }
+            TFT_ShutDown();
         }
-        TFT_FillScreen(TFT_WHITE);
-        vTaskDelay(pdMS_TO_TICKS(100));
-        TFT_Sleep();
-        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 
@@ -130,7 +141,7 @@ void audio_task(void *pvParameters)
     while (1)
     {
         xQueueReceive(QueuetoSpeaker, (void *)&display, portMAX_DELAY);
-        Speaker_Speak(GIF_infor_array[display->gif_name].audio_path);
+        // Speaker_Speak(GIF_infor_array[display->gif_name].audio_path);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }

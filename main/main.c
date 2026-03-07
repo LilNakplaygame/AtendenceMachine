@@ -4,6 +4,7 @@
 
 void app_main(void)
 {
-    task_manager();
-    // app_init();
+    // task_manager();
+    app_init();
+    // printf("abc\n");
 }

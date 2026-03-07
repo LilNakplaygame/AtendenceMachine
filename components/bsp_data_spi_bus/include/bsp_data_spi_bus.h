@@ -35,7 +35,8 @@ typedef enum
     SUCCESS,
     DATASYNCH,
     IMAGE_NUM,
-    SCREENOFF
+    SCREENOFF,
+    SHOWINFO = -1,
 } IMAGE;
 
 extern const IMAGE_infor image_path_array[IMAGE_NUM];

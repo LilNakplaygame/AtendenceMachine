@@ -24,6 +24,8 @@ typedef struct
 {
     GIF_name gif_name;
     IMAGE image_name;
+    Student_Sheet_Object_t student;
+    char *content;
 } display_t;
 
 extern bool interrupt;

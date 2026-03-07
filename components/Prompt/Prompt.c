@@ -10,12 +10,15 @@
 
 static const char *TAG = "PROMPT";
 
+// static prompt_format_t type_of_content[] = {
+//     {.path = "/sdcard/HP.WAV", .prompt_text = "Cho tôi một lời chúc sinh nhật(dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
+//     {.path = "/sdcard/2011.WAV", .prompt_text = "Cho tôi một lời chúc ngày nhà giáo Việt Nam (dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
+//     {.path = "/sdcard/2010.WAV", .prompt_text = "Cho tôi một lời chúc ngày phụ nữ Việt Nam(dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
+//     {.path = "/sdcard/83.WAV", .prompt_text = "Cho tôi một lời chúc ngày quốc tế phụ nữ(dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
+//     {.path = "/sdcard/AC.WAV", .prompt_text = "Cho tôi một lời chào ngày mới(dưới 10 từ, nội dung trả vể chỉ có lời chào)"}};
+
 static prompt_format_t type_of_content[] = {
-    {.path = "/sdcard/HP.WAV", .prompt_text = "Cho tôi một lời chúc sinh nhật(dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
-    {.path = "/sdcard/2011.WAV", .prompt_text = "Cho tôi một lời chúc ngày nhà giáo Việt Nam (dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
-    {.path = "/sdcard/2010.WAV", .prompt_text = "Cho tôi một lời chúc ngày phụ nữ Việt Nam(dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
-    {.path = "/sdcard/83.WAV", .prompt_text = "Cho tôi một lời chúc ngày quốc tế phụ nữ(dưới 10 từ, nội dung trả vể chỉ có lời chúc)"},
-    {.path = "/sdcard/AC.WAV", .prompt_text = "Cho tôi một lời chào ngày mới(dưới 10 từ, nội dung trả vể chỉ có lời chào)"}};
+    {.path = "/sdcard/AC.WAV", .prompt_text = "Cho tôi một lời chúc ngày mới (dưới 10 từ, nội dung trả vể chỉ có lời chúc)"}};
 
 #define NUM_TYPE_OF_CONTENT (sizeof(type_of_content) / sizeof(type_of_content[0]))
 
