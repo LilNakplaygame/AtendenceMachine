@@ -49,14 +49,20 @@ typedef struct
     char card_uid[24];
 } app_res_t;
 
+extern volatile int current_enroll_status;
+
+extern char async_message[64];
+
 esp_err_t app_init(void);
 
-esp_err_t app_user_enroll(const app_user_t *info, app_res_t *out_res);
+esp_err_t app_user_enroll(const char *student_id, const char *enroll_type, app_res_t *out_res);
 
 esp_err_t app_user_delete(const char *mssv, int finger_id);
 
 esp_err_t app_user_update(const app_user_t *info);
 
 esp_err_t app_user_list(char *buffer, size_t max_len);
+
+void app_trigger_enroll_async(const char *id, const char *type);
 
 #endif

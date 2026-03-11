@@ -703,3 +703,38 @@ input[readonly] {
 .btn-deep-sleep:hover {
   background-color: #7f1d1d;
 }
+
+.conn-status {
+  position: absolute;
+  right: 20px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: bold;
+  color: #333;
+  /* Đổi thành white nếu nền của bạn màu tối */
+  background: rgba(0, 0, 0, 0.05);
+  padding: 5px 12px;
+  border-radius: 20px;
+}
+
+.dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-color: #ccc;
+  transition: 0.3s;
+}
+
+.dot.online {
+  background-color: #28a745;
+  box-shadow: 0 0 8px #28a745;
+}
+
+.dot.offline {
+  background-color: #dc3545;
+  box-shadow: 0 0 8px #dc3545;
+}

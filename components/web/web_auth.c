@@ -13,7 +13,6 @@ static const char *TAG = "WEB_AUTH";
 #define HTTP_HEADER_BUF_SIZE 128
 #define BASE64_DECODE_BUF_SIZE 64
 
-// Biến lưu mật khẩu trong RAM
 static char s_password[WEB_AUTH_MAX_PASS_LEN + 1] = WEB_AUTH_DEFAULT_PASS;
 
 static void send_unauthorized(httpd_req_t *req)
@@ -158,4 +157,9 @@ esp_err_t web_auth_change_password(const char *old_pass, const char *new_pass)
     }
 
     return err;
+}
+
+const char *web_auth_get_password(void)
+{
+    return s_password;
 }

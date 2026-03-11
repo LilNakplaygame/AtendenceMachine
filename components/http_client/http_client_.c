@@ -9,6 +9,7 @@
 #include "nvs.h"
 #include "cJSON.h"
 #include "download_manager.h"
+#include "esp_mac.h" // THÊM: Thư viện lấy địa chỉ MAC
 
 static const char *TAG = "HTTP_Client";
 
@@ -16,6 +17,7 @@ static const char *TAG = "HTTP_Client";
 #define NVS_KEY_GAS_URL "gas_url"
 #define NVS_SPEECH_URL "speech_url"
 #define NVS_SPEECH_APIKEY "speech_apikey"
+#define NVS_KEY_SHEET_URL "sheet_url"
 
 #define HTTP_TIMEOUT_MS 15000
 #define HTTP_MAX_URL_LEN 256
@@ -39,6 +41,22 @@ typedef struct
 static char s_cached_url[HTTP_MAX_URL_LEN] = {0};
 static bool s_is_initialized = false;
 
+// THÊM: Biến lưu trữ MAC address để không phải đọc lại nhiều lần
+static char s_device_serial[18] = {0};
+
+// THÊM: Hàm Helper lấy địa chỉ MAC
+static const char *_get_device_serial(void)
+{
+    if (s_device_serial[0] == '\0')
+    {
+        uint8_t mac[6];
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        snprintf(s_device_serial, sizeof(s_device_serial), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    }
+    return s_device_serial;
+}
+
 static esp_err_t _perform_manual_get(const char *url, char *out_buf, size_t out_len);
 
 static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
@@ -60,27 +78,22 @@ static esp_err_t _http_event_handler(esp_http_client_event_t *evt)
         break;
 
     case HTTP_EVENT_ON_DATA:
-        // ESP_LOGI(TAG, "BODY: %.*s", evt->data_len, (char *)evt->data);
         if (evt->data_len > 0)
         {
-            // Nếu có buffer output thì lưu dữ liệu vào
             if (ctx && ctx->buffer && ctx->buffer_len > 0)
             {
-                // Tính toán dung lượng còn lại: buffer_len - data_len - 1 (cho null terminator)
                 size_t remain = ctx->buffer_len - ctx->data_len - 1;
-                // Chỉ copy phần dữ liệu vừa đủ, tránh tràn buffer
                 size_t copy_len = (evt->data_len < remain) ? evt->data_len : remain;
 
                 if (copy_len > 0)
                 {
                     memcpy(ctx->buffer + ctx->data_len, evt->data, copy_len);
                     ctx->data_len += copy_len;
-                    ctx->buffer[ctx->data_len] = '\0'; // Luôn đảm bảo chuỗi kết thúc bằng null
+                    ctx->buffer[ctx->data_len] = '\0';
                 }
             }
             else
             {
-                // Nếu không có buffer (hoặc user truyền NULL), log ra debug
                 ESP_LOGD(TAG, "RX (No Buf): %.*s", evt->data_len, (char *)evt->data);
             }
         }
@@ -102,19 +115,16 @@ static void _create_client_config(esp_http_client_config_t *config, const char *
 
     if (method == HTTP_METHOD_GET)
     {
-        // GET thông thường cho phép thư viện tự xử lý redirect nếu muốn (nhưng ở đây ta quản lý thủ công cho chắc chắn với GAS)
         config->disable_auto_redirect = false;
     }
     else
     {
-        // POST phải tắt auto redirect để ta hứng 302 và chuyển sang GET thủ công
         config->disable_auto_redirect = true;
     }
 
     config->event_handler = _http_event_handler;
     config->user_data = user_data;
 
-    // Cấu hình SSL
     if (strncmp(url, "https", 5) == 0)
     {
         config->transport_type = HTTP_TRANSPORT_OVER_SSL;
@@ -124,13 +134,11 @@ static void _create_client_config(esp_http_client_config_t *config, const char *
 }
 
 /* --- PRIVATE: PERFORM MANUAL GET --- */
-// Hàm này thực hiện GET và ghi kết quả vào buffer được truyền vào
 static esp_err_t _perform_manual_get(const char *url, char *out_buf, size_t out_len)
 {
     if (!url)
         return ESP_ERR_INVALID_ARG;
 
-    // Reset buffer trước khi nhận dữ liệu mới
     if (out_buf && out_len > 0)
     {
         out_buf[0] = '\0';
@@ -140,8 +148,7 @@ static esp_err_t _perform_manual_get(const char *url, char *out_buf, size_t out_
         .buffer = out_buf,
         .buffer_len = out_len,
         .data_len = 0,
-        .redirect_url = NULL // GET không cần hứng redirect URL tiếp
-    };
+        .redirect_url = NULL};
 
     esp_http_client_config_t config;
     _create_client_config(&config, url, HTTP_METHOD_GET, &ctx);
@@ -160,7 +167,6 @@ static esp_err_t _perform_manual_get(const char *url, char *out_buf, size_t out_
         if (status >= 200 && status < 300)
         {
             // Success
-            // Dữ liệu đã nằm trong out_buf thông qua event handler
         }
         else
         {
@@ -207,7 +213,7 @@ esp_err_t _http_client_init(void)
         {
             ESP_LOGW(TAG, "URL not found in NVS");
             s_cached_url[0] = '\0';
-            s_is_initialized = true; // Vẫn tính là init xong, chờ update URL
+            s_is_initialized = true;
         }
     }
     else
@@ -244,9 +250,9 @@ esp_err_t _http_client_update_url(const char *new_url)
 }
 
 /*
- * GET API: Wrapper gọi hàm _perform_manual_get
+ * CẬP NHẬT: Thêm tham số `action` vào hàm GET và nối chuỗi URL
  */
-esp_err_t _http_client_get(char *response_buf, size_t response_len)
+esp_err_t _http_client_get(const char *action, char *response_buf, size_t response_len)
 {
     if (!s_is_initialized || s_cached_url[0] == '\0')
     {
@@ -254,25 +260,36 @@ esp_err_t _http_client_get(char *response_buf, size_t response_len)
         return ESP_ERR_INVALID_STATE;
     }
 
-    return _perform_manual_get(s_cached_url, response_buf, response_len);
+    char full_url[512];
+    // Tự động xác định xem URL gốc đã có tham số chưa (chứa '?')
+    const char *separator = strchr(s_cached_url, '?') ? "&" : "?";
+
+    // Nối URL + MAC + Action
+    snprintf(full_url, sizeof(full_url), "%s%sserial=%s&action=%s",
+             s_cached_url, separator, _get_device_serial(), action ? action : "none");
+
+    return _perform_manual_get(full_url, response_buf, response_len);
 }
 
-esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t response_len)
+esp_err_t _http_client_post(const char *action, const char *post_data, char *response_buf, size_t response_len)
 {
-    // snprintf(s_cached_url, sizeof(s_cached_url), "https://script.google.com/macros/s/AKfycbwCS5g71H2ShjyzPuTpHouwMdNYJfcUBOPnIRBobrCqQEEPDRaKWfm3A6Dex2eQZRNqFw/exec");
-    // s_is_initialized = 1;
     if (!s_is_initialized || s_cached_url[0] == '\0')
         return ESP_ERR_INVALID_STATE;
     if (!post_data)
         return ESP_ERR_INVALID_ARG;
 
-    // Reset buffer người dùng
     if (response_buf && response_len > 0)
     {
         response_buf[0] = '\0';
     }
 
-    // Cấp phát Heap cho redirect URL để tránh tràn Stack
+    char full_url[512];
+    const char *separator = strchr(s_cached_url, '?') ? "&" : "?";
+
+    // Nối URL + MAC + Action cho lệnh POST
+    snprintf(full_url, sizeof(full_url), "%s%sserial=%s&action=%s",
+             s_cached_url, separator, _get_device_serial(), action ? action : "none");
+
     char *redirect_url_buf = calloc(1, HTTP_REDIRECT_URL_BUF_SIZE);
     if (!redirect_url_buf)
     {
@@ -280,16 +297,16 @@ esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t re
         return ESP_ERR_NO_MEM;
     }
 
-    // Context cho POST: Chỉ cần hứng Redirect URL, chưa cần ghi response body (thường body của 302 là HTML rác)
     http_request_context_t ctx = {
-        .buffer = NULL, // POST 302 thường không chứa dữ liệu ta cần ở body, nên để NULL
+        .buffer = NULL,
         .buffer_len = 0,
         .data_len = 0,
         .redirect_url = redirect_url_buf,
         .redirect_buf_len = HTTP_REDIRECT_URL_BUF_SIZE};
 
     esp_http_client_config_t config;
-    _create_client_config(&config, s_cached_url, HTTP_METHOD_POST, &ctx);
+    // Dùng full_url thay vì s_cached_url
+    _create_client_config(&config, full_url, HTTP_METHOD_POST, &ctx);
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client)
@@ -301,7 +318,7 @@ esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t re
     esp_http_client_set_header(client, "Content-Type", "application/json");
     esp_http_client_set_post_field(client, post_data, strlen(post_data));
 
-    ESP_LOGI(TAG, "POST Request --> %s", s_cached_url);
+    ESP_LOGI(TAG, "POST Request --> %s", full_url);
     esp_err_t err = esp_http_client_perform(client);
 
     int status_code = 0;
@@ -322,7 +339,6 @@ esp_err_t _http_client_post(const char *post_data, char *response_buf, size_t re
         if (strlen(redirect_url_buf) > 0)
         {
             ESP_LOGW(TAG, "Following Redirect -> %s", redirect_url_buf);
-
             err = _perform_manual_get(redirect_url_buf, response_buf, response_len);
         }
         else
@@ -432,4 +448,106 @@ esp_err_t http_client_promt_content(char *post_data, char *JSON_response)
         ESP_LOGE(TAG, "post failed, status code: %d", status_code);
     }
     return err;
+}
+
+esp_err_t http_client_get_url_from_gas(const char *email, char *out_url, size_t out_len)
+{
+    if (!email || !out_url || !s_is_initialized || s_cached_url[0] == '\0')
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "user_email", email);
+    char *post_data = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (!post_data)
+        return ESP_ERR_NO_MEM;
+
+    char *response_buf = calloc(1, HTTP_MAX_JSON_SIZE);
+    if (!response_buf)
+    {
+        free(post_data);
+        return ESP_ERR_NO_MEM;
+    }
+
+    ESP_LOGI(TAG, "Requesting sheet setup for email: %s", email);
+    esp_err_t err = _http_client_post("setup", post_data, response_buf, HTTP_MAX_JSON_SIZE);
+    free(post_data);
+
+    if (err == ESP_OK)
+    {
+        cJSON *resp_json = cJSON_Parse(response_buf);
+        if (resp_json)
+        {
+            cJSON *url_item = cJSON_GetObjectItem(resp_json, "sheet_url");
+            if (cJSON_IsString(url_item) && (url_item->valuestring != NULL))
+            {
+
+                strncpy(out_url, url_item->valuestring, out_len - 1);
+                out_url[out_len - 1] = '\0';
+
+                nvs_handle_t nvs_handle;
+                if (nvs_open(NVS_NS_SERVER, NVS_READWRITE, &nvs_handle) == ESP_OK)
+                {
+                    nvs_set_str(nvs_handle, NVS_KEY_SHEET_URL, out_url);
+                    nvs_commit(nvs_handle);
+                    nvs_close(nvs_handle);
+                    ESP_LOGI(TAG, "Saved new Sheet URL to NVS: %s", out_url);
+                }
+            }
+            else
+            {
+                ESP_LOGE(TAG, "Invalid JSON response from GAS");
+                err = ESP_FAIL;
+            }
+            cJSON_Delete(resp_json);
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Failed to parse GAS response");
+            err = ESP_FAIL;
+        }
+    }
+
+    free(response_buf);
+    return err;
+}
+
+esp_err_t http_client_get_sheet_url(char *buf, size_t len)
+{
+    if (!buf || len == 0)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    buf[0] = '\0';
+
+    nvs_handle_t nvs_handle;
+    esp_err_t err = nvs_open(NVS_NS_SERVER, NVS_READONLY, &nvs_handle);
+
+    if (err == ESP_OK)
+    {
+        size_t required_size = len;
+        // Đọc giá trị từ key NVS_KEY_SHEET_URL
+        err = nvs_get_str(nvs_handle, NVS_KEY_SHEET_URL, buf, &required_size);
+        nvs_close(nvs_handle);
+
+        if (err == ESP_OK && strlen(buf) > 0)
+        {
+            ESP_LOGI(TAG, "Loaded Sheet URL from NVS: %s", buf);
+            return ESP_OK;
+        }
+        else
+        {
+            ESP_LOGD(TAG, "Sheet URL not found in NVS or is empty");
+            return ESP_ERR_NOT_FOUND;
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Failed to open NVS to read Sheet URL: %s", esp_err_to_name(err));
+        return err;
+    }
 }

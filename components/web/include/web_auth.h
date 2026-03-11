@@ -32,8 +32,10 @@ extern "C"
      */
     esp_err_t web_auth_change_password(const char *old_pass, const char *new_pass);
 
+    const char *web_auth_get_password(void);
+
 #ifdef __cplusplus
 }
 #endif
 
-#endif // WEB_AUTH_H
+#endif

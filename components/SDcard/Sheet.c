@@ -21,54 +21,68 @@ const size_t LOG_SIZE = sizeof(Log_Sheet_Object_t);
 
 static FILE *f_iterator = NULL;
 
+static SemaphoreHandle_t s_sheet_mutex = NULL;
+
+void Sheet_Init(void)
+{
+    if (s_sheet_mutex == NULL)
+    {
+        s_sheet_mutex = xSemaphoreCreateMutex();
+    }
+}
+
 esp_err_t Sheet_ClearAll()
 {
+    if (s_sheet_mutex)
+        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
     unlink(STUDENT_SHEET_PATH);
     unlink(TEMP_STUDENT_SHEET_PATH);
     unlink(NEW_ACTION_SHEET_PATH);
     unlink(LOG_SHEET_PATH);
+    if (s_sheet_mutex)
+        xSemaphoreGive(s_sheet_mutex);
     return ESP_OK;
 }
 
 esp_err_t Sheet_Enroll(Student_Sheet_Object_t *student)
 {
+    if (s_sheet_mutex)
+        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
     FILE *f = fopen(STUDENT_SHEET_PATH, "ab");
     if (!f)
+    {
+        if (s_sheet_mutex)
+            xSemaphoreGive(s_sheet_mutex); // Nhả khóa nếu lỗi
         return ESP_FAIL;
+    }
     fwrite(student, STU_SIZE, 1, f);
     fclose(f);
 
-    FILE *f_act = fopen(NEW_ACTION_SHEET_PATH, "ab");
-    if (!f_act)
-        return ESP_FAIL;
-
-    Action_Log_Object_t act;
-    act.action_type = ENROLL_ACTION;
-    act.student_data = *student;
-    fwrite(&act, ACT_SIZE, 1, f_act);
     struct tm bd;
     localtime_r(&student->birthday, &bd);
-    ESP_LOGI(TAG, "Enroll success: ");
-    printf("%.*s, %.*s, %.*s, %u, %.*s, %02d/%02d/%04d, %s\n",
-           sizeof(student->student_id), student->student_id,
-           sizeof(student->name), student->name,
-           sizeof(student->clazz), student->clazz,
-           student->finger_uid, sizeof(student->card_uid), student->card_uid,
-           bd.tm_mday, bd.tm_mon + 1, bd.tm_year + 1900, student->ismale ? "Nam" : "Nu");
-    fclose(f_act);
-
+    ESP_LOGI(TAG, "Enroll success: ID %.*s, Name %.*s",
+             (int)sizeof(student->student_id), student->student_id,
+             (int)sizeof(student->name), student->name);
+    if (s_sheet_mutex)
+        xSemaphoreGive(s_sheet_mutex); // LÀM XONG PHẢI NHẢ KHÓA
     return ESP_OK;
 }
 
 esp_err_t Sheet_Search(Student_Sheet_Object_t *student, bool *result)
 {
+    if (s_sheet_mutex)
+        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
     *result = false;
     FILE *f = fopen(STUDENT_SHEET_PATH, "rb");
     if (!f)
+    {
+        if (s_sheet_mutex)
+            xSemaphoreGive(s_sheet_mutex);
         return ESP_ERR_NOT_FOUND;
-
+    }
     Student_Sheet_Object_t temp;
 
+    bool check_id = (student->student_id[0] != '\0');
     bool check_finger = (student->finger_uid > 0);
     bool check_card = (student->card_uid[0] != '\0');
 
@@ -76,70 +90,79 @@ esp_err_t Sheet_Search(Student_Sheet_Object_t *student, bool *result)
     {
         bool is_match = false;
 
-        if (check_finger && (temp.finger_uid == student->finger_uid))
+        // So sánh ID (MỚI THÊM)
+        if (check_id && (strncmp(temp.student_id, student->student_id, sizeof(temp.student_id)) == 0))
         {
             is_match = true;
         }
 
-        if (!is_match && check_card)
+        // So sánh Vân tay
+        if (!is_match && check_finger && (temp.finger_uid == student->finger_uid))
         {
-            if (strncmp(temp.card_uid, student->card_uid, sizeof(temp.card_uid)) == 0)
-            {
-                is_match = true;
-            }
+            is_match = true;
+        }
+
+        // So sánh Thẻ từ
+        if (!is_match && check_card && (strncmp(temp.card_uid, student->card_uid, sizeof(temp.card_uid)) == 0))
+        {
+            is_match = true;
         }
 
         if (is_match)
         {
             *result = true;
-            *student = temp;
+            temp.student_id[sizeof(temp.student_id) - 1] = '\0';
+            temp.name[sizeof(temp.name) - 1] = '\0';
+            temp.clazz[sizeof(temp.clazz) - 1] = '\0';
+
+            *student = temp; // Đắp ngược data đầy đủ về biến gốc
             break;
         }
     }
 
     fclose(f);
+    if (s_sheet_mutex)
+        xSemaphoreGive(s_sheet_mutex);
     return ESP_OK;
 }
 
 esp_err_t Sheet_Delete(Student_Sheet_Object_t *student)
 {
+    if (s_sheet_mutex)
+        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
     FILE *f_src = fopen(STUDENT_SHEET_PATH, "rb");
     if (!f_src)
+    {
+        if (s_sheet_mutex)
+            xSemaphoreGive(s_sheet_mutex);
         return ESP_FAIL;
-
+    }
     FILE *f_dst = fopen(TEMP_STUDENT_SHEET_PATH, "wb");
     if (!f_dst)
     {
         fclose(f_src);
+        if (s_sheet_mutex)
+            xSemaphoreGive(s_sheet_mutex);
         return ESP_FAIL;
     }
-
-    FILE *f_act = fopen(NEW_ACTION_SHEET_PATH, "ab");
 
     Student_Sheet_Object_t temp;
     bool found = false;
 
     while (fread(&temp, STU_SIZE, 1, f_src) == 1)
     {
+        // Nếu khớp ID thì BỎ QUA (không chép sang file tạm -> tức là Xóa)
         if (strncmp(temp.student_id, student->student_id, sizeof(temp.student_id)) == 0)
         {
             found = true;
-            if (f_act)
-            {
-                Action_Log_Object_t act;
-                act.action_type = DELETE_ACTION;
-                act.student_data = temp;
-                fwrite(&act, ACT_SIZE, 1, f_act);
-            }
             continue;
         }
+        // Người khác thì chép giữ lại
         fwrite(&temp, STU_SIZE, 1, f_dst);
     }
 
     fclose(f_src);
     fclose(f_dst);
-    if (f_act)
-        fclose(f_act);
 
     if (found)
     {
@@ -147,6 +170,8 @@ esp_err_t Sheet_Delete(Student_Sheet_Object_t *student)
         if (rename(TEMP_STUDENT_SHEET_PATH, STUDENT_SHEET_PATH) != 0)
         {
             ESP_LOGE(TAG, "Rename failed");
+            if (s_sheet_mutex)
+                xSemaphoreGive(s_sheet_mutex);
             return ESP_FAIL;
         }
     }
@@ -154,24 +179,30 @@ esp_err_t Sheet_Delete(Student_Sheet_Object_t *student)
     {
         unlink(TEMP_STUDENT_SHEET_PATH);
     }
-
+    if (s_sheet_mutex)
+        xSemaphoreGive(s_sheet_mutex);
     return ESP_OK;
 }
 
 esp_err_t Sheet_Update(Student_Sheet_Object_t *student)
 {
+    if (s_sheet_mutex)
+        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
     FILE *f_src = fopen(STUDENT_SHEET_PATH, "rb");
     if (!f_src)
+    {
+        if (s_sheet_mutex)
+            xSemaphoreGive(s_sheet_mutex);
         return ESP_FAIL;
-
+    }
     FILE *f_dst = fopen(TEMP_STUDENT_SHEET_PATH, "wb");
     if (!f_dst)
     {
         fclose(f_src);
+        if (s_sheet_mutex)
+            xSemaphoreGive(s_sheet_mutex);
         return ESP_FAIL;
     }
-
-    FILE *f_act = fopen(NEW_ACTION_SHEET_PATH, "ab");
 
     Student_Sheet_Object_t temp;
     bool found = false;
@@ -181,23 +212,8 @@ esp_err_t Sheet_Update(Student_Sheet_Object_t *student)
         if (strncmp(temp.student_id, student->student_id, sizeof(temp.student_id)) == 0)
         {
             found = true;
-            if (f_act)
-            {
-                Action_Log_Object_t act;
-                act.action_type = UPDATE_ACTION;
-                act.student_data = *student;
-                fwrite(&act, ACT_SIZE, 1, f_act);
-            }
             fwrite(student, STU_SIZE, 1, f_dst);
-            struct tm bd;
-            localtime_r(&student->birthday, &bd);
-            ESP_LOGI(TAG, "Update success: ");
-            printf("%.*s, %.*s, %.*s, %u, %.*s, %02d/%02d/%04d, %s\n",
-                   sizeof(student->student_id), student->student_id,
-                   sizeof(student->name), student->name,
-                   sizeof(student->clazz), student->clazz,
-                   student->finger_uid, sizeof(student->card_uid), student->card_uid,
-                   bd.tm_mday, bd.tm_mon + 1, bd.tm_year + 1900, student->ismale ? "Nam" : "Nu");
+            ESP_LOGI(TAG, "Update success: %.*s", (int)sizeof(student->student_id), student->student_id);
         }
         else
         {
@@ -207,8 +223,6 @@ esp_err_t Sheet_Update(Student_Sheet_Object_t *student)
 
     fclose(f_src);
     fclose(f_dst);
-    if (f_act)
-        fclose(f_act);
 
     if (found)
     {
@@ -219,18 +233,26 @@ esp_err_t Sheet_Update(Student_Sheet_Object_t *student)
     {
         unlink(TEMP_STUDENT_SHEET_PATH);
     }
-
+    if (s_sheet_mutex)
+        xSemaphoreGive(s_sheet_mutex);
     return ESP_OK;
 }
 
 esp_err_t Sheet_LogCheckIn(Log_Sheet_Object_t *log_entry)
 {
+    if (s_sheet_mutex)
+        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
     FILE *f = fopen(LOG_SHEET_PATH, "ab");
     if (!f)
+    {
+        if (s_sheet_mutex)
+            xSemaphoreGive(s_sheet_mutex);
         return ESP_FAIL;
-
+    }
     fwrite(log_entry, sizeof(Log_Sheet_Object_t), 1, f);
     fclose(f);
+    if (s_sheet_mutex)
+        xSemaphoreGive(s_sheet_mutex);
     return ESP_OK;
 }
 
@@ -242,7 +264,7 @@ esp_err_t Sheet_PostNewAction(bool (*post)(char *))
         return ESP_FAIL;
     }
 
-    char post_data[256];
+    char post_data[512];
     Action_Log_Object_t temp;
     bool sync_success = true;
 
@@ -306,7 +328,7 @@ esp_err_t Sheet_PostNewLog(bool (*post)(char *))
         return ESP_OK;
     }
 
-    char post_data[256];
+    char post_data[512];
     Log_Sheet_Object_t temp;
     bool sync_success = true;
 
@@ -342,12 +364,16 @@ esp_err_t Sheet_PostNewLog(bool (*post)(char *))
 
 esp_err_t Sheet_List_Begin(void)
 {
+    if (s_sheet_mutex)
+        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
     if (f_iterator != NULL)
         fclose(f_iterator);
 
     f_iterator = fopen(STUDENT_SHEET_PATH, "rb");
     if (f_iterator == NULL)
     {
+        if (s_sheet_mutex)
+            xSemaphoreGive(s_sheet_mutex);
         return ESP_FAIL;
     }
     return ESP_OK;
@@ -373,4 +399,6 @@ void Sheet_List_End(void)
         fclose(f_iterator);
         f_iterator = NULL;
     }
+    if (s_sheet_mutex)
+        xSemaphoreGive(s_sheet_mutex);
 }

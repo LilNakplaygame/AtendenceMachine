@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 
 <head>
     <meta charset="utf-8" />
@@ -7,483 +7,794 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
     <link rel="stylesheet" href="style.css" />
+    <style>
+        /* --- ÉP 2 KHUNG BẰNG NHAU --- */
+        .card-equal {
+            width: 85% !important;
+            max-width: 1100px;
+            margin: 0 auto;
+        }
+
+        /* --- BẢNG THÀNH VIÊN --- */
+        .table-responsive {
+            width: 100%;
+            margin: 0 auto;
+            overflow-x: auto;
+            padding-bottom: 20px;
+        }
+
+        .table-members {
+            width: 100%;
+            min-width: 700px;
+            border-collapse: collapse;
+            font-size: 1rem;
+        }
+
+        .table-members th,
+        .table-members td {
+            padding: 12px 10px;
+            text-align: center;
+            border-bottom: 1px solid #ddd;
+        }
+
+        .table-members th {
+            background-color: #034078;
+            color: white;
+            white-space: nowrap;
+            font-weight: 600;
+        }
+
+        .table-members tbody tr:hover {
+            background-color: #f1f7fd;
+        }
+
+        /* Nút nhỏ trong bảng */
+        .action-container {
+            display: flex;
+            justify-content: center;
+            gap: 5px;
+        }
+
+        .btn-small {
+            padding: 6px 10px;
+            border-radius: 4px;
+            border: none;
+            cursor: pointer;
+            color: white;
+            font-size: 12px;
+            font-weight: bold;
+        }
+
+        .btn-enroll-small {
+            background-color: #ff9800;
+        }
+
+        .btn-enroll-small:hover {
+            background-color: #e68a00;
+        }
+
+        .btn-edit {
+            background-color: #17a2b8;
+        }
+
+        .btn-edit:hover {
+            background-color: #138496;
+        }
+
+        .btn-delete {
+            background-color: #dc3545;
+        }
+
+        .btn-delete:hover {
+            background-color: #c82333;
+        }
+
+        .status-dot {
+            color: #28a745;
+            font-size: 1.2rem;
+            font-weight: bold;
+        }
+
+        /* Tìm kiếm */
+        .search-wrapper {
+            width: 100%;
+            margin: 0 auto 20px auto;
+            display: flex;
+            gap: 10px;
+        }
+
+        .search-box {
+            flex: 1;
+            padding: 12px 15px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            font-size: 1rem;
+            outline: none;
+        }
+
+        .search-box:focus {
+            border-color: #034078;
+        }
+
+        /* Phân trang */
+        .pagination {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+
+        .page-btn {
+            padding: 8px 16px;
+            background: #fff;
+            border: 1px solid #034078;
+            color: #034078;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+
+        .page-btn:hover:not(:disabled) {
+            background: #034078;
+            color: #fff;
+        }
+
+        .page-btn:disabled {
+            border-color: #ccc;
+            color: #ccc;
+            cursor: not-allowed;
+        }
+
+        #pageIndicator {
+            font-weight: bold;
+            color: #555;
+        }
+
+        /* Toast Notification */
+        #toast {
+            visibility: hidden;
+            min-width: 200px;
+            background-color: #333;
+            color: #fff;
+            text-align: center;
+            border-radius: 4px;
+            padding: 12px;
+            position: fixed;
+            z-index: 10000;
+            left: 50%;
+            bottom: 30px;
+            transform: translateX(-50%);
+            font-size: 14px;
+            opacity: 0;
+            transition: opacity 0.3s, bottom 0.3s;
+        }
+
+        #toast.show {
+            visibility: visible;
+            opacity: 1;
+            bottom: 50px;
+        }
+
+        /* Import CSV Styling */
+        .step-box {
+            background: #f8f9fa;
+            border: 1px dashed #ccc;
+            padding: 15px;
+            border-radius: 6px;
+            margin: 20px 0;
+            text-align: center;
+        }
+
+        .progress-container {
+            width: 100%;
+            background-color: #e0e0e0;
+            border-radius: 4px;
+            margin-top: 10px;
+            display: none;
+            height: 15px;
+            overflow: hidden;
+        }
+
+        .progress-bar {
+            width: 0%;
+            height: 100%;
+            background-color: #28a745;
+            text-align: center;
+            line-height: 15px;
+            color: white;
+            font-size: 10px;
+            transition: width 0.3s;
+        }
+
+        /* --- TRẠNG THÁI KẾT NỐI (MỚI THÊM) --- */
+        .conn-status {
+            position: absolute;
+            right: 20px;
+            top: 50%;
+            transform: translateY(-50%);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 14px;
+            font-weight: bold;
+            color: #333;
+            background: rgba(0, 0, 0, 0.05);
+            padding: 5px 12px;
+            border-radius: 20px;
+        }
+
+        .dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background-color: #ccc;
+            transition: 0.3s;
+        }
+
+        .dot.online {
+            background-color: #28a745;
+            box-shadow: 0 0 8px #28a745;
+        }
+
+        .dot.offline {
+            background-color: #dc3545;
+            box-shadow: 0 0 8px #dc3545;
+        }
+    </style>
 </head>
 
 <body>
     <div id="loader">
         <div class="loading"></div>
     </div>
+    <div id="toast">Notification</div>
 
-    <section class="topnav">
+    <section class="topnav" style="position: relative;">
         <div class="tabs-container">
             <a class="tab" href="/wifi_manager">Wifi Config</a>
-            <a class="tab" href="/">Members</a>
+            <a class="tab" href="/" style="color: #034078; background-color: #ffffff; font-weight: bold;">Members</a>
             <a class="tab" href="/settings">Settings</a>
             <span class="tab-slider slider-members"></span>
+        </div>
+
+        <div class="conn-status" id="connStatus" title="Device Connection Status">
+            <span class="dot" id="connDot"></span>
+            <span id="connText">Connecting...</span>
         </div>
     </section>
 
     <section class="wifi-config">
         <div class="content">
-            <div class="card-grid">
-                <div class="card-wifi">
-                    <h2>Member Management</h2>
-                    <div class="actions">
-                        <p><a href="javascript:void(0)" id="btn-enroll">Enroll</a></p>
-                        <p><a href="javascript:void(0)" id="btn-list">List</a></p>
-                        <p><a href="javascript:void(0)" id="btn-sync">Sync</a></p>
-                    </div>
 
-                    <div id="enroll-result" class="value"></div>
-                    <div id="sync-result" class="value"></div>
-                    <div id="members-list" class="value" style="margin-top:16px; display:none;"></div>
+            <div class="card-grid">
+                <div class="card-wifi card-equal">
+                    <h2>Panel Control</h2>
+                    <div class="actions">
+                        <p><a href="javascript:void(0)" onclick="openAddModal()">Add</a></p>
+                        <p><a href="javascript:void(0)" onclick="openImportModal()">Import CSV</a></p>
+                        <p><a href="javascript:void(0)" onclick="performAction('sync_logs')">Sync</a></p>
+                    </div>
                 </div>
             </div>
+
+            <div class="card-grid" style="margin-top: 20px;">
+                <div class="card-wifi card-equal">
+                    <h2>Member List</h2>
+
+                    <div class="search-wrapper">
+                        <input type="text" id="searchInput" class="search-box" placeholder="Search by Name or ID..."
+                            onkeyup="filterMembers()">
+                    </div>
+
+                    <div class="table-responsive">
+                        <table class="table-members">
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th style="width: 25%; text-align: left;">Name</th>
+                                    <th>Class</th>
+                                    <th>Date of birth</th>
+                                    <th>Gender</th>
+                                    <th>Finger</th>
+                                    <th>Card</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="memberTableBody">
+                                <tr>
+                                    <td colspan="8" style="text-align: center; color: #666; padding: 20px;">Loading
+                                        members...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div class="pagination" id="paginationControls">
+                        <button onclick="changePage(-1)" id="btnPrev" class="page-btn">Prev</button>
+                        <span id="pageIndicator">Page 1 / 1</span>
+                        <button onclick="changePage(1)" id="btnNext" class="page-btn">Next</button>
+                    </div>
+                    <div style="text-align: center; margin-bottom: 20px; font-size: 14px; color: #666;">
+                        Total: <span id="totalMembers" style="font-weight: bold; color: #034078;">0</span> members
+                    </div>
+                </div>
+            </div>
+
         </div>
     </section>
 
-    <div class="url-area">
-        <div class="url-row">
-            <label for="gas-url">Server URL</label>
-            <input type="text" id="gas-url" placeholder="https://script.google.com/..." />
-            <button type="button" id="btn-save-url">Save</button>
-        </div>
-        <div id="url-result" class="value"></div>
-    </div>
-
-    <div id="enroll-modal" class="modal hidden" aria-hidden="true">
-        <div class="modal-backdrop" data-close></div>
+    <div id="addMemberModal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" onclick="closeAddModal()"></div>
         <div class="modal-dialog">
             <div class="modal-header">
-                <h3>Enroll Member</h3>
-                <button class="modal-close" data-close>&times;</button>
+                <h2 style="margin: 0;">Add Member</h2>
+                <button class="modal-close" onclick="closeAddModal()">&times;</button>
             </div>
-            <form id="enrollForm" class="form-wifi" style="padding-top:0">
-                <label for="student_id">Student ID:</label>
-                <input type="text" id="student_id" name="student_id" required />
+            <form id="addMemberForm" class="form-wifi" style="width: 100%; padding-top: 0;"
+                onsubmit="submitSingleMember(event, 'add')">
+                <label>ID (Required)</label>
+                <input type="text" id="newId" placeholder="Enter ID" maxlength="15" required>
 
-                <label for="name">Name:</label>
-                <input type="text" id="name" name="name" required />
+                <label>Full Name</label>
+                <input type="text" id="newName" placeholder="Enter Full Name" required>
 
-                <label for="clazz">Class:</label>
-                <input type="text" id="clazz" name="clazz" required />
+                <label>Class</label>
+                <input type="text" id="newClass" placeholder="Enter Class">
 
-                <label for="dob">Date of Birth:</label>
-                <input type="date" id="dob" name="dob" required />
+                <label>Date of Birth</label>
+                <input type="date" id="newDob">
 
-                <label for="gender">Gender:</label>
-                <select id="gender" name="gender">
-                    <option value="Male">Male</option>
-                    <option value="Female">Female</option>
+                <label>Gender</label>
+                <select id="newGender">
+                    <option value="1">Male</option>
+                    <option value="0">Female</option>
                 </select>
 
-                <div class="modal-actions single">
-                    <input type="submit" value="Enroll" />
-                </div>
+                <input type="submit" value="Save Member" style="width: 100%; margin-top: 20px; border-radius: 4px;" />
             </form>
         </div>
     </div>
 
-    <div id="members-modal" class="modal hidden" aria-hidden="true">
-        <div class="modal-backdrop" data-close-members></div>
-        <div class="modal-dialog modal-dialog-list">
+    <div id="editMemberModal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" onclick="closeEditModal()"></div>
+        <div class="modal-dialog">
             <div class="modal-header">
-                <h3>Members List</h3>
-                <button class="modal-close" data-close-members>&times;</button>
+                <h2 style="margin: 0;">Edit Member</h2>
+                <button class="modal-close" onclick="closeEditModal()">&times;</button>
             </div>
-            <div id="members-modal-content"></div>
+            <form id="editMemberForm" class="form-wifi" style="width: 100%; padding-top: 0;"
+                onsubmit="submitSingleMember(event, 'edit')">
+                <label>ID (Read-only)</label>
+                <input type="text" id="editId" readonly style="background-color: #f3f4f6;">
+
+                <label>Full Name</label>
+                <input type="text" id="editName" required>
+
+                <label>Class</label>
+                <input type="text" id="editClass">
+
+                <label>Date of Birth</label>
+                <input type="date" id="editDob">
+
+                <label>Gender</label>
+                <select id="editGender">
+                    <option value="1">Male</option>
+                    <option value="0">Female</option>
+                </select>
+
+                <input type="submit" value="Update Member" style="width: 100%; margin-top: 20px; border-radius: 4px;" />
+            </form>
         </div>
     </div>
 
-    <div id="update-modal" class="modal hidden" aria-hidden="true">
-        <div class="modal-backdrop" data-close-update></div>
+    <div id="importModal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" onclick="closeImportModal()"></div>
         <div class="modal-dialog">
             <div class="modal-header">
-                <h3>Update Member</h3>
-                <button class="modal-close" data-close-update>&times;</button>
+                <h2 style="margin: 0;">Import CSV</h2>
+                <button class="modal-close" onclick="closeImportModal()">&times;</button>
             </div>
-            <form id="updateForm" class="form-wifi" style="padding-top:0">
-                <label for="up_student_id">Student ID:</label>
-                <input type="text" id="up_student_id" name="student_id" required readonly />
-
-                <label for="up_name">Full Name:</label>
-                <input type="text" id="up_name" name="name" required />
-
-                <label for="up_clazz">Class:</label>
-                <input type="text" id="up_clazz" name="clazz" required />
-
-                <label for="up_dob">Date of Birth:</label>
-                <input type="date" id="up_dob" name="dob" required />
-
-                <label for="up_gender">Gender:</label>
-                <select id="up_gender" name="gender">
-                    <option value="Male">Male</option>
-                    <option value="Female">Female</option>
-                </select>
-
-                <div class="modal-actions single">
-                    <input type="submit" value="Update" />
+            <div class="form-wifi" style="width: 100%; padding-top: 0;">
+                <div class="step-box">
+                    <label style="text-align: center; margin-bottom: 10px;">1. Download Template</label>
+                    <input type="button" value="Download .csv" style="width: 100%; background: #6c757d;"
+                        onclick="downloadSampleCSV()">
                 </div>
-            </form>
+                <div class="step-box">
+                    <label style="text-align: center; margin-bottom: 10px;">2. Upload File</label>
+                    <input type="file" id="csvFileInput" accept=".csv" style="display: none;"
+                        onchange="handleFileUpload(event)">
+                    <input type="button" value="Select File" style="width: 100%; background: #28a745;"
+                        onclick="document.getElementById('csvFileInput').click()">
+                </div>
+                <div id="uploadProgress" class="progress-container">
+                    <div id="progressBar" class="progress-bar">0%</div>
+                </div>
+                <p id="uploadStatus" style="text-align: center; font-size: 14px; margin-top: 10px; display: none;"></p>
+            </div>
         </div>
     </div>
 
     <script>
-        const enrollModal = document.getElementById('enroll-modal');
-        const membersModal = document.getElementById('members-modal');
-        const updateModal = document.getElementById('update-modal');
-        const openEnrollBtn = document.getElementById('btn-enroll');
-        const btnList = document.getElementById('btn-list');
-        const btnSync = document.getElementById('btn-sync');
-        const syncResult = document.getElementById('sync-result');
-        const gasUrlInput = document.getElementById('gas-url');
-        const btnSaveUrl = document.getElementById('btn-save-url');
-        const urlResult = document.getElementById('url-result');
-        const closeEnrollEls = document.querySelectorAll('[data-close]');
-        const closeMembersEls = document.querySelectorAll('[data-close-members]');
-        const closeUpdateEls = document.querySelectorAll('[data-close-update]');
-        const enrollForm = document.getElementById('enrollForm');
-        const updateForm = document.getElementById('updateForm');
-        const enrollResult = document.getElementById('enroll-result');
-        const membersModalContent = document.getElementById('members-modal-content');
-        let isProcessing = false;
+        let allMembers = [];
+        let filteredMembers = [];
+        let currentPage = 1;
+        const itemsPerPage = 10;
 
         function showLoader(show) {
-            const loader = document.getElementById('loader');
-            if (loader) loader.style.display = show ? 'flex' : 'none';
+            try { document.getElementById('loader').style.display = show ? 'flex' : 'none'; } catch (e) { }
         }
 
-        function openEnrollModal() { enrollModal.classList.remove('hidden'); enrollModal.setAttribute('aria-hidden', 'false'); enrollResult.textContent = ''; }
-        function closeEnrollModal() { enrollModal.classList.add('hidden'); enrollModal.setAttribute('aria-hidden', 'true'); }
-        function openMembersModal() { membersModal.classList.remove('hidden'); membersModal.setAttribute('aria-hidden', 'false'); }
-        function closeMembersModal() { membersModal.classList.add('hidden'); membersModal.setAttribute('aria-hidden', 'true'); }
-
-        function openUpdateModal(member) {
-            document.getElementById('up_student_id').value = member.student_id || "";
-            document.getElementById('up_name').value = member.name || "";
-            document.getElementById('up_clazz').value = member.clazz || "";
-            document.getElementById('up_dob').value = member.dob || "";
-            document.getElementById('up_gender').value = member.gender || "Male";
-
-            updateModal.classList.remove('hidden');
-            updateModal.setAttribute('aria-hidden', 'false');
+        function showToast(msg) {
+            const toast = document.getElementById("toast");
+            toast.innerText = msg;
+            toast.classList.add("show");
+            setTimeout(() => { toast.classList.remove("show"); }, 3000);
         }
-
-        function closeUpdateModal() { updateModal.classList.add('hidden'); updateModal.setAttribute('aria-hidden', 'true'); }
 
         function escapeHtml(str) {
             if (!str) return '';
             return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
         }
 
-        function enrollMember(student_id, name, clazz, dob, gender) {
-            return new Promise((resolve) => {
-                const req = new XMLHttpRequest();
-                req.onreadystatechange = function () {
-                    if (req.readyState === 4) {
-                        let status = null;
-                        try {
-                            const data = JSON.parse(req.responseText || '{}');
-                            status = data.status;
-                        } catch (e) {
-                            status = req.responseText?.includes('success') ? 'success' : 'fail';
-                        }
-                        resolve(req.status === 200 && status === 'success');
-                    }
-                };
-                req.open("POST", "/enroll", true);
-                req.setRequestHeader("Content-Type", "application/json");
+        async function loadMembersList() {
+            showLoader(true);
+            document.getElementById("memberTableBody").innerHTML = "<tr><td colspan='8' style='text-align: center; color: #666; padding: 20px;'>Loading members...</td></tr>";
+            try {
+                // API: /list
+                const response = await fetch('/list');
+                if (!response.ok) throw new Error("HTTP Error");
+                const text = await response.text();
+                let parsedData = text ? JSON.parse(text) : [];
 
-                req.send(JSON.stringify({
-                    student_id: student_id,
-                    name: name,
-                    class: clazz,
-                    dob: dob,
-                    gender: gender
+                // Ánh xạ an toàn từ student_id sang id (phòng khi Backend chưa sửa)
+                allMembers = parsedData.map(m => ({
+                    ...m,
+                    id: m.id || m.student_id
                 }));
-            });
+            } catch (error) {
+                console.error("API Error:", error);
+                showToast("Server error. Showing Demo Data.");
+                allMembers = [
+                    { id: "SV001", name: "Nguyễn Văn Anh", clazz: "12A1", dob: "2005-01-10", gender: "Male", finger_id: 1, card_uid: "" },
+                    { id: "SV002", name: "Trần Thị Bình", clazz: "12A1", dob: "2005-02-15", gender: "Female", finger_id: 0, card_uid: "A1B2C3" },
+                    { id: "SV003", name: "Lê Hoàng Châu", clazz: "12A2", dob: "2005-03-20", gender: "Male", finger_id: 2, card_uid: "X9Y8Z7" },
+                    { id: "SV004", name: "Phạm Dung", clazz: "12A2", dob: "2005-04-25", gender: "Female", finger_id: 0, card_uid: "" }
+                ];
+            } finally {
+                filteredMembers = allMembers;
+                currentPage = 1;
+                renderTable();
+                showLoader(false);
+            }
         }
 
-        function loadMembersList() {
-            showLoader(true);
-            membersModalContent.innerHTML = "<p>Loading...</p>";
-            const req = new XMLHttpRequest();
-            req.onreadystatechange = function () {
-                if (req.readyState === 4) {
-                    showLoader(false);
-                    if (req.status !== 200) {
-                        membersModalContent.innerHTML = "<p>Failed (HTTP " + req.status + ")</p>";
-                        openMembersModal();
-                        return;
-                    }
-                    let data = [];
-                    try { data = JSON.parse(req.responseText || "[]"); }
-                    catch (e) { membersModalContent.innerHTML = "<p>Invalid JSON</p>"; openMembersModal(); return; }
-
-                    if (!Array.isArray(data) || data.length === 0) {
-                        membersModalContent.innerHTML = "<p>No members found.</p>";
-                        openMembersModal();
-                        return;
-                    }
-                    renderMembersTable(data);
-                    openMembersModal();
-                }
-            };
-            req.open("GET", "/list", true);
-            req.send();
+        function filterMembers() {
+            const query = document.getElementById("searchInput").value.toLowerCase();
+            filteredMembers = allMembers.filter(m =>
+                (m.name && m.name.toLowerCase().includes(query)) || (m.id && m.id.toLowerCase().includes(query))
+            );
+            currentPage = 1;
+            renderTable();
         }
 
-        function deleteMember(student_id, finger_id) {
-            if (!student_id && !finger_id) return;
-            if (!confirm(`Delete member ${student_id || ''}?`)) return;
-            showLoader(true);
-            const req = new XMLHttpRequest();
-            req.onreadystatechange = function () {
-                if (req.readyState === 4) {
-                    showLoader(false);
-                    let resp = {};
-                    try { resp = JSON.parse(req.responseText || '{}'); } catch (e) { }
-                    if (req.status === 200 && resp.status === 'success') {
-                        loadMembersList();
-                    } else {
-                        alert(resp.message || "Delete failed");
-                    }
-                }
-            };
-            req.open("POST", "/delete", true);
-            req.setRequestHeader("Content-Type", "application/json");
-            req.send(JSON.stringify({ student_id: student_id, finger_id: finger_id }));
-        }
+        function renderTable() {
+            const tbody = document.getElementById("memberTableBody");
+            tbody.innerHTML = "";
+            document.getElementById("totalMembers").innerText = filteredMembers.length;
 
-        function updateMember(payload) {
-            return new Promise((resolve) => {
-                const req = new XMLHttpRequest();
-                req.onreadystatechange = function () {
-                    if (req.readyState === 4) {
-                        let resp = {};
-                        try { resp = JSON.parse(req.responseText || '{}'); } catch (e) { }
-                        const ok = (req.status === 200 && resp.status === 'success');
-                        resolve({ ok, resp });
-                    }
-                };
-                req.open("POST", "/update", true);
-                req.setRequestHeader("Content-Type", "application/json");
-                req.send(JSON.stringify(payload));
-            });
-        }
+            if (filteredMembers.length === 0) {
+                tbody.innerHTML = "<tr><td colspan='8' style='text-align:center; padding: 30px; color: #888;'>No members found.</td></tr>";
+                document.getElementById("pageIndicator").innerText = "0 / 0";
+                document.getElementById("btnPrev").disabled = true;
+                document.getElementById("btnNext").disabled = true;
+                return;
+            }
 
-        function syncLogs() {
-            return new Promise((resolve) => {
-                const req = new XMLHttpRequest();
-                req.onreadystatechange = function () {
-                    if (req.readyState === 4) {
-                        let resp = {};
-                        try { resp = JSON.parse(req.responseText || '{}'); } catch (e) { }
-                        const ok = (req.status === 200) && (resp.status === 'success');
-                        resolve({ ok, resp, httpStatus: req.status });
-                    }
-                };
-                req.open("POST", "/sync", true);
-                req.setRequestHeader("Content-Type", "application/json");
-                req.send(JSON.stringify({}));
-            });
-        }
+            const totalPages = Math.ceil(filteredMembers.length / itemsPerPage);
+            if (currentPage > totalPages) currentPage = totalPages;
+            if (currentPage < 1) currentPage = 1;
 
-        function saveServerUrlToEsp(url) {
-            return new Promise((resolve) => {
-                const req = new XMLHttpRequest();
-                req.onreadystatechange = function () {
-                    if (req.readyState === 4) {
-                        let resp = {};
-                        try { resp = JSON.parse(req.responseText || '{}'); } catch (e) { }
-                        const ok = (req.status === 200 && resp.status === 'success');
-                        resolve({ ok, resp });
-                    }
-                };
-                req.open("POST", "/url", true);
-                req.setRequestHeader("Content-Type", "application/json");
-                req.send(JSON.stringify({ gas_url: url }));
-            });
-        }
+            const start = (currentPage - 1) * itemsPerPage;
+            const end = start + itemsPerPage;
+            const pageData = filteredMembers.slice(start, end);
 
-        async function handleSaveUrlClick() {
-            const url = gasUrlInput.value.trim();
-            if (!url) { urlResult.textContent = "Please enter URL"; return; }
-            showLoader(true); urlResult.textContent = "";
-            try {
-                const { ok, resp } = await saveServerUrlToEsp(url);
-                if (ok) {
-                    urlResult.textContent = "Saved URL successfully";
-                    try { localStorage.setItem('gas_url', url); } catch (e) { }
-                } else {
-                    urlResult.textContent = resp.message || "Save URL failed";
-                }
-            } catch (e) { console.error(e); urlResult.textContent = "Save URL failed"; }
-            finally { showLoader(false); }
-        }
+            pageData.forEach(user => {
+                const rawFinger = user.finger_id || user.finger_uid || 0;
 
-        async function doManualSync() {
-            showLoader(true); syncResult.textContent = ""; enrollResult.textContent = "";
-            try {
-                const { ok } = await syncLogs();
-                syncResult.textContent = ok ? "Sync success" : "Sync failed";
-            } catch (e) { console.error(e); syncResult.textContent = "Sync failed"; }
-            finally { showLoader(false); }
-        }
+                const fingerUI = rawFinger > 0
+                    ? `<span class="status-dot">●</span>`
+                    : `<button class="btn-small btn-enroll-small" onclick="startEnroll('${user.id}', 'finger')">Enroll</button>`;
 
-        function renderMembersTable(members) {
-            let html = `
-                <table class="table-members">
-                    <thead>
-                        <tr>
-                            <th>Student ID</th>
-                            <th>Name</th>
-                            <th>Class</th>
-                            <th>Date of Birth</th> <th>Gender</th>        <th class="actions-header">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-            `;
-            members.forEach(m => {
-                const rawStudentId = (m.student_id || "").trim();
-                const rawName = (m.name || "").trim();
-                const rawClazz = (m.class || "").trim();
+                const cardUI = (user.card_uid && user.card_uid.length > 0)
+                    ? `<span class="status-dot">●</span>`
+                    : `<button class="btn-small btn-enroll-small" onclick="startEnroll('${user.id}', 'card')">Enroll</button>`;
 
-                const rawDob = (m.dob || "").trim();
-                const rawGender = (m.gender || "").trim();
+                const actionBtns = `
+                    <div class="action-container">
+                        <button class="btn-small btn-edit" onclick='openEditModal(${JSON.stringify(user).replace(/'/g, "&apos;")})'>Edit</button>
+                        <button class="btn-small btn-delete" onclick="deleteMember('${user.id}', ${rawFinger})">Del</button>
+                    </div>
+                `;
 
-                const rawFinger = (m.finger_id || 0);
+                let displayGender = user.gender ? user.gender : (user.ismale !== undefined ? (user.ismale ? "Male" : "Female") : "Unknown");
 
-                html += `
+                const row = `
                     <tr>
-                        <td>${escapeHtml(rawStudentId)}</td>
-                        
-                        <td class="name-cell" 
-                            data-student-id="${rawStudentId}" 
-                            data-name="${rawName}" 
-                            data-clazz="${rawClazz}"
-                            data-dob="${rawDob}"
-                            data-gender="${rawGender}">
-                            ${escapeHtml(rawName)}
-                        </td>
-                        
-                        <td>${escapeHtml(rawClazz)}</td>
-                        <td>${escapeHtml(rawDob)}</td>    <td>${escapeHtml(rawGender)}</td> <td class="actions-cell">
-                            <button class="btn-update-member" 
-                                data-student-id="${rawStudentId}" 
-                                data-name="${rawName}" 
-                                data-clazz="${rawClazz}"
-                                data-dob="${rawDob}"       
-                                data-gender="${rawGender}">
-                                Update
-                            </button>
-                            
-                            <button class="btn-delete-member" 
-                                data-student-id="${rawStudentId}" 
-                                data-finger="${rawFinger}">
-                                Delete
-                            </button>
-                        </td>
-                    </tr>`;
+                        <td><b>${escapeHtml(user.id)}</b></td>
+                        <td style="text-align: left;">${escapeHtml(user.name)}</td>
+                        <td>${escapeHtml(user.clazz || user.class || '')}</td>
+                        <td>${escapeHtml(user.dob)}</td>
+                        <td>${escapeHtml(displayGender)}</td>
+                        <td class="status-cell">${fingerUI}</td>
+                        <td class="status-cell">${cardUI}</td>
+                        <td class="status-cell">${actionBtns}</td>
+                    </tr>
+                `;
+                tbody.insertAdjacentHTML('beforeend', row);
             });
-            html += `</tbody></table>`;
-            membersModalContent.innerHTML = html;
+
+            document.getElementById("pageIndicator").innerText = `Page ${currentPage} / ${totalPages}`;
+            document.getElementById("btnPrev").disabled = (currentPage === 1);
+            document.getElementById("btnNext").disabled = (currentPage === totalPages);
         }
 
-        async function handleEnrollSubmit(e) {
-            e.preventDefault();
-            if (isProcessing) return;
+        function changePage(delta) { currentPage += delta; renderTable(); }
 
-            const student_id = document.getElementById('student_id').value.trim();
-            const name = document.getElementById('name').value.trim();
-            const clazz = document.getElementById('clazz').value.trim();
-            const dob = document.getElementById('dob').value;
-            const gender = document.getElementById('gender').value;
+        // --- CƠ CHẾ POLLING BẤT ĐỒNG BỘ MỚI ---
+        async function startEnroll(id, type) {
+            if (!confirm(`Trigger ${type} scanner for member ID: ${id}?`)) return;
 
-            if (!student_id || !name || !clazz || !dob) return;
-
-            isProcessing = true;
-            closeEnrollModal();
             showLoader(true);
+            showToast(`Starting scanner...`);
 
-            const ok = await enrollMember(student_id, name, clazz, dob, gender);
+            try {
+                // 1. Gửi lệnh kích hoạt (Gửi xong mạch sẽ ngắt kết nối TCP ngay để chống sập)
+                const response = await fetch('/enroll', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: id, type: type })
+                });
+                const resData = await response.json();
 
-            isProcessing = false;
-            showLoader(false);
+                // Nếu bị bảo vệ chặn ở cửa (Hệ thống đang bận cho người khác)
+                if (resData.status === 'error' || resData.success === false) {
+                    showLoader(false);
+                    showToast("Error: " + (resData.message || "Device is busy!"));
+                    return;
+                }
 
-            syncResult.textContent = '';
-            enrollResult.textContent = ok ? 'Enroll success' : 'Enroll failed';
-            enrollForm.reset();
+                // 2. Mạch đã nhận lệnh, bắt đầu POLLING (Hỏi thăm định kỳ)
+                showToast("⏳ Please place finger/card on sensor...");
+
+                let pollInterval = setInterval(async () => {
+                    try {
+                        const pollRes = await fetch('/enroll_status');
+                        const pollData = await pollRes.json();
+
+                        if (pollData.status === 2) {
+                            // THÀNH CÔNG
+                            clearInterval(pollInterval); // Dừng hỏi
+                            showLoader(false);
+                            showToast("✅ " + (pollData.msg || "Enrollment Successful!"));
+                            loadMembersList(); // Nạp lại bảng thành viên
+                        }
+                        else if (pollData.status === 3) {
+                            // THẤT BẠI
+                            clearInterval(pollInterval); // Dừng hỏi
+                            showLoader(false);
+                            showToast("❌ " + (pollData.msg || "Enrollment Failed!"));
+                        }
+                        // Nếu status === 1 (Đang quét) thì không làm gì cả, 1 giây sau hỏi tiếp
+                    } catch (e) {
+                        clearInterval(pollInterval);
+                        showLoader(false);
+                        showToast("Connection lost during polling!");
+                    }
+                }, 1000); // 1000ms = 1 giây hỏi 1 lần
+
+            } catch (err) {
+                showLoader(false);
+                showToast("Connection Error!");
+            }
         }
 
-        async function handleUpdateSubmit(e) {
-            e.preventDefault();
-
-            const student_id = document.getElementById('up_student_id').value.trim();
-            const name = document.getElementById('up_name').value.trim();
-            const clazz = document.getElementById('up_clazz').value.trim();
-            const dob = document.getElementById('up_dob').value;       // Mới
-            const gender = document.getElementById('up_gender').value; // Mới
-
-            if (!student_id || !name || !clazz) return;
-
+        async function deleteMember(id, fingerId) {
+            if (!confirm(`Delete member ID: ${id}?`)) return;
             showLoader(true);
+            try {
+                // API: /delete
+                const response = await fetch('/delete', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, finger_id: fingerId })
+                });
+                const resData = await response.json();
 
-            const payload = {
-                student_id: student_id,
-                name: name,
-                class: clazz,
-                dob: dob,
-                gender: gender
+                if (resData.status === 'success') {
+                    showToast("Deleted!");
+                    loadMembersList();
+                } else {
+                    showToast("Failed to delete: " + (resData.message || ""));
+                }
+            } catch (err) { showToast("Connection Error!"); } finally { showLoader(false); }
+        }
+
+        // --- MODAL CONTROLS ---
+        function openAddModal() { document.getElementById("addMemberModal").classList.remove('hidden'); }
+        function closeAddModal() { document.getElementById("addMemberModal").classList.add('hidden'); document.getElementById("addMemberForm").reset(); }
+
+        function openEditModal(user) {
+            document.getElementById("editId").value = user.id;
+            document.getElementById("editName").value = user.name || "";
+            document.getElementById("editClass").value = user.clazz || user.class || "";
+            document.getElementById("editDob").value = user.dob || "";
+            document.getElementById("editGender").value = (user.gender === "Female" || user.ismale === false) ? "0" : "1";
+            document.getElementById("editMemberModal").classList.remove('hidden');
+        }
+        function closeEditModal() { document.getElementById("editMemberModal").classList.add('hidden'); document.getElementById("editMemberForm").reset(); }
+
+        async function submitSingleMember(event, action) {
+            event.preventDefault();
+            const prefix = action === 'add' ? 'new' : 'edit';
+
+            // API: Dùng /add để thêm mới, /edit để cập nhật
+            const endpoint = action === 'add' ? '/add' : '/edit';
+
+            const data = {
+                id: document.getElementById(`${prefix}Id`).value.trim(),
+                name: document.getElementById(`${prefix}Name`).value.trim(),
+                class: document.getElementById(`${prefix}Class`).value.trim(),
+                dob: document.getElementById(`${prefix}Dob`).value,
+                gender: document.getElementById(`${prefix}Gender`).value === "1" ? "Male" : "Female"
             };
 
-            const { ok, resp } = await updateMember(payload);
-            showLoader(false);
+            showLoader(true);
+            try {
+                const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+                const resData = await response.json();
 
-            if (ok) {
-                closeUpdateModal();
-                loadMembersList();
-            } else {
-                alert(resp.message || "Update failed");
-            }
+                if (resData.status === 'success') {
+                    showToast("Saved successfully!");
+                    action === 'add' ? closeAddModal() : closeEditModal();
+                    loadMembersList();
+                } else {
+                    showToast("Error: " + (resData.message || "Rejected"));
+                }
+            } catch (error) { showToast("Network Error!"); } finally { showLoader(false); }
         }
 
-        openEnrollBtn?.addEventListener('click', openEnrollModal);
-        closeEnrollEls.forEach(el => el.addEventListener('click', closeEnrollModal));
-        enrollForm?.addEventListener('submit', handleEnrollSubmit);
-        btnList?.addEventListener('click', loadMembersList);
-        btnSync?.addEventListener('click', doManualSync);
-        closeMembersEls.forEach(el => el.addEventListener('click', closeMembersModal));
-        closeUpdateEls.forEach(el => el.addEventListener('click', closeUpdateModal));
-        updateForm?.addEventListener('submit', handleUpdateSubmit);
-        btnSaveUrl?.addEventListener('click', handleSaveUrlClick);
+        // --- IMPORT CSV LOGIC ---
+        function openImportModal() { document.getElementById("importModal").classList.remove('hidden'); }
+        function closeImportModal() {
+            document.getElementById("importModal").classList.add('hidden');
+            document.getElementById("uploadProgress").style.display = "none";
+            document.getElementById("uploadStatus").style.display = "none";
+            document.getElementById("progressBar").style.width = "0%";
+            document.getElementById("csvFileInput").value = "";
+        }
 
-        membersModalContent?.addEventListener('click', (e) => {
-            const updateBtn = e.target.closest('.btn-update-member');
-            const deleteBtn = e.target.closest('.btn-delete-member');
+        function downloadSampleCSV() {
+            const csv = "id,name,class,dob,gender\nSV016,Nguyen Van X,12A,2005-05-15,Male\nSV017,Tran Thi Y,12B,2006-10-20,Female";
+            const blob = new Blob(["\uFEFF" + csv], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = "Template_Members.csv";
+            document.body.appendChild(link); link.click(); document.body.removeChild(link);
+        }
 
-            if (updateBtn) {
-                openUpdateModal({
-                    student_id: updateBtn.getAttribute('data-student-id'),
-                    name: updateBtn.getAttribute('data-name'),
-                    clazz: updateBtn.getAttribute('data-clazz'),
-                    dob: updateBtn.getAttribute('data-dob'),
-                    gender: updateBtn.getAttribute('data-gender')
-                });
-                return;
+        async function handleFileUpload(event) {
+            const file = event.target.files[0]; if (!file) return;
+            const reader = new FileReader();
+            reader.onload = async function (e) {
+                const rows = e.target.result.split('\n').filter(r => r.trim().length > 0);
+                let newUsers = [];
+                for (let i = 1; i < rows.length; i++) {
+                    const cols = rows[i].split(',');
+                    if (cols.length >= 2) newUsers.push({
+                        id: cols[0].trim(), name: cols[1].trim(), class: cols[2] ? cols[2].trim() : "",
+                        dob: cols[3] ? standardizeDate(cols[3].trim()) : "", gender: cols[4] ? cols[4].trim() : "Male"
+                    });
+                }
+                if (newUsers.length === 0) { showToast("Empty file!"); return; }
+                await uploadInChunks(newUsers);
+            };
+            reader.readAsText(file);
+        }
+
+        async function uploadInChunks(users) {
+            const total = users.length;
+            const pBox = document.getElementById("uploadProgress");
+            const pBar = document.getElementById("progressBar");
+            const pStatus = document.getElementById("uploadStatus");
+            pBox.style.display = "block"; pStatus.style.display = "block";
+
+            for (let i = 0; i < total; i++) {
+                pStatus.innerText = `Uploading ${i + 1}/${total}...`;
+                try {
+                    // API: Dùng /add để import thành viên từ file CSV
+                    const response = await fetch('/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(users[i]) });
+                    const resData = await response.json();
+
+                    if (resData.status !== 'success') throw new Error(resData.message || "Error");
+                    pBar.style.width = Math.round(((i + 1) / total) * 100) + "%";
+                } catch (error) {
+                    pStatus.innerText = "Error at row " + (i + 1); pStatus.style.color = "red"; return;
+                }
             }
-            if (deleteBtn) {
-                deleteMember(deleteBtn.getAttribute('data-student-id'), deleteBtn.getAttribute('data-finger'));
-                return;
-            }
-        });
+            pStatus.innerText = "Completed!"; pStatus.style.color = "green";
+            setTimeout(() => { closeImportModal(); loadMembersList(); }, 1500);
+        }
 
-        window.addEventListener('DOMContentLoaded', () => {
+        async function performAction(action) {
+            if (action !== 'sync_logs') return;
+            showLoader(true); showToast("Syncing...");
             try {
-                const stored = localStorage.getItem('gas_url');
-                if (stored && gasUrlInput) gasUrlInput.value = stored;
-            } catch (e) { }
-        });
+                // API: /sync
+                const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                const resData = await response.json();
+
+                if (resData.status === 'success') showToast("Sync Success!");
+                else showToast("Sync Failed: " + (resData.message || ""));
+            } catch (e) { showToast("Connection Error"); } finally { showLoader(false); }
+        }
+
+        window.addEventListener('DOMContentLoaded', loadMembersList);
+
+        function standardizeDate(dateStr) {
+            if (!dateStr) return "";
+            if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+
+            let parts = dateStr.split(/[-/]/);
+            if (parts.length === 3 && parts[2].length === 4) {
+                let p1 = parseInt(parts[0]);
+                let p2 = parseInt(parts[1]);
+                let y = parts[2];
+                let m = p1, d = p2;
+
+                if (p1 > 12) {
+                    d = p1; m = p2;
+                }
+                return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            }
+            return dateStr;
+        }
+
+        // --- HỆ THỐNG ĐO NHỊP TIM (HEARTBEAT) ---
+        let isOnline = false;
+
+        function updateConnectionUI(online) {
+            const dot = document.getElementById("connDot");
+            const text = document.getElementById("connText");
+            if (!dot || !text) return;
+
+            if (online && !isOnline) {
+                dot.className = "dot online";
+                text.innerText = "Connected";
+                text.style.color = "#28a745";
+            } else if (!online && isOnline) {
+                dot.className = "dot offline";
+                text.innerText = "Disconnected";
+                text.style.color = "#dc3545";
+            }
+            isOnline = online;
+        }
+
+        function checkConnection() {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 2000);
+
+            fetch('/ping', { method: 'GET', signal: controller.signal, cache: 'no-store' })
+                .then(response => {
+                    clearTimeout(timeoutId);
+                    updateConnectionUI(response.ok);
+                })
+                .catch(error => {
+                    clearTimeout(timeoutId);
+                    updateConnectionUI(false);
+                });
+        }
+
+        checkConnection();
+        setInterval(checkConnection, 3000);
+
     </script>
 </body>
 

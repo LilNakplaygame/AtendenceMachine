@@ -54,7 +54,7 @@ static bool data_sync_post(char *post_data)
     char response_buf[256];
     memset(response_buf, 0, sizeof(response_buf));
 
-    esp_err_t err = _http_client_post(post_data, response_buf, sizeof(response_buf));
+    esp_err_t err = _http_client_post("/sync_data", post_data, response_buf, sizeof(response_buf));
 
     if (err == ESP_OK)
     {

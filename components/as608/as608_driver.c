@@ -151,11 +151,15 @@ static esp_err_t receive_ack(uint8_t *rx_buf, size_t buf_len, uint32_t timeout_m
 {
     size_t received = 0;
     uint64_t start = esp_timer_get_time() / 1000;
+    esp_err_t ret_status = ESP_FAIL; // Khai báo biến lưu kết quả
 
     while (received < 9)
     {
         if ((esp_timer_get_time() / 1000) - start > timeout_ms)
-            return ESP_ERR_TIMEOUT;
+        {
+            ret_status = ESP_ERR_TIMEOUT;
+            goto cleanup; // Nhảy xuống cuối để nhả khóa
+        }
 
         int len = uart_read_bytes(s_cfg.uart_port, &rx_buf[received], 9 - received, pdMS_TO_TICKS(10));
         if (len > 0)
@@ -163,18 +167,27 @@ static esp_err_t receive_ack(uint8_t *rx_buf, size_t buf_len, uint32_t timeout_m
     }
 
     if (rx_buf[0] != 0xEF || rx_buf[1] != 0x01)
-        return ESP_FAIL;
+    {
+        ret_status = ESP_FAIL;
+        goto cleanup;
+    }
 
     uint16_t pkt_len = ((uint16_t)rx_buf[7] << 8) | rx_buf[8];
     size_t total_need = 9 + pkt_len;
 
     if (total_need > buf_len)
-        return ESP_ERR_INVALID_SIZE;
+    {
+        ret_status = ESP_ERR_INVALID_SIZE;
+        goto cleanup;
+    }
 
     while (received < total_need)
     {
         if ((esp_timer_get_time() / 1000) - start > timeout_ms)
-            return ESP_ERR_TIMEOUT;
+        {
+            ret_status = ESP_ERR_TIMEOUT;
+            goto cleanup;
+        }
 
         int len = uart_read_bytes(s_cfg.uart_port, &rx_buf[received], total_need - received, pdMS_TO_TICKS(10));
         if (len > 0)
@@ -185,13 +198,16 @@ static esp_err_t receive_ack(uint8_t *rx_buf, size_t buf_len, uint32_t timeout_m
 
     if (out_code)
         *out_code = rx_buf[9];
-
     log_error_code(rx_buf[9]);
+
+    ret_status = (rx_buf[9] == AS608_OK) ? ESP_OK : ESP_FAIL;
+
+cleanup:
     if (s_pm_lock)
     {
         esp_pm_lock_release(s_pm_lock);
     }
-    return (rx_buf[9] == AS608_OK) ? ESP_OK : ESP_FAIL;
+    return ret_status;
 }
 
 esp_err_t cmd_get_image(void)
@@ -303,8 +319,8 @@ esp_err_t as608_driver_init(as608_config_t *config)
         .pull_down_en = GPIO_PULLDOWN_ENABLE,
         .intr_type = GPIO_INTR_POSEDGE};
     CHECK(gpio_config(&io_conf));
-    CHECK(gpio_wakeup_enable(s_cfg.irq_pin, GPIO_INTR_HIGH_LEVEL));
-    CHECK(esp_sleep_enable_gpio_wakeup());
+    // CHECK(gpio_wakeup_enable(s_cfg.irq_pin, GPIO_INTR_HIGH_LEVEL));
+    // CHECK(esp_sleep_enable_gpio_wakeup());
     esp_err_t err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
     {

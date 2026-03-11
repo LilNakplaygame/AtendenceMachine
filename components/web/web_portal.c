@@ -8,11 +8,9 @@
 
 static const char *TAG = "WEB_PORTAL";
 
-// Cấu hình Timeout
 #define WEB_TIMEOUT_MINUTES 5
 #define WEB_TIMEOUT_US (WEB_TIMEOUT_MINUTES * 60ULL * 1000000ULL)
 
-// Trạng thái nội bộ
 static bool s_is_open = false;
 static esp_timer_handle_t s_timeout_timer = NULL;
 
