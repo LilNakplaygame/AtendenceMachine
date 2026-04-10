@@ -7,7 +7,7 @@
 #include "freertos/semphr.h"
 #include "driver/gpio.h"
 
-#define W25Q_CS 19
+#define W25Q_CS 40
 #define W25Q_CLK_SPEED 20 * 1000 * 1000
 
 #define W25Q_ENABLE_RESET 0x66

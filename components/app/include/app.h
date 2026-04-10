@@ -49,6 +49,19 @@ typedef struct
     char card_uid[24];
 } app_res_t;
 
+typedef enum
+{
+    RFID,
+    FINGER
+} attendance_type;
+
+typedef struct
+{
+    attendance_type type;
+    char card_uid[21];
+    uint16_t finger_id
+} attendance_event_t;
+
 extern volatile int current_enroll_status;
 
 extern char async_message[64];

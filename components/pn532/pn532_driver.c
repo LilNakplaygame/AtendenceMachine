@@ -1,3 +1,4 @@
+
 #include <string.h>
 #include <stdint.h>
 #include "freertos/FreeRTOS.h"
@@ -43,8 +44,12 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
         io_conf.pin_bit_mask = ((1ULL) << io_handle->reset);
         io_conf.pull_down_en = 0;
         io_conf.pull_up_en = 1;
-        if (gpio_config(&io_conf) != ESP_OK)
+        esp_err_t gpio_ret = gpio_config(&io_conf);
+        if (gpio_ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Loi 1: %s", esp_err_to_name(gpio_ret));
             return ESP_FAIL;
+        }
     }
 
 #ifdef CONFIG_ENABLE_IRQ_ISR
@@ -56,7 +61,7 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
         io_handle->IRQQueue = xQueueCreate(1, sizeof(gpio_num_t));
 
         // install IRQ handler
-        gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+        // gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
         gpio_isr_handler_add(io_handle->irq, pn532_irq_handler, (void *)io_handle);
         ESP_LOGD(TAG, "pn532_init(): using IRQ line with ISR.");
     }
@@ -76,8 +81,12 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
         io_conf.pin_bit_mask = ((1ULL) << io_handle->irq);
         io_conf.pull_down_en = 0;
         io_conf.pull_up_en = 1;
-        if (gpio_config(&io_conf) != ESP_OK)
+        esp_err_t gpio_ret = gpio_config(&io_conf);
+        if (gpio_ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Loi 2: %s", esp_err_to_name(gpio_ret));
             return ESP_FAIL;
+        }
     }
 
     // Reset the PN532
@@ -92,7 +101,10 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
     io_handle->isSAMConfigDone = false;
     esp_err_t err = io_handle->pn532_init_io(io_handle);
     if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Loi 3");
         return err;
+    }
 
 #ifdef CONFIG_ENABLE_IRQ_ISR
     // clear queue after successful initialization
@@ -103,7 +115,10 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
     ESP_LOGD(TAG, "pn532_init(): call pn532_SAM_config() ...");
     err = pn532_SAM_config(io_handle);
     if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Loi 4");
         return err;
+    }
 
     io_handle->isSAMConfigDone = true;
 
@@ -112,7 +127,10 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
     {
         err = io_handle->pn532_init_extra(io_handle);
         if (err != ESP_OK)
-            return err;
+        {
+            ESP_LOGE(TAG, "Loi 5");
+        }
+        return err;
     }
 
     ESP_LOGD(TAG, "init ok");
@@ -311,6 +329,7 @@ esp_err_t pn532_wait_ready(pn532_io_handle_t io_handle, int32_t timeout)
         {
             err = pn532_poll_ready(io_handle, timeout);
         }
+        ESP_LOGE(TAG, "loi 4.1.2.2");
         return err;
     }
 
@@ -329,6 +348,7 @@ esp_err_t pn532_wait_ready(pn532_io_handle_t io_handle, int32_t timeout)
     {
         return ESP_OK;
     }
+    ESP_LOGE(TAG, "loi 4.1.2.1");
     return ESP_FAIL;
 #else
     uint16_t timer = 0;
@@ -365,7 +385,10 @@ esp_err_t pn532_SAM_config(pn532_io_handle_t io_handle)
 
     result = pn532_send_command_wait_ack(io_handle, sam_config_frame, sizeof(sam_config_frame), 1000);
     if (ESP_OK != result)
+    {
+        ESP_LOGE(TAG, "Loi 4.1");
         return result;
+    }
 
 #ifdef CONFIG_PN532DEBUG
     ESP_LOGD(TAG, "pn532_SAM_config(): Waiting for IRQ/ready");
@@ -376,6 +399,7 @@ esp_err_t pn532_SAM_config(pn532_io_handle_t io_handle)
 #ifdef CONFIG_PN532DEBUG
         ESP_LOGD(TAG, "pn532_SAM_config(): Timeout occurred");
 #endif
+        ESP_LOGE(TAG, "Loi 4.2");
         return result;
     }
 
@@ -404,6 +428,7 @@ esp_err_t pn532_send_command_wait_ack(pn532_io_handle_t io_handle, const uint8_t
     result = pn532_write_command(io_handle, cmd, cmd_length, timeout);
     if (result != ESP_OK)
     {
+        ESP_LOGE(TAG, "loi 4.1.1");
         return result;
     }
 
@@ -418,6 +443,7 @@ esp_err_t pn532_send_command_wait_ack(pn532_io_handle_t io_handle, const uint8_t
             ESP_LOGE(TAG, "pn532_send_command_wait_ack(): Timeout occurred!");
 #endif
         ESP_LOGD(TAG, "pn532_wait_ready() failed with 0x%X", result);
+        ESP_LOGE(TAG, "loi 4.1.2");
         return result;
     }
 
@@ -428,9 +454,9 @@ esp_err_t pn532_send_command_wait_ack(pn532_io_handle_t io_handle, const uint8_t
     {
 #ifdef CONFIG_PN532DEBUG
         ESP_LOGD(TAG, "pn532_send_command_wait_ack(): No ACK frame received!");
+        ESP_LOGE(TAG, "loi 4.1.3");
 #endif
     }
-
     return result;
 }
 

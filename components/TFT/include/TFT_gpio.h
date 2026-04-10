@@ -1,9 +1,9 @@
 #pragma once
 
-#define TFT_RES 2
-#define TFT_DC 4
-#define TFT_CS 15
-#define TFT_LED 12
+#define TFT_RES 9
+#define TFT_DC 10
+#define TFT_CS 16
+#define TFT_LED 13
 
 #include "driver/gpio.h"
 

@@ -37,7 +37,7 @@ static esp_err_t _parse_autopoll_data(const uint8_t *blk, uint8_t blk_len, nfc_t
 
 esp_err_t nfc_driver_init(nfc_driver_config_t *config)
 {
-    // Kiểm tra pointer đầu vào
+    ESP_LOGW(TAG, "Start: %s", __func__);
     if (!config)
     {
         ESP_LOGE(TAG, "Config structure is NULL");
@@ -80,13 +80,13 @@ esp_err_t nfc_driver_init(nfc_driver_config_t *config)
     ret = pn532_init(pn532_handle);
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "PN532 Handshake Failed");
+        // ESP_LOGE(TAG, "PN532 Handshake Failed");
+        ESP_LOGE(TAG, "Loi: %s", esp_err_to_name(ret));
         pn532_delete_driver(pn532_handle); // Cleanup driver
         free(pn532_handle);
         pn532_handle = NULL;
         return ret;
     }
-
     return ESP_OK;
 }
 
@@ -124,7 +124,9 @@ esp_err_t nfc_driver_scan_passive(nfc_tag_info_t *out_tag, uint32_t timeout_ms)
 esp_err_t nfc_driver_autopoll(nfc_tag_info_t *out_tag, uint32_t timeout_ms)
 {
     if (!pn532_handle)
+    {
         return ESP_ERR_INVALID_STATE;
+    }
 
     const uint8_t types[] = {0x10}; // Mifare Type A
     pn532_autopoll_result_t res;
@@ -133,7 +135,6 @@ esp_err_t nfc_driver_autopoll(nfc_tag_info_t *out_tag, uint32_t timeout_ms)
     uint8_t period = 1;  // Mặc định 1 đơn vị = 150ms
     uint8_t poll_nr = 1; // Mặc định quét 1 lần
 
-    // --- TÍNH TOÁN PERIOD VÀ POLL_NR ---
     if (timeout_ms == portMAX_DELAY)
     {
         // Chế độ vĩnh viễn

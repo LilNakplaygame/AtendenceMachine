@@ -14,7 +14,7 @@
 #include "freertos/semphr.h"
 #include <errno.h>
 
-#define SDCARD_CS 27
+#define SDCARD_CS 36
 
 typedef struct
 {

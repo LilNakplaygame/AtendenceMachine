@@ -3,8 +3,8 @@
 #include "driver/spi_master.h"
 #include "esp_log.h"
 
-#define TFT_MOSI 23
-#define TFT_CLK 18
+#define TFT_MOSI 11
+#define TFT_CLK 12
 
 #define MAX_SPI_CHUNK_SIZE 38400
 #define TFT_SPI_CLOCK_SPEED 20 * 1000 * 1000

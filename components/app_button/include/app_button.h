@@ -3,13 +3,6 @@
 
 #include "esp_err.h"
 
-/* ================= CONFIGURATION ================= */
-// Bạn sửa cấu hình ngay tại đây cho gọn
-#define BUTTON_GPIO_NUM 34
-#define BUTTON_ACTIVE_LEVEL 0     // 0: Nhấn = GND (Low), 1: Nhấn = VCC (High)
-#define BUTTON_DEBOUNCE_MS 50     // Thời gian chống rung
-#define BUTTON_LONG_PRESS_MS 2000 // 3 giây là nhấn giữ
-
 typedef struct
 {
     int gpio_num;           // Số chân GPIO

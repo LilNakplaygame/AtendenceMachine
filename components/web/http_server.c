@@ -457,9 +457,12 @@ static esp_err_t members_list_handler(httpd_req_t *req)
     set_no_cache(req);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
 
-    // 1. Gửi dấu mở mảng JSON
-    httpd_resp_send_chunk(req, "[", 1);
-
+    // 1. Gửi dấu mở mảng JSON>
+    esp_err_t ret = httpd_resp_send_chunk(req, "[", 1);
+    if (ret != ESP_OK)
+    {
+        return ret;
+    }
     if (Sheet_List_Begin() == ESP_OK)
     {
         Student_Sheet_Object_t student;
@@ -530,8 +533,12 @@ static esp_err_t members_delete_handler(httpd_req_t *req)
         finger_id = atoi(item->valuestring);
 
     if (student_id[0] == 0 && finger_id < 0)
+    {
+        cJSON_Delete(root);
         return send_json_status(req, false, "missing_args");
+    }
     esp_err_t err = app_user_delete(student_id, finger_id);
+    cJSON_Delete(root);
     return send_json_status(req, err == ESP_OK, err == ESP_OK ? NULL : "delete_failed");
 }
 
@@ -735,9 +742,22 @@ static esp_err_t deep_sleep_handler(httpd_req_t *req)
     esp_timer_create_args_t args = {
         .callback = deep_sleep_timer_cb,
         .name = "ds_timer"};
-    esp_timer_handle_t timer;
-    esp_timer_create(&args, &timer);
-    esp_timer_start_once(timer, 500000);
+
+    esp_timer_handle_t timer = NULL;
+    esp_err_t err = esp_timer_create(&args, &timer);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "esp_timer_create failed: %s", esp_err_to_name(err));
+        return send_json_status(req, false, "timer_create_failed");
+    }
+
+    err = esp_timer_start_once(timer, 500000);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "esp_timer_start_once failed: %s", esp_err_to_name(err));
+        esp_timer_delete(timer);
+        return send_json_status(req, false, "timer_start_failed");
+    }
 
     return ESP_OK;
 }
@@ -1070,6 +1090,14 @@ esp_err_t start_webserver(void)
     for (int i = 0; i < num_uris; i++)
     {
         httpd_register_uri_handler(s_server, &uris[i]);
+        esp_err_t err = httpd_register_uri_handler(s_server, &uris[i]);
+        if (err != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Register URI failed: %s (%s)", uris[i].uri, esp_err_to_name(err));
+            httpd_stop(s_server);
+            s_server = NULL;
+            return err;
+        }
     }
 
     ESP_LOGI(TAG, "HTTP Server started with %d URIs", num_uris);

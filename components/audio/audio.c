@@ -3,9 +3,11 @@
 
 #define SAMPLE_RATE 16000
 
-#define SPEAKER_DOUT 25
-#define SPEAKER_BCLK 21
-#define SPEAKER_WS 22
+#define SPEAKER_DOUT 48
+#define SPEAKER_BCLK 45
+#define SPEAKER_WS 35
+#define SPEAKER_SD 47
+
 #define BUFFER_SIZE 4096
 
 static const char *TAG = "SPEAKER";
@@ -63,14 +65,14 @@ esp_err_t Speaker_Speak(const char *path)
         printf("%s\n", path);
     }
     size_t chunk_written = 0;
-    gpio_set_level(17, 0);
+    gpio_set_level(SPEAKER_SD, 0);
     i2s_channel_enable(speaker_handle);
     memset(buffer, 0, BUFFER_SIZE);
     for (int i = 0; i < 5; i++)
     {
         i2s_channel_write(speaker_handle, buffer, BUFFER_SIZE, &chunk_written, portMAX_DELAY);
     }
-    gpio_set_level(17, 1);
+    gpio_set_level(SPEAKER_SD, 1);
     vTaskDelay(pdMS_TO_TICKS(10));
     bool is_first_chunk = true;
     while (true)
@@ -99,7 +101,7 @@ esp_err_t Speaker_Speak(const char *path)
     memset(buffer, 0, BUFFER_SIZE);
     i2s_channel_write(speaker_handle, buffer, BUFFER_SIZE, &chunk_written, portMAX_DELAY);
 
-    gpio_set_level(17, 0);
+    gpio_set_level(SPEAKER_SD, 0);
     vTaskDelay(pdMS_TO_TICKS(10));
 
     i2s_channel_disable(speaker_handle);

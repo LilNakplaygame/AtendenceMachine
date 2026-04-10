@@ -24,10 +24,10 @@ esp_err_t TFT_SPI_init()
     spi_device_interface_config_t devcfg = {
         .clock_speed_hz = TFT_SPI_CLOCK_SPEED,
         .mode = 0,
-        .spics_io_num = 15,
+        .spics_io_num = TFT_CS,
         .queue_size = 7};
 
-    esp_err_t ret = spi_bus_initialize(SPI3_HOST, &buscfg, SPI_DMA_CH1);
+    esp_err_t ret = spi_bus_initialize(SPI3_HOST, &buscfg, SPI_DMA_CH_AUTO);
     if (ret != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to initialize SPI bus: %s", esp_err_to_name(ret));

@@ -541,6 +541,24 @@ esp_err_t pn532_in_auto_poll(pn532_io_handle_t io_handle,
     if (io_handle == NULL || io_handle->driver_data == NULL ||
         types == NULL || type_count == 0 || result == NULL)
     {
+        ESP_LOGW(TAG, "--- Debug Invalid Args ---");
+        ESP_LOGI(TAG, "io_handle:    %p", (void *)io_handle);
+
+        // Lưu ý: Chỉ in driver_data nếu io_handle khác NULL để tránh sập chip (crash)
+        if (io_handle != NULL)
+        {
+            ESP_LOGI(TAG, "driver_data:  %p", (void *)io_handle->driver_data);
+        }
+        else
+        {
+            ESP_LOGW(TAG, "driver_data:  Cannot access (io_handle is NULL)");
+        }
+
+        ESP_LOGI(TAG, "types:        %p", (void *)types);
+        ESP_LOGI(TAG, "type_count:   %u", (unsigned int)type_count);
+        ESP_LOGI(TAG, "result:       %p", (void *)result);
+        ESP_LOGW(TAG, "--------------------------");
+
         return ESP_ERR_INVALID_ARG;
     }
 

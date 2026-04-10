@@ -10,6 +10,9 @@
 extern "C"
 {
 #endif
+
+#define CONFIG_ENABLE_IRQ_ISR
+
     struct pn532_io_t;
     typedef struct pn532_io_t pn532_io_t;
     typedef struct pn532_io_t *pn532_io_handle_t;
@@ -44,7 +47,7 @@ extern "C"
 
         bool isSAMConfigDone;
 #ifdef CONFIG_ENABLE_IRQ_ISR
-        QueueHandle_t IRQQueue;
+        QueueHandle_t IRQQueue; 
 #endif
 
         void *driver_data;

@@ -9,6 +9,7 @@
 #include "cJSON.h"
 #include "esp_pm.h"
 
+#include "app_defs.h"
 #include "nfc_service.h"
 #include "as608_service.h"
 #include "app_button.h"
@@ -36,9 +37,10 @@ static const char *TAG = "APP";
 
 bool interrupt = false;
 
-static EventGroupHandle_t s_evt_group;
-static QueueHandle_t s_rfid_enroll_queue = NULL;
-static QueueHandle_t s_fp_enroll_queue = NULL;
+EventGroupHandle_t s_evt_group;
+QueueHandle_t s_rfid_enroll_queue = NULL;
+QueueHandle_t s_fp_enroll_queue = NULL;
+QueueHandle_t q_attendance = NULL;
 
 static esp_err_t _step_scan_finger(uint16_t *out_id);
 static esp_err_t _step_scan_card(char *out_uid, size_t max_len);
@@ -47,6 +49,7 @@ static void _rollback(uint16_t fid);
 
 static void task_rfid(void *arg);
 static void task_finger(void *arg);
+static void task_attendance(void *arg);
 static void cb_btn_long(void);
 
 TaskHandle_t TFT_task_handle = NULL;
@@ -73,21 +76,42 @@ void init()
     W25Q_init();
     SDcard_Init();
     Sheet_Init();
-    // Speaker_Init();
+    Speaker_Init();
     // Sheet_ClearAll();
 }
 
 void TFT_task(void *pvParameters)
 {
     display_t *recv_display;
+    // while (1)
+    // {
+    //     TFT_FillScreen(TFT_GREEN);
+    //     TFT_ShowImageFromSD(DATASYNCH);
+    //     vTaskDelay(pdMS_TO_TICKS(5000));
+    // }
     while (1)
     {
         xQueueReceive(QueuetoTFT, (void *)&recv_display, portMAX_DELAY);
+        ESP_LOGW(TAG, "START TFT");
         interrupt = false;
         TFT_Unsleep();
+        if (recv_display != -1)
+        {
+            display_t *audio_display = (display_t *)malloc(sizeof(display_t));
+            if (audio_display != NULL)
+            {
+                ESP_LOGW(TAG, "Gửi audio");
+                memcpy(audio_display, recv_display, sizeof(display_t));
+                xQueueSend(QueuetoSpeaker, &audio_display, 0);
+            }
+            else
+            {
+                ESP_LOGE(TAG, "Lỗi cạn RAM, không thể tạo copy cho Loa");
+            }
+        }
         if (recv_display->image_name == SCREENOFF)
         {
-            TFT_ShutDown();
+            // TFT_ShutDown();
             continue;
         }
         if (recv_display->image_name == SHOWINFO)
@@ -95,10 +119,14 @@ void TFT_task(void *pvParameters)
             TFT_ShowStudentInfor(&(recv_display->student), recv_display->content);
             free(recv_display);
             vTaskDelay(pdMS_TO_TICKS(5000));
-            TFT_ShutDown();
+            // TFT_ShutDown();
             continue;
         }
+
+        ESP_LOGW(TAG, "START image");
+        printf("%d", recv_display->image_name);
         TFT_ShowImageFromSD(recv_display->image_name);
+        ESP_LOGW(TAG, "END image");
         // Speaker_Speak(image_path_array[display->image_name].audio_path);
         TickType_t start_tick = xTaskGetTickCount();
         while (xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(2000))
@@ -108,13 +136,14 @@ void TFT_task(void *pvParameters)
                 interrupt = true;
                 break;
             }
+            vTaskDelay(pdMS_TO_TICKS(50));
         }
         if (interrupt)
             continue;
 
         if (recv_display->gif_name != -1)
         {
-            xQueueSend(QueuetoSpeaker, (void *)&recv_display, portMAX_DELAY);
+
             for (int i = 0; i < 4; i++)
             {
                 if (interrupt)
@@ -124,16 +153,24 @@ void TFT_task(void *pvParameters)
             TFT_ShutDown();
         }
         free(recv_display);
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 
 void audio_task(void *pvParameters)
 {
-    display_t *display;
+    display_t *display_queue = (display_t *)malloc(sizeof(display_t));
     while (1)
     {
-        xQueueReceive(QueuetoSpeaker, (void *)&display, portMAX_DELAY);
-        // Speaker_Speak(GIF_infor_array[display->gif_name].audio_path);
+        if (xQueueReceive(QueuetoSpeaker, &display_queue, portMAX_DELAY))
+        {
+            ESP_LOGE(TAG, "audio_start");
+            if (display_queue->gif_name != -1)
+            {
+                Speaker_Speak(GIF_infor_array[display_queue->gif_name].audio_path);
+            }
+            free(display_queue);
+        }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
@@ -146,8 +183,8 @@ void task_manager()
     vTaskDelay(pdMS_TO_TICKS(2000));
     QueuetoSpeaker = xQueueCreate(3, sizeof(display_t *));
     QueuetoTFT = xQueueCreate(3, sizeof(display_t *));
-    xTaskCreate(TFT_task, "TFT_task", 2048, NULL, 2, &TFT_task_handle);
-    xTaskCreate(audio_task, "audio_task", 2048, NULL, 2, &audio_task_handle);
+    xTaskCreate(TFT_task, "TFT_task", 4096, NULL, 20, &TFT_task_handle);
+    xTaskCreate(audio_task, "audio_task", 4096, NULL, 20, &audio_task_handle);
 }
 
 esp_err_t app_init(void)
@@ -167,26 +204,26 @@ esp_err_t app_init(void)
     littlefs_loggers_init();
 
     app_button_config_t button_config = {
-        .gpio_num = 34,
-        .active_level = 0,
-        .debounce_ms = 50,
-        .long_press_ms = 2000};
+        .gpio_num = BUTTON_GPIO_NUM,
+        .active_level = BUTTON_ACTIVE_LEVEL,
+        .debounce_ms = BUTTON_DEBOUNCE_MS,
+        .long_press_ms = BUTTON_LONG_PRESS_MS};
     app_button_init(&button_config);
     app_button_set_long_press_cb(cb_btn_long);
 
     as608_config_t fp_config = {
         .uart_port = UART_NUM_2,
-        .tx_pin = 17,
-        .rx_pin = 16,
-        .irq_pin = 5,
-        .baud_rate = 115200};
+        .tx_pin = AS608_TX_GPIO_NUM,
+        .rx_pin = AS608_RX_GPIO_NUM,
+        .irq_pin = AS608_IRQ_GPIO_NUM,
+        .baud_rate = AS608_BAUDRATE};
     as608_service_init(&fp_config);
 
     nfc_driver_config_t nfc_config = {
-        .sda_io_num = 21,
-        .scl_io_num = 22,
-        .rst_io_num = 33,
-        .irq_io_num = 32,
+        .sda_io_num = 7,
+        .scl_io_num = 15,
+        .rst_io_num = 5,
+        .irq_io_num = 6,
         .i2c_port_num = I2C_NUM_0};
     nfc_service_init(&nfc_config);
 
@@ -203,9 +240,11 @@ esp_err_t app_init(void)
     s_evt_group = xEventGroupCreate();
     s_rfid_enroll_queue = xQueueCreate(1, 32 * sizeof(char));
     s_fp_enroll_queue = xQueueCreate(1, sizeof(uint16_t));
+    q_attendance = xQueueCreate(10, sizeof(attendance_event_t));
     task_manager();
-    xTaskCreatePinnedToCore(task_rfid, "app_rfid", TASK_STACK_SIZE, NULL, 5, NULL, 1);
+    xTaskCreatePinnedToCore(task_rfid, "app_rfid", TASK_STACK_SIZE, NULL, 15, NULL, 1);
     xTaskCreatePinnedToCore(task_finger, "app_finger", TASK_STACK_SIZE, NULL, 5, NULL, 1);
+    xTaskCreatePinnedToCore(task_attendance, "app_attendance", 4096, NULL, 15, NULL, 0);
     return ESP_OK;
 }
 
@@ -352,12 +391,12 @@ static void enroll_async_worker_task(void *arg)
 
     if (err == ESP_OK)
     {
-        current_enroll_status = 2; // THÀNH CÔNG
+        current_enroll_status = 2;
         snprintf(async_message, sizeof(async_message), "Đăng ký thành công!");
     }
     else
     {
-        current_enroll_status = 3; // LỖI
+        current_enroll_status = 3;
         snprintf(async_message, sizeof(async_message), "Quét thất bại hoặc quá thời gian!");
     }
     vTaskDelete(NULL);
@@ -369,7 +408,6 @@ void app_trigger_enroll_async(const char *id, const char *type)
     strncpy(async_student_id, id, sizeof(async_student_id) - 1);
     strncpy(async_enroll_type, type, sizeof(async_enroll_type) - 1);
 
-    // Bắn Task ra cho chạy ngầm (Stack 4096 hoặc 8192 tùy bạn)
     xTaskCreate(enroll_async_worker_task, "enroll_worker", 4096, NULL, 5, NULL);
 }
 
@@ -712,76 +750,73 @@ static void Check_In(display_t *display, Student_Sheet_Object_t *student)
     }
 }
 
-static esp_err_t save_record(bool is_card, const char *card_uid, uint16_t finger_id)
+static esp_err_t save_record(bool is_card, const char *card_uid, uint16_t finger_id, Student_Sheet_Object_t *out_student)
 {
     int64_t timestamp = (int64_t)time(NULL);
-
-    if (!time_sync_is_valid())
-    {
-        ESP_LOGW(TAG, "Saving record with unsynced time (1970)");
-    }
-
-    Student_Sheet_Object_t student;
-    memset(&student, 0, sizeof(Student_Sheet_Object_t));
     bool found = false;
 
+    memset(out_student, 0, sizeof(Student_Sheet_Object_t));
     if (is_card)
     {
-        strncpy(student.card_uid, card_uid, sizeof(student.card_uid) - 1);
-        ESP_LOGI(TAG, "Searching student by Card UID: %s", card_uid);
+        strncpy(out_student->card_uid, card_uid, sizeof(out_student->card_uid) - 1);
     }
     else
     {
-        student.finger_uid = finger_id;
-        ESP_LOGI(TAG, "Searching student by Finger ID: %d", finger_id);
+        out_student->finger_uid = finger_id;
     }
 
-    esp_err_t err = Sheet_Search(&student, &found);
-
+    esp_err_t err = Sheet_Search(out_student, &found);
     if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Database search failed: %s", esp_err_to_name(err));
         return err;
-    }
-
     if (!found)
-    {
-        ESP_LOGW(TAG, "Student not found in database - Cannot log attendance");
-        app_update_display(DENY, -1, NULL, "Access Denied!");
         return ESP_ERR_NOT_FOUND;
-    }
 
-    ESP_LOGI(TAG, "Student found: %.*s - %.*s",
-             (int)sizeof(student.student_id), student.student_id,
-             (int)sizeof(student.name), student.name);
-
-    // 2. Lưu log xuống SD Card
     Log_Sheet_Object_t log_entry;
     log_entry.timestamp = timestamp;
-    log_entry.student_data = student;
+    log_entry.student_data = *out_student;
 
     err = Sheet_LogCheckIn(&log_entry);
 
-    if (err == ESP_OK)
-    {
-        ESP_LOGI(TAG, "✅ Check-in saved: %.*s | %.*s | TS: %lld",
-                 (int)sizeof(student.student_id), student.student_id,
-                 (int)sizeof(student.name), student.name,
-                 timestamp);
-
-        display_t temp_display;
-        memset(&temp_display, 0, sizeof(temp_display));
-
-        Check_In(&temp_display, &student);
-
-        app_update_display(SHOWINFO, temp_display.gif_name, &student, "Welcome!");
-    }
-    else
-    {
-        ESP_LOGE(TAG, "Save failed: %s", esp_err_to_name(err));
-    }
-
     return err;
+}
+
+static void task_attendance(void *arg)
+{
+    ESP_LOGI(TAG, "Attendance Management Task Started");
+    attendance_event_t evt;
+    Student_Sheet_Object_t student_info;
+
+    while (1)
+    {
+        if (xQueueReceive(q_attendance, &evt, portMAX_DELAY) == pdPASS)
+        {
+            esp_err_t ret;
+            if (evt.type == RFID)
+            {
+                ESP_LOGI(TAG, "Processing RFID Card: %s", evt.card_uid);
+                ret = save_record(true, evt.card_uid, 0, &student_info);
+            }
+            else
+            {
+                ESP_LOGI(TAG, "Processing Fingerprint ID: %d", evt.finger_id);
+                ret = save_record(false, NULL, evt.finger_id, &student_info);
+            }
+
+            if (ret == ESP_OK)
+            {
+                app_update_display(ACCESS, GIF_HAPPYBIRTHDAY, &student_info, "Welcome!");
+            }
+            else if (ret == ESP_ERR_NOT_FOUND)
+            {
+                app_update_display(DENY, -1, NULL, "Access Denied!");
+            }
+            else
+            {
+                ESP_LOGE(TAG, "Database/SD Card Error!");
+                app_update_display(DENY, -1, NULL, "System Error!");
+            }
+        }
+    }
 }
 
 static void task_rfid(void *arg)
@@ -790,23 +825,30 @@ static void task_rfid(void *arg)
 
     nfc_tag_info_t tag;
     char uid_str[21];
-    char *error_msg = "ERROR";
 
+    TickType_t last_activity_time = xTaskGetTickCount();
+    const TickType_t IDLE_TIMEOUT_TICKS = pdMS_TO_TICKS(30000);
+    bool is_sleeping = false;
+    nfc_service_wake();
     while (1)
     {
-        nfc_service_wake();
-        esp_err_t ret = nfc_service_check_card(&tag, 10);
-        nfc_service_sleep();
+        if (is_sleeping)
+        {
+            nfc_service_wake();
+            is_sleeping = false;
+        }
+
+        esp_err_t ret = nfc_service_check_card(&tag, 1000);
+
         if (ret == ESP_OK)
         {
+            last_activity_time = xTaskGetTickCount();
             char *ptr = uid_str;
             for (int i = 0; i < tag.uid_len; i++)
             {
                 ptr += sprintf(ptr, "%02X", tag.uid[i]);
             }
-
             ESP_LOGI(TAG, "Card Detected: %s", uid_str);
-
             EventBits_t bits = xEventGroupGetBits(s_evt_group);
 
             if (bits & BIT_ENROLL_CARD_MODE)
@@ -816,13 +858,34 @@ static void task_rfid(void *arg)
             }
             else
             {
-                ESP_LOGI(TAG, "Attendance Mode: Processing...");
-                save_record(true, uid_str, 0);
+                ESP_LOGI(TAG, "Attendance Mode: Pushing to Queue...");
+                attendance_event_t new_event;
+                new_event.type = RFID;
+                strncpy(new_event.card_uid, uid_str, sizeof(new_event.card_uid));
+                xQueueSend(q_attendance, &new_event, 0);
             }
-
             vTaskDelay(pdMS_TO_TICKS(2000));
         }
-        vTaskDelay(pdMS_TO_TICKS(500));
+
+        else if (ret == ESP_ERR_NOT_FOUND || ret == ESP_ERR_TIMEOUT)
+        {
+            if ((xTaskGetTickCount() - last_activity_time) > IDLE_TIMEOUT_TICKS)
+            {
+                // ESP_LOGI(TAG, "Idle for 30s. Entering Deep Sleep to save power...");
+                nfc_service_sleep();
+                is_sleeping = true;
+                vTaskDelay(pdMS_TO_TICKS(1000));
+            }
+            else
+            {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+        }
+        else
+        {
+            ESP_LOGE(TAG, "NFC Read Error: %s", esp_err_to_name(ret));
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
     }
 }
 
@@ -866,11 +929,21 @@ static void task_finger(void *arg)
                 if (as608_service_search(&result, AS608_CHAR_BUFFER_1, 0) == ESP_OK)
                 {
                     ESP_LOGI(TAG, ">> Finger Match! ID: %d (Score: %d)", result.id, result.score);
-                    save_record(false, NULL, result.id);
+                    ESP_LOGI(TAG, "Finger Match! Pushing to Queue...");
+                    attendance_event_t new_event;
+                    new_event.type = FINGER;
+                    new_event.finger_id = result.id;
+
+                    xQueueSend(q_attendance, &new_event, 0);
                 }
                 else
                 {
                     ESP_LOGW(TAG, "Finger detected but Not Matched");
+
+                    attendance_event_t err_event;
+                    err_event.type = FINGER;
+                    err_event.finger_id = 0xFFFF;
+                    xQueueSend(q_attendance, &err_event, 0);
                 }
             }
         }

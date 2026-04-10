@@ -3,9 +3,9 @@
 #include <driver/spi_master.h>
 #include "esp_log.h"
 
-#define DATA_MOSI 13
-#define DATA_MISO 26
-#define DATA_SCLK 14
+#define DATA_MOSI 37
+#define DATA_MISO 39
+#define DATA_SCLK 38
 #define DATA_MAX_TRANSFER_SIZE 51200
 
 static const char *TAG = "DATA_BUS_INIT";
@@ -35,7 +35,7 @@ esp_err_t data_spi_bus_init(void)
         .quadwp_io_num = -1,
         .max_transfer_sz = DATA_MAX_TRANSFER_SIZE,
     };
-    esp_err_t err = spi_bus_initialize(SPI2_HOST, &cfg, SPI_DMA_CH2);
+    esp_err_t err = spi_bus_initialize(SPI2_HOST, &cfg, SPI_DMA_CH_AUTO);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "bus init failed");

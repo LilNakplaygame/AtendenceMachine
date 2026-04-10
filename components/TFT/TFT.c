@@ -400,7 +400,7 @@ esp_err_t TFT_ShowImageFromSD(IMAGE name)
         ESP_LOGE(TAG, "open file fail");
         return ESP_FAIL;
     }
-    fread(image[index], sizeof(uint8_t), CHUNK_SIZE, f);
+    size_t z = fread(image[index], sizeof(uint8_t), CHUNK_SIZE, f);
     for (int i = 0; i < TFT_HEIGHT / CHUNK_HEIGHT - 1; i++)
     {
         TFT_DrawImage_Queue(0, i * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[index]);
@@ -432,7 +432,7 @@ void TFT_ShowGIFfromEEPROM(GIF_name name)
             TFT_DrawImage(0, j * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[0]);
             offset += 2 * CHUNK_SIZE;
         }
-        vTaskDelay(pdMS_TO_TICKS(50));
+        vTaskDelay(pdMS_TO_TICKS(70));
         infor.addr += IMAGE_ADDR_OFFSET;
     }
 }

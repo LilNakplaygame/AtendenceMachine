@@ -47,7 +47,10 @@ esp_err_t nfc_service_check_card(nfc_tag_info_t *out_tag, uint32_t timeout_ms)
             return ESP_ERR_INVALID_ARG;
         }
     }
-
+    // else
+    // {
+    //     ESP_LOGE(TAG, "%s write failed: %s!", __func__, esp_err_to_name(ret));
+    // }
     return ret;
 }
 
