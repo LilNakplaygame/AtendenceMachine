@@ -83,35 +83,33 @@ void init()
 void TFT_task(void *pvParameters)
 {
     display_t *recv_display;
-    // while (1)
-    // {
-    //     TFT_FillScreen(TFT_GREEN);
-    //     TFT_ShowImageFromSD(DATASYNCH);
-    //     vTaskDelay(pdMS_TO_TICKS(5000));
-    // }
+    char *audio_path = NULL;
+    while (1)
+    {
+        TFT_ShowImageFromSD(ACCESS);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        TFT_ShowImageFromSD(DENY);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        TFT_ShowImageFromSD(REGISTER);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        TFT_ShowImageFromSD(FINGERPRINT);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        TFT_ShowImageFromSD(CARD);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        TFT_ShowImageFromSD(SUCCESS);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        TFT_ShowImageFromSD(DATASYNCH);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
     while (1)
     {
         xQueueReceive(QueuetoTFT, (void *)&recv_display, portMAX_DELAY);
         ESP_LOGW(TAG, "START TFT");
         interrupt = false;
         TFT_Unsleep();
-        if (recv_display != -1)
-        {
-            display_t *audio_display = (display_t *)malloc(sizeof(display_t));
-            if (audio_display != NULL)
-            {
-                ESP_LOGW(TAG, "Gửi audio");
-                memcpy(audio_display, recv_display, sizeof(display_t));
-                xQueueSend(QueuetoSpeaker, &audio_display, 0);
-            }
-            else
-            {
-                ESP_LOGE(TAG, "Lỗi cạn RAM, không thể tạo copy cho Loa");
-            }
-        }
         if (recv_display->image_name == SCREENOFF)
         {
-            // TFT_ShutDown();
+            TFT_ShutDown();
             continue;
         }
         if (recv_display->image_name == SHOWINFO)
@@ -119,15 +117,13 @@ void TFT_task(void *pvParameters)
             TFT_ShowStudentInfor(&(recv_display->student), recv_display->content);
             free(recv_display);
             vTaskDelay(pdMS_TO_TICKS(5000));
-            // TFT_ShutDown();
+            TFT_ShutDown();
             continue;
         }
-
-        ESP_LOGW(TAG, "START image");
-        printf("%d", recv_display->image_name);
         TFT_ShowImageFromSD(recv_display->image_name);
-        ESP_LOGW(TAG, "END image");
-        // Speaker_Speak(image_path_array[display->image_name].audio_path);
+        audio_path = image_path_array[recv_display->image_name].audio_path;
+        xQueueSend(QueuetoSpeaker, &audio_path, 0);
+
         TickType_t start_tick = xTaskGetTickCount();
         while (xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(2000))
         {
@@ -143,15 +139,16 @@ void TFT_task(void *pvParameters)
 
         if (recv_display->gif_name != -1)
         {
-
+            audio_path = GIF_infor_array[recv_display->gif_name].audio_path;
+            xQueueSend(QueuetoSpeaker, &audio_path, 0);
             for (int i = 0; i < 4; i++)
             {
                 if (interrupt)
                     break;
                 TFT_ShowGIFfromEEPROM(recv_display->gif_name);
             }
-            TFT_ShutDown();
         }
+        TFT_ShutDown();
         free(recv_display);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -159,17 +156,13 @@ void TFT_task(void *pvParameters)
 
 void audio_task(void *pvParameters)
 {
-    display_t *display_queue = (display_t *)malloc(sizeof(display_t));
+    char *audio_path;
     while (1)
     {
-        if (xQueueReceive(QueuetoSpeaker, &display_queue, portMAX_DELAY))
+        if (xQueueReceive(QueuetoSpeaker, &audio_path, portMAX_DELAY))
         {
             ESP_LOGE(TAG, "audio_start");
-            if (display_queue->gif_name != -1)
-            {
-                Speaker_Speak(GIF_infor_array[display_queue->gif_name].audio_path);
-            }
-            free(display_queue);
+            Speaker_Speak(audio_path);
         }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -181,7 +174,7 @@ void task_manager()
     TFT_FillScreen(TFT_RED);
     SDcard_list("/sdcard", 0);
     vTaskDelay(pdMS_TO_TICKS(2000));
-    QueuetoSpeaker = xQueueCreate(3, sizeof(display_t *));
+    QueuetoSpeaker = xQueueCreate(3, sizeof(char *));
     QueuetoTFT = xQueueCreate(3, sizeof(display_t *));
     xTaskCreate(TFT_task, "TFT_task", 4096, NULL, 20, &TFT_task_handle);
     xTaskCreate(audio_task, "audio_task", 4096, NULL, 20, &audio_task_handle);
