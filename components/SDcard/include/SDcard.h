@@ -23,24 +23,14 @@ typedef struct
     uint32_t width;
 } converter_data_t;
 
-/**
- * @brief mount SDcard
- * @return
- * - ESP_OK nếu mount thành công.
- * - Mã lỗi nếu có lỗi
- */
 esp_err_t SDcard_Init(void);
 
-/**
- *
- */
+void SDCard_Lock();
+
+void SDcard_Unlock();
+
 bool SDcard_file_exists(const char *path);
 
-/**
- * @brief Lấy độ lớn của file đó
- * @param[in] path Đường dẫn đến file.
- * @return Độ lớn của file (byte).
- */
 long SDcard_GetSize(const char *path);
 
 /**
@@ -73,4 +63,8 @@ esp_err_t SDcard_Delete(const char *path);
  * - ESP_OK nếu đọc thành công.
  * - ESP_FAIL nếu không mở được thư mục
  */
-esp_err_t SDcard_list(const char *base_path, int depth);
+esp_err_t SDcard_list(const char *base_path);
+
+esp_err_t SDcard_RotateLogIfNeeded(const char *file_path, const char *backup_path, long max_size);
+
+long SDcard_GetOffsetOfLastLines(const char *path, int line_count);

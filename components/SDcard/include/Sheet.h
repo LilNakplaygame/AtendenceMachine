@@ -13,90 +13,75 @@ typedef struct __attribute__((packed))
 {
     int64_t birthday;
     uint16_t finger_uid;
-    bool ismale;
-    char student_id[16];
+    bool is_male;
+
+    char user_id[16];
     char card_uid[16];
-    char clazz[16];
+    char department[16];
     char name[64];
-} Student_Sheet_Object_t;
+
+} User_Sheet_Object_t;
+
+typedef struct
+{
+    User_Sheet_Object_t user_data;
+    char time_str[32];
+} log_msg_t;
 
 typedef struct __attribute__((packed))
 {
     int64_t timestamp;
-    Student_Sheet_Object_t student_data;
+    User_Sheet_Object_t user_data;
 } Log_Sheet_Object_t;
 
 typedef struct __attribute__((packed))
 {
     int8_t action_type;
-    Student_Sheet_Object_t student_data;
+    User_Sheet_Object_t user_data;
 } Action_Log_Object_t;
 
 extern const size_t STU_SIZE;
 extern const size_t LOG_SIZE;
 extern const size_t ACT_SIZE;
 
-void Sheet_Init();
-
 esp_err_t Sheet_ClearAll();
 
 /**
- * @brief Đăng kí học sinh mới.
- * @param[in] student địa chỉ đến tối tượng cần thêm.
+ * @brief Đăng ký người dùng mới.
+ * @param[in] user Địa chỉ con trỏ đến đối tượng người dùng cần thêm.
  * @return
  * - ESP_OK nếu thành công.
- * - ESP_FAIL nếu mở file không được.
+ * - ESP_FAIL nếu không mở được file.
  */
-esp_err_t Sheet_Enroll(Student_Sheet_Object_t *student);
+esp_err_t Sheet_Enroll(User_Sheet_Object_t *user);
 
 /**
- * @brief Xóa học sinh.
- * @param[in] student địa chỉ đến tối tượng cần xóa.
+ * @brief Xóa người dùng khỏi hệ thống.
+ * @param[in] user Địa chỉ con trỏ đến đối tượng người dùng cần xóa.
  * @return
  * - ESP_OK nếu thành công.
- * - ESP_FAIL nếu mở file không được.
+ * - ESP_FAIL nếu không mở được file.
  */
-esp_err_t Sheet_Delete(Student_Sheet_Object_t *student);
+esp_err_t Sheet_Delete(User_Sheet_Object_t *user);
 
 /**
- * @brief Tìm kiếm học sinh trong danh sách đã đăng kí
- * @param[in, out] student địa chỉ con trỏ học sinh cần tìm (vân tay hoặc thẻ), trả ra thông tin của học sinh đó nếu tìm thấy
- * @param[out] result true nếu tìm được, false nếu không tìm thấy.
+ * @brief Tìm kiếm người dùng trong danh sách đã đăng ký.
+ * @param[in, out] user Địa chỉ con trỏ người dùng cần tìm (chứa ID vân tay hoặc mã thẻ). Trả ra toàn bộ thông tin nếu tìm thấy.
+ * @return
+ * - ESP_OK nếu tìm thấy.
+ * - ESP_ERR_NOT_FOUND nếu không tìm thấy ai khớp dữ liệu.
+ * - ESP_FAIL nếu gặp lỗi đọc thẻ SD.
+ */
+esp_err_t Sheet_Search(User_Sheet_Object_t *user);
+
+/**
+ * @brief Cập nhật lại thông tin người dùng.
+ * Tìm theo User ID (mã định danh) và sửa thông tin theo bản ghi mới.
+ * @param[in] user Thông tin người dùng cần cập nhật.
  * @return ESP_OK nếu thực hiện thành công.
  */
-esp_err_t Sheet_Search(Student_Sheet_Object_t *student, bool *result);
+esp_err_t Sheet_Update(User_Sheet_Object_t *user);
 
-/**
- * @brief Cập nhập lại thông tin học sinh.
- * Tìm theo mã số sinh viên và sửa thông tin theo thông tin mới.
- * @param[in] student Thông tin sửa thành.
- * @return ESP_OK nếu thực hiện thành công.
- */
-esp_err_t Sheet_Update(Student_Sheet_Object_t *student);
+esp_err_t Sheet_LogCSV(const log_msg_t *log_entry);
 
-/**
- * @brief Thêm thông tin check-in.
- * @param[in] log Thông tin của người check-in.
- * @return ESP_OK nếu thực hiện thành công.
- */
-esp_err_t Sheet_LogCheckIn(Log_Sheet_Object_t *log);
-
-/**
- * @brief Đọc thông tin chỉnh sửa chưa được ập nhập và cập nhập lên google sheet. Sau đó reset.
- * @param[in] post Hàm thực hiện HTTP POST
- * @return ESP_OK nếu thực hiện thành công.
- */
-esp_err_t Sheet_PostNewAction(bool (*post)(char *));
-
-/**
- * @brief Đọc thông tin các log chưa được cập nhập lên google sheet rồi post. Sau đó reset
- * @param[in] post Hàm thực hiện HTTP POST
- * @return ESP_OK nếu thực hiện thành công
- */
-esp_err_t Sheet_PostNewLog(bool (*post)(char *));
-
-esp_err_t Sheet_List_Begin(void);
-
-esp_err_t Sheet_List_Next(Student_Sheet_Object_t *out_student);
-
-void Sheet_List_End(void);
+esp_err_t Sheet_List_GetChunk(uint32_t start_index, uint16_t request_count, User_Sheet_Object_t *out_users, uint16_t *out_actual_count);

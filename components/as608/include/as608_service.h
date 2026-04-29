@@ -22,7 +22,7 @@ extern "C"
     esp_err_t as608_service_init(as608_config_t *config);
     void as608_service_deinit(void);
     esp_err_t as608_service_scan(uint8_t buffer_id, uint32_t timeout_ms);
-    esp_err_t as608_service_enroll(uint16_t *target_id, uint32_t timeout_ms);
+    esp_err_t as608_service_enroll(uint16_t *target_id);
     esp_err_t as608_service_search(as608_finger_data_t *result, uint8_t buffer_id, uint16_t limit);
     esp_err_t as608_service_delete_id(uint16_t finger_id, uint16_t count);
     esp_err_t as608_service_delete_all(void);

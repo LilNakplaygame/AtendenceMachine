@@ -63,6 +63,7 @@ extern spi_device_handle_t TFT_SPI_PORT;
 #define TFT_MAGENTA 0xF81F
 #define TFT_YELLOW 0xFFE0
 #define TFT_WHITE 0xFFFF
+#define TFT_DARKGREY 0x7BEF
 #define TFT_COLOR565(r, g, b) (((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3))
 
 // call before initializing any SPI devices
@@ -117,5 +118,7 @@ void TFT_ShutDown();
  * @param[in] student: con trỏ tới thông tin thành viên cần in.
  * @param[in] event_content: con trỏ tới vùng nhớ chứa nội dung của việc in (Enroll, Update,...)
  */
-void TFT_ShowStudentInfor(Student_Sheet_Object_t *student, char *event_content);
+void TFT_ShowUserInfo(const char *user_id, const char *user_name, const char *event_content);
+
+void TFT_UpdateClockDisplay();
 #endif

@@ -82,18 +82,11 @@ esp_err_t as608_service_scan(uint8_t buffer_id, uint32_t timeout_ms)
     return ESP_OK;
 }
 
-esp_err_t as608_service_enroll(uint16_t *target_id, uint32_t timeout_ms)
+esp_err_t as608_service_enroll(uint16_t *target_id)
 {
     esp_err_t ret;
     AS608_LOCK();
     ESP_LOGI(TAG, "Enroll Step 2: Place finger again...");
-    as608_service_resume();
-    ret = as608_service_scan(AS608_CHAR_BUFFER_2, timeout_ms);
-    if (ret != ESP_OK)
-    {
-        AS608_UNLOCK();
-        return ret;
-    }
     ret = cmd_reg_model();
     if (ret != ESP_OK)
     {

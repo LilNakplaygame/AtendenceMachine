@@ -6,10 +6,9 @@
     <title>Settings</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
-    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="/style.css" />
     <style>
         input[type="password"],
-        input[type="email"],
         input[type="text"] {
             width: 100%;
             padding: 12px;
@@ -58,10 +57,6 @@
             margin-top: 30px;
             margin-bottom: 20px;
         }
-
-        #sheet-link-box {
-            word-break: break-all;
-        }
     </style>
 </head>
 
@@ -100,49 +95,6 @@
                 </div>
             </div>
 
-            <div class="card-grid" style="margin-top: 20px;">
-                <div class="card-wifi">
-                    <form id="otaForm" class="form-wifi form-settings">
-                        <label for="otaFile">Update Firmware (.bin)</label>
-                        <input type="file" id="otaFile" accept=".bin" required style="padding: 10px 0; width: 100%;" />
-
-                        <div id="progress-container"
-                            style="display:none; width: 100%; background-color: #f3f3f3; border-radius: 4px; margin: 10px 0;">
-                            <div id="progress-bar"
-                                style="width: 0%; height: 20px; background-color: #004a80; border-radius: 4px; text-align: center; line-height: 20px; color: white; font-size: 12px;">
-                                0%</div>
-                        </div>
-
-                        <input type="submit" value="Start Update" />
-                    </form>
-                    <div id="ota-result" class="value"></div>
-                </div>
-            </div>
-
-            <div class="card-grid" style="margin-top: 20px;">
-                <div class="card-wifi">
-                    <h3 style="margin-top: 0; font-size: 16px;">Attendance Report Activation</h3>
-
-                    <form id="gsheetForm" class="form-wifi form-settings">
-                        <label for="userEmail">Admin Email Address</label>
-                        <input type="email" id="userEmail" placeholder="abc@gmail.com" required />
-                        <p style="font-size: 12px; color: #888; margin-top: 5px;">
-                            The device will initialize a Google Sheet report for this email.
-                        </p>
-                        <input type="submit" value="Activate Now" />
-                    </form>
-
-                    <div id="gsheet-result" class="value" style="margin-top: 10px;"></div>
-
-                    <div id="sheet-link-box"
-                        style="display:none; margin-top: 15px; padding: 12px; background: #f8f9fa; border-radius: 4px; border-left: 4px solid #28a745;">
-                        <span style="font-weight: bold; font-size: 12px; color: #555;">Report Link:</span><br>
-                        <a id="sheet-link" href="#" target="_blank"
-                            style="color: #0056b3; text-decoration: none; font-size: 13px;"></a>
-                    </div>
-                </div>
-            </div>
-
             <div class="deep-sleep-wrap">
                 <button id="btn-deep-sleep" type="button" class="btn-deep-sleep">
                     Enter Deep Sleep
@@ -158,12 +110,18 @@
             if (loader) loader.style.display = show ? 'flex' : 'none';
         }
 
+        // Handle Change Password
         document.getElementById('changePassForm')?.addEventListener('submit', function (e) {
             e.preventDefault();
             const oldPass = document.getElementById('oldPass').value;
             const newPass = document.getElementById('newPass').value;
             const newPass2 = document.getElementById('newPass2').value;
-            if (newPass !== newPass2) { alert("Passwords do not match!"); return; }
+
+            if (newPass !== newPass2) {
+                alert("Passwords do not match!");
+                return;
+            }
+
             showLoader(true);
             const req = new XMLHttpRequest();
             req.onreadystatechange = function () {
@@ -178,60 +136,7 @@
             req.send(JSON.stringify({ old: oldPass, new: newPass }));
         });
 
-        document.getElementById('otaForm')?.addEventListener('submit', function (e) {
-            e.preventDefault();
-            const file = document.getElementById('otaFile').files[0];
-            if (!file) return;
-            document.getElementById('progress-container').style.display = 'block';
-            const formData = new FormData();
-            formData.append("update", file);
-            const req = new XMLHttpRequest();
-            req.upload.addEventListener("progress", function (evt) {
-                if (evt.lengthComputable) {
-                    const percent = Math.round((evt.loaded / evt.total) * 100);
-                    const pb = document.getElementById('progress-bar');
-                    pb.style.width = percent + '%';
-                    pb.textContent = percent + '%';
-                }
-            });
-            req.onreadystatechange = function () {
-                if (req.readyState === 4) {
-                    document.getElementById('ota-result').textContent = (req.status === 200) ? "Restarting..." : "Error during update";
-                }
-            };
-            req.open("POST", "/settings/update", true);
-            req.send(formData);
-        });
-
-        document.getElementById('gsheetForm')?.addEventListener('submit', function (e) {
-            e.preventDefault();
-            const email = document.getElementById('userEmail').value.trim();
-            const resultDiv = document.getElementById('gsheet-result');
-            resultDiv.style.color = "#004a80";
-            resultDiv.textContent = "Processing activation...";
-            showLoader(true);
-            const req = new XMLHttpRequest();
-            req.onreadystatechange = function () {
-                if (req.readyState === 4) {
-                    showLoader(false);
-                    let resp = JSON.parse(req.responseText || "{}");
-                    if (req.status === 200 && resp.status === "success") {
-                        resultDiv.style.color = "#28a745";
-                        resultDiv.textContent = "Activated!";
-                        document.getElementById('sheet-link').href = resp.sheet_url;
-                        document.getElementById('sheet-link').textContent = resp.sheet_url;
-                        document.getElementById('sheet-link-box').style.display = 'block';
-                    } else {
-                        resultDiv.style.color = "#c62828";
-                        resultDiv.textContent = "Error: " + (resp.message || "Failed");
-                    }
-                }
-            };
-            req.open("POST", "/settings/google_config", true);
-            req.setRequestHeader("Content-Type", "application/json");
-            req.send(JSON.stringify({ user_email: email }));
-        });
-
+        // Handle Deep Sleep
         document.getElementById('btn-deep-sleep')?.addEventListener('click', function () {
             if (confirm("Shut down device to Deep Sleep?")) {
                 const req = new XMLHttpRequest();
@@ -239,23 +144,8 @@
                 req.send("{}");
             }
         });
-
-        (function loadConfig() {
-            const req = new XMLHttpRequest();
-            req.onreadystatechange = function () {
-                if (req.readyState === 4 && req.status === 200) {
-                    const cfg = JSON.parse(req.responseText || "{}");
-                    if (cfg.sheet_url) {
-                        document.getElementById('sheet-link').href = cfg.sheet_url;
-                        document.getElementById('sheet-link').textContent = cfg.sheet_url;
-                        document.getElementById('sheet-link-box').style.display = 'block';
-                    }
-                }
-            };
-            req.open("GET", "/settings/get_sheet_url", true);
-            req.send();
-        })();
     </script>
+    <script src="/common.js"></script>
 </body>
 
 </html>

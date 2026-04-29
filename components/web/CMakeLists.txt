@@ -3,6 +3,7 @@ idf_component_register(
         "http_server.c"
         "web_auth.c"
         "web_portal.c"
+        "web_debug.c"
 
     INCLUDE_DIRS
         "include"
@@ -15,7 +16,7 @@ idf_component_register(
         lwip          
         esp_http_client 
         app_update
-
+    
         wifi_manager
         app_mdns
         sync_service
@@ -27,4 +28,6 @@ idf_component_register(
         "web_server/settings.html"
         "web_server/style.css"
         "web_server/favicon.ico"
+        "web_server/debug.html"
+        "web_server/common.js"
 )

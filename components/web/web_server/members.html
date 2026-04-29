@@ -3,19 +3,24 @@
 
 <head>
     <meta charset="utf-8" />
-    <title>Members Manager</title>
+    <title>Attendance System Manager</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
-    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="/style.css" />
     <style>
-        /* --- ÉP 2 KHUNG BẰNG NHAU --- */
+        .actions p a {
+            white-space: nowrap !important;
+            padding: 10px 20px !important;
+            /* Thêm chút đệm 2 bên cho nút đẹp hơn */
+        }
+
         .card-equal {
             width: 85% !important;
             max-width: 1100px;
             margin: 0 auto;
         }
 
-        /* --- BẢNG THÀNH VIÊN --- */
+        /* --- BẢNG DỮ LIỆU --- */
         .table-responsive {
             width: 100%;
             margin: 0 auto;
@@ -146,12 +151,7 @@
             cursor: not-allowed;
         }
 
-        #pageIndicator {
-            font-weight: bold;
-            color: #555;
-        }
-
-        /* Toast Notification */
+        /* Toast & Connection Status */
         #toast {
             visibility: hidden;
             min-width: 200px;
@@ -176,7 +176,6 @@
             bottom: 50px;
         }
 
-        /* Import CSV Styling */
         .step-box {
             background: #f8f9fa;
             border: 1px dashed #ccc;
@@ -207,39 +206,9 @@
             transition: width 0.3s;
         }
 
-        /* --- TRẠNG THÁI KẾT NỐI (MỚI THÊM) --- */
-        .conn-status {
-            position: absolute;
-            right: 20px;
-            top: 50%;
-            transform: translateY(-50%);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            font-size: 14px;
-            font-weight: bold;
-            color: #333;
-            background: rgba(0, 0, 0, 0.05);
-            padding: 5px 12px;
-            border-radius: 20px;
-        }
-
-        .dot {
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            background-color: #ccc;
-            transition: 0.3s;
-        }
-
-        .dot.online {
-            background-color: #28a745;
-            box-shadow: 0 0 8px #28a745;
-        }
-
-        .dot.offline {
-            background-color: #dc3545;
-            box-shadow: 0 0 8px #dc3545;
+        .log-table-container {
+            max-height: 400px;
+            overflow-y: auto;
         }
     </style>
 </head>
@@ -257,23 +226,17 @@
             <a class="tab" href="/settings">Settings</a>
             <span class="tab-slider slider-members"></span>
         </div>
-
-        <div class="conn-status" id="connStatus" title="Device Connection Status">
-            <span class="dot" id="connDot"></span>
-            <span id="connText">Connecting...</span>
-        </div>
     </section>
 
     <section class="wifi-config">
         <div class="content">
-
             <div class="card-grid">
                 <div class="card-wifi card-equal">
                     <h2>Panel Control</h2>
                     <div class="actions">
-                        <p><a href="javascript:void(0)" onclick="openAddModal()">Add</a></p>
+                        <p><a href="javascript:void(0)" onclick="openAddModal()">Add Member</a></p>
                         <p><a href="javascript:void(0)" onclick="openImportModal()">Import CSV</a></p>
-                        <p><a href="javascript:void(0)" onclick="performAction('sync_logs')">Sync</a></p>
+                        <p><a href="javascript:void(0)" onclick="openLogModal()">Logs Data</a></p>
                     </div>
                 </div>
             </div>
@@ -281,20 +244,18 @@
             <div class="card-grid" style="margin-top: 20px;">
                 <div class="card-wifi card-equal">
                     <h2>Member List</h2>
-
                     <div class="search-wrapper">
                         <input type="text" id="searchInput" class="search-box" placeholder="Search by Name or ID..."
                             onkeyup="filterMembers()">
                     </div>
-
                     <div class="table-responsive">
                         <table class="table-members">
                             <thead>
                                 <tr>
                                     <th>ID</th>
-                                    <th style="width: 25%; text-align: left;">Name</th>
-                                    <th>Class</th>
-                                    <th>Date of birth</th>
+                                    <th style="width: 25%; text-align: left;">Full Name</th>
+                                    <th>Department</th>
+                                    <th>Date of Birth</th>
                                     <th>Gender</th>
                                     <th>Finger</th>
                                     <th>Card</th>
@@ -303,14 +264,12 @@
                             </thead>
                             <tbody id="memberTableBody">
                                 <tr>
-                                    <td colspan="8" style="text-align: center; color: #666; padding: 20px;">Loading
-                                        members...</td>
+                                    <td colspan="8" style="padding: 20px;">Loading members...</td>
                                 </tr>
                             </tbody>
                         </table>
                     </div>
-
-                    <div class="pagination" id="paginationControls">
+                    <div class="pagination">
                         <button onclick="changePage(-1)" id="btnPrev" class="page-btn">Prev</button>
                         <span id="pageIndicator">Page 1 / 1</span>
                         <button onclick="changePage(1)" id="btnNext" class="page-btn">Next</button>
@@ -320,89 +279,76 @@
                     </div>
                 </div>
             </div>
-
         </div>
     </section>
 
-    <div id="addMemberModal" class="modal hidden" aria-hidden="true">
+    <div id="addMemberModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeAddModal()"></div>
         <div class="modal-dialog">
             <div class="modal-header">
-                <h2 style="margin: 0;">Add Member</h2>
+                <h2>Add Member</h2>
                 <button class="modal-close" onclick="closeAddModal()">&times;</button>
             </div>
-            <form id="addMemberForm" class="form-wifi" style="width: 100%; padding-top: 0;"
-                onsubmit="submitSingleMember(event, 'add')">
-                <label>ID (Required)</label>
-                <input type="text" id="newId" placeholder="Enter ID" maxlength="15" required>
-
+            <form id="addMemberForm" class="form-wifi" onsubmit="submitSingleMember(event, 'add')">
+                <label>User ID (Required)</label>
+                <input type="text" id="newId" placeholder="e.g. NV001" maxlength="15" required>
                 <label>Full Name</label>
                 <input type="text" id="newName" placeholder="Enter Full Name" required>
-
-                <label>Class</label>
-                <input type="text" id="newClass" placeholder="Enter Class">
-
+                <label>Department</label>
+                <input type="text" id="newDept" placeholder="Enter Department">
                 <label>Date of Birth</label>
                 <input type="date" id="newDob">
-
                 <label>Gender</label>
                 <select id="newGender">
-                    <option value="1">Male</option>
-                    <option value="0">Female</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
                 </select>
-
-                <input type="submit" value="Save Member" style="width: 100%; margin-top: 20px; border-radius: 4px;" />
+                <input type="submit" value="Save Member" style="width: 100%; margin-top: 20px;" />
             </form>
         </div>
     </div>
 
-    <div id="editMemberModal" class="modal hidden" aria-hidden="true">
+    <div id="editMemberModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeEditModal()"></div>
         <div class="modal-dialog">
             <div class="modal-header">
-                <h2 style="margin: 0;">Edit Member</h2>
+                <h2>Edit Member</h2>
                 <button class="modal-close" onclick="closeEditModal()">&times;</button>
             </div>
-            <form id="editMemberForm" class="form-wifi" style="width: 100%; padding-top: 0;"
-                onsubmit="submitSingleMember(event, 'edit')">
-                <label>ID (Read-only)</label>
+            <form id="editMemberForm" class="form-wifi" onsubmit="submitSingleMember(event, 'edit')">
+                <label>User ID (Read-only)</label>
                 <input type="text" id="editId" readonly style="background-color: #f3f4f6;">
-
                 <label>Full Name</label>
                 <input type="text" id="editName" required>
-
-                <label>Class</label>
-                <input type="text" id="editClass">
-
+                <label>Department</label>
+                <input type="text" id="editDept">
                 <label>Date of Birth</label>
                 <input type="date" id="editDob">
-
                 <label>Gender</label>
                 <select id="editGender">
-                    <option value="1">Male</option>
-                    <option value="0">Female</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
                 </select>
-
-                <input type="submit" value="Update Member" style="width: 100%; margin-top: 20px; border-radius: 4px;" />
+                <input type="submit" value="Update Member" style="width: 100%; margin-top: 20px;" />
             </form>
         </div>
     </div>
 
-    <div id="importModal" class="modal hidden" aria-hidden="true">
+    <div id="importModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeImportModal()"></div>
         <div class="modal-dialog">
             <div class="modal-header">
-                <h2 style="margin: 0;">Import CSV</h2>
+                <h2>Import CSV</h2>
                 <button class="modal-close" onclick="closeImportModal()">&times;</button>
             </div>
-            <div class="form-wifi" style="width: 100%; padding-top: 0;">
+            <div class="form-wifi">
                 <div class="step-box">
-                    <label style="text-align: center; margin-bottom: 10px;">1. Download Template</label>
+                    <label style="display:block; margin-bottom: 10px;">1. Download Template</label>
                     <input type="button" value="Download .csv" style="width: 100%; background: #6c757d;"
                         onclick="downloadSampleCSV()">
                 </div>
                 <div class="step-box">
-                    <label style="text-align: center; margin-bottom: 10px;">2. Upload File</label>
+                    <label style="display:block; margin-bottom: 10px;">2. Upload File</label>
                     <input type="file" id="csvFileInput" accept=".csv" style="display: none;"
                         onchange="handleFileUpload(event)">
                     <input type="button" value="Select File" style="width: 100%; background: #28a745;"
@@ -416,67 +362,73 @@
         </div>
     </div>
 
+    <div id="logModal" class="modal hidden">
+        <div class="modal-backdrop" onclick="closeLogModal()"></div>
+        <div class="modal-dialog" style="max-width: 850px;">
+            <div class="modal-header">
+                <h2>Attendance Logs</h2>
+                <button class="modal-close" onclick="closeLogModal()">&times;</button>
+            </div>
+            <div style="padding: 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                    <p style="margin: 0; color: #555;">Recent 50 records</p>
+                    <button onclick="downloadCSVLog()"
+                        style="background-color: #28a745; color: white; border: none; padding: 10px 15px; border-radius: 4px; cursor: pointer; font-weight: bold;">Download
+                        Full CSV</button>
+                </div>
+                <div class="table-responsive log-table-container">
+                    <table class="table-members">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>ID</th>
+                                <th>Full Name</th>
+                                <th>Department</th>
+                            </tr>
+                        </thead>
+                        <tbody id="logTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script>
         let allMembers = [];
         let filteredMembers = [];
         let currentPage = 1;
         const itemsPerPage = 10;
 
-        function showLoader(show) {
-            try { document.getElementById('loader').style.display = show ? 'flex' : 'none'; } catch (e) { }
-        }
-
+        // --- UTILS ---
+        function showLoader(show) { try { document.getElementById('loader').style.display = show ? 'flex' : 'none'; } catch (e) { } }
         function showToast(msg) {
             const toast = document.getElementById("toast");
-            toast.innerText = msg;
-            toast.classList.add("show");
+            toast.innerText = msg; toast.classList.add("show");
             setTimeout(() => { toast.classList.remove("show"); }, 3000);
         }
-
         function escapeHtml(str) {
             if (!str) return '';
-            return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+            return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
         }
 
+        // --- DATA LOADING & RENDER ---
         async function loadMembersList() {
             showLoader(true);
-            document.getElementById("memberTableBody").innerHTML = "<tr><td colspan='8' style='text-align: center; color: #666; padding: 20px;'>Loading members...</td></tr>";
             try {
-                // API: /list
                 const response = await fetch('/list');
-                if (!response.ok) throw new Error("HTTP Error");
-                const text = await response.text();
-                let parsedData = text ? JSON.parse(text) : [];
-
-                // Ánh xạ an toàn từ student_id sang id (phòng khi Backend chưa sửa)
-                allMembers = parsedData.map(m => ({
-                    ...m,
-                    id: m.id || m.student_id
-                }));
+                allMembers = await response.json();
             } catch (error) {
                 console.error("API Error:", error);
                 showToast("Server error. Showing Demo Data.");
                 allMembers = [
-                    { id: "SV001", name: "Nguyễn Văn Anh", clazz: "12A1", dob: "2005-01-10", gender: "Male", finger_id: 1, card_uid: "" },
-                    { id: "SV002", name: "Trần Thị Bình", clazz: "12A1", dob: "2005-02-15", gender: "Female", finger_id: 0, card_uid: "A1B2C3" },
-                    { id: "SV003", name: "Lê Hoàng Châu", clazz: "12A2", dob: "2005-03-20", gender: "Male", finger_id: 2, card_uid: "X9Y8Z7" },
-                    { id: "SV004", name: "Phạm Dung", clazz: "12A2", dob: "2005-04-25", gender: "Female", finger_id: 0, card_uid: "" }
+                    { id: "NV001", name: "Nguyễn Văn Anh", department: "Kỹ thuật", dob: "1995-01-10", gender: "Male", finger_uid: 1, card_uid: "" },
+                    { id: "NV002", name: "Trần Thị Bình", department: "Hành chính", dob: "1998-02-15", gender: "Female", finger_uid: 0, card_uid: "A1B2C3" }
                 ];
             } finally {
                 filteredMembers = allMembers;
-                currentPage = 1;
                 renderTable();
                 showLoader(false);
             }
-        }
-
-        function filterMembers() {
-            const query = document.getElementById("searchInput").value.toLowerCase();
-            filteredMembers = allMembers.filter(m =>
-                (m.name && m.name.toLowerCase().includes(query)) || (m.id && m.id.toLowerCase().includes(query))
-            );
-            currentPage = 1;
-            renderTable();
         }
 
         function renderTable() {
@@ -484,54 +436,42 @@
             tbody.innerHTML = "";
             document.getElementById("totalMembers").innerText = filteredMembers.length;
 
-            if (filteredMembers.length === 0) {
-                tbody.innerHTML = "<tr><td colspan='8' style='text-align:center; padding: 30px; color: #888;'>No members found.</td></tr>";
-                document.getElementById("pageIndicator").innerText = "0 / 0";
-                document.getElementById("btnPrev").disabled = true;
-                document.getElementById("btnNext").disabled = true;
-                return;
-            }
-
-            const totalPages = Math.ceil(filteredMembers.length / itemsPerPage);
+            const totalPages = Math.ceil(filteredMembers.length / itemsPerPage) || 1;
             if (currentPage > totalPages) currentPage = totalPages;
             if (currentPage < 1) currentPage = 1;
 
             const start = (currentPage - 1) * itemsPerPage;
-            const end = start + itemsPerPage;
-            const pageData = filteredMembers.slice(start, end);
+            const pageData = filteredMembers.slice(start, start + itemsPerPage);
+
+            if (pageData.length === 0) {
+                tbody.innerHTML = "<tr><td colspan='8' style='padding: 20px;'>No members found.</td></tr>";
+            }
 
             pageData.forEach(user => {
-                const rawFinger = user.finger_id || user.finger_uid || 0;
-
-                const fingerUI = rawFinger > 0
+                const fingerUI = (user.finger_uid && user.finger_uid !== 65535 && user.finger_uid !== 0)
                     ? `<span class="status-dot">●</span>`
                     : `<button class="btn-small btn-enroll-small" onclick="startEnroll('${user.id}', 'finger')">Enroll</button>`;
 
-                const cardUI = (user.card_uid && user.card_uid.length > 0)
+                const cardUI = (user.card_uid && user.card_uid !== "")
                     ? `<span class="status-dot">●</span>`
                     : `<button class="btn-small btn-enroll-small" onclick="startEnroll('${user.id}', 'card')">Enroll</button>`;
-
-                const actionBtns = `
-                    <div class="action-container">
-                        <button class="btn-small btn-edit" onclick='openEditModal(${JSON.stringify(user).replace(/'/g, "&apos;")})'>Edit</button>
-                        <button class="btn-small btn-delete" onclick="deleteMember('${user.id}', ${rawFinger})">Del</button>
-                    </div>
-                `;
-
-                let displayGender = user.gender ? user.gender : (user.ismale !== undefined ? (user.ismale ? "Male" : "Female") : "Unknown");
 
                 const row = `
                     <tr>
                         <td><b>${escapeHtml(user.id)}</b></td>
                         <td style="text-align: left;">${escapeHtml(user.name)}</td>
-                        <td>${escapeHtml(user.clazz || user.class || '')}</td>
+                        <td>${escapeHtml(user.department)}</td>
                         <td>${escapeHtml(user.dob)}</td>
-                        <td>${escapeHtml(displayGender)}</td>
-                        <td class="status-cell">${fingerUI}</td>
-                        <td class="status-cell">${cardUI}</td>
-                        <td class="status-cell">${actionBtns}</td>
-                    </tr>
-                `;
+                        <td>${escapeHtml(user.gender)}</td>
+                        <td>${fingerUI}</td>
+                        <td>${cardUI}</td>
+                        <td>
+                            <div class="action-container">
+                                <button class="btn-small btn-edit" onclick='openEditModal(${JSON.stringify(user).replace(/'/g, "&apos;")})'>Edit</button>
+                                <button class="btn-small btn-delete" onclick="deleteMember('${user.id}')">Del</button>
+                            </div>
+                        </td>
+                    </tr>`;
                 tbody.insertAdjacentHTML('beforeend', row);
             });
 
@@ -540,95 +480,62 @@
             document.getElementById("btnNext").disabled = (currentPage === totalPages);
         }
 
-        function changePage(delta) { currentPage += delta; renderTable(); }
+        function filterMembers() {
+            const q = document.getElementById("searchInput").value.toLowerCase();
+            filteredMembers = allMembers.filter(m => (m.name && m.name.toLowerCase().includes(q)) || (m.id && m.id.toLowerCase().includes(q)));
+            currentPage = 1; renderTable();
+        }
+        function changePage(d) { currentPage += d; renderTable(); }
 
-        // --- CƠ CHẾ POLLING BẤT ĐỒNG BỘ MỚI ---
+        // --- ENROLL & DELETE ---
         async function startEnroll(id, type) {
             if (!confirm(`Trigger ${type} scanner for member ID: ${id}?`)) return;
-
-            showLoader(true);
-            showToast(`Starting scanner...`);
-
+            showLoader(true); showToast(`Starting scanner...`);
             try {
-                // 1. Gửi lệnh kích hoạt (Gửi xong mạch sẽ ngắt kết nối TCP ngay để chống sập)
-                const response = await fetch('/enroll', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: id, type: type })
-                });
+                const response = await fetch('/enroll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, type: type }) });
                 const resData = await response.json();
-
-                // Nếu bị bảo vệ chặn ở cửa (Hệ thống đang bận cho người khác)
                 if (resData.status === 'error' || resData.success === false) {
-                    showLoader(false);
-                    showToast("Error: " + (resData.message || "Device is busy!"));
-                    return;
+                    showLoader(false); showToast("Error: " + (resData.message || "Device is busy!")); return;
                 }
-
-                // 2. Mạch đã nhận lệnh, bắt đầu POLLING (Hỏi thăm định kỳ)
                 showToast("⏳ Please place finger/card on sensor...");
 
                 let pollInterval = setInterval(async () => {
                     try {
                         const pollRes = await fetch('/enroll_status');
                         const pollData = await pollRes.json();
-
                         if (pollData.status === 2) {
-                            // THÀNH CÔNG
-                            clearInterval(pollInterval); // Dừng hỏi
-                            showLoader(false);
-                            showToast("✅ " + (pollData.msg || "Enrollment Successful!"));
-                            loadMembersList(); // Nạp lại bảng thành viên
+                            clearInterval(pollInterval); showLoader(false);
+                            showToast("Enrollment Successful!"); loadMembersList();
+                        } else if (pollData.status === 3) {
+                            clearInterval(pollInterval); showLoader(false);
+                            showToast("Enrollment Failed!");
                         }
-                        else if (pollData.status === 3) {
-                            // THẤT BẠI
-                            clearInterval(pollInterval); // Dừng hỏi
-                            showLoader(false);
-                            showToast("❌ " + (pollData.msg || "Enrollment Failed!"));
-                        }
-                        // Nếu status === 1 (Đang quét) thì không làm gì cả, 1 giây sau hỏi tiếp
-                    } catch (e) {
-                        clearInterval(pollInterval);
-                        showLoader(false);
-                        showToast("Connection lost during polling!");
-                    }
-                }, 1000); // 1000ms = 1 giây hỏi 1 lần
-
-            } catch (err) {
-                showLoader(false);
-                showToast("Connection Error!");
-            }
+                    } catch (e) { clearInterval(pollInterval); showLoader(false); showToast("Connection lost during polling!"); }
+                }, 1000);
+            } catch (err) { showLoader(false); showToast("Connection Error!"); }
         }
 
-        async function deleteMember(id, fingerId) {
+        async function deleteMember(id) {
             if (!confirm(`Delete member ID: ${id}?`)) return;
             showLoader(true);
             try {
-                // API: /delete
-                const response = await fetch('/delete', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, finger_id: fingerId })
-                });
+                const response = await fetch('/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) });
                 const resData = await response.json();
-
-                if (resData.status === 'success') {
-                    showToast("Deleted!");
-                    loadMembersList();
-                } else {
-                    showToast("Failed to delete: " + (resData.message || ""));
-                }
+                if (resData.status === 'success') { showToast("Deleted!"); loadMembersList(); }
+                else { showToast("Failed to delete."); }
             } catch (err) { showToast("Connection Error!"); } finally { showLoader(false); }
         }
 
-        // --- MODAL CONTROLS ---
+        // --- MODAL CONTROLS (ADD & EDIT) ---
         function openAddModal() { document.getElementById("addMemberModal").classList.remove('hidden'); }
         function closeAddModal() { document.getElementById("addMemberModal").classList.add('hidden'); document.getElementById("addMemberForm").reset(); }
 
         function openEditModal(user) {
             document.getElementById("editId").value = user.id;
             document.getElementById("editName").value = user.name || "";
-            document.getElementById("editClass").value = user.clazz || user.class || "";
+            document.getElementById("editDept").value = user.department || "";
             document.getElementById("editDob").value = user.dob || "";
-            document.getElementById("editGender").value = (user.gender === "Female" || user.ismale === false) ? "0" : "1";
+            document.getElementById("editGender").value = user.gender || "Male";
             document.getElementById("editMemberModal").classList.remove('hidden');
         }
         function closeEditModal() { document.getElementById("editMemberModal").classList.add('hidden'); document.getElementById("editMemberForm").reset(); }
@@ -636,30 +543,23 @@
         async function submitSingleMember(event, action) {
             event.preventDefault();
             const prefix = action === 'add' ? 'new' : 'edit';
-
-            // API: Dùng /add để thêm mới, /edit để cập nhật
             const endpoint = action === 'add' ? '/add' : '/edit';
-
             const data = {
                 id: document.getElementById(`${prefix}Id`).value.trim(),
                 name: document.getElementById(`${prefix}Name`).value.trim(),
-                class: document.getElementById(`${prefix}Class`).value.trim(),
+                department: document.getElementById(`${prefix}Dept`).value.trim(),
                 dob: document.getElementById(`${prefix}Dob`).value,
-                gender: document.getElementById(`${prefix}Gender`).value === "1" ? "Male" : "Female"
+                gender: document.getElementById(`${prefix}Gender`).value
             };
-
             showLoader(true);
             try {
                 const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
                 const resData = await response.json();
-
                 if (resData.status === 'success') {
                     showToast("Saved successfully!");
                     action === 'add' ? closeAddModal() : closeEditModal();
                     loadMembersList();
-                } else {
-                    showToast("Error: " + (resData.message || "Rejected"));
-                }
+                } else { showToast("Error: " + (resData.message || "Rejected")); }
             } catch (error) { showToast("Network Error!"); } finally { showLoader(false); }
         }
 
@@ -672,14 +572,13 @@
             document.getElementById("progressBar").style.width = "0%";
             document.getElementById("csvFileInput").value = "";
         }
-
         function downloadSampleCSV() {
-            const csv = "id,name,class,dob,gender\nSV016,Nguyen Van X,12A,2005-05-15,Male\nSV017,Tran Thi Y,12B,2006-10-20,Female";
+            // THỐNG NHẤT HEADER: User ID, Full Name, Department, Date of Birth, Gender
+            const csv = "User ID,Full Name,Department,Date of Birth,Gender\nNV016,Nguyen Van X,Ky Thuat,2005-05-15,Male\nNV017,Tran Thi Y,Hanh Chinh,2006-10-20,Female";
             const blob = new Blob(["\uFEFF" + csv], { type: 'text/csv;charset=utf-8;' });
             const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = "Template_Members.csv";
             document.body.appendChild(link); link.click(); document.body.removeChild(link);
         }
-
         async function handleFileUpload(event) {
             const file = event.target.files[0]; if (!file) return;
             const reader = new FileReader();
@@ -689,8 +588,11 @@
                 for (let i = 1; i < rows.length; i++) {
                     const cols = rows[i].split(',');
                     if (cols.length >= 2) newUsers.push({
-                        id: cols[0].trim(), name: cols[1].trim(), class: cols[2] ? cols[2].trim() : "",
-                        dob: cols[3] ? standardizeDate(cols[3].trim()) : "", gender: cols[4] ? cols[4].trim() : "Male"
+                        id: cols[0].trim(),
+                        name: cols[1].trim(),
+                        department: cols[2] ? cols[2].trim() : "",
+                        dob: cols[3] ? cols[3].trim() : "",
+                        gender: cols[4] ? cols[4].trim() : "Male"
                     });
                 }
                 if (newUsers.length === 0) { showToast("Empty file!"); return; }
@@ -698,7 +600,6 @@
             };
             reader.readAsText(file);
         }
-
         async function uploadInChunks(users) {
             const total = users.length;
             const pBox = document.getElementById("uploadProgress");
@@ -709,93 +610,34 @@
             for (let i = 0; i < total; i++) {
                 pStatus.innerText = `Uploading ${i + 1}/${total}...`;
                 try {
-                    // API: Dùng /add để import thành viên từ file CSV
                     const response = await fetch('/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(users[i]) });
                     const resData = await response.json();
-
-                    if (resData.status !== 'success') throw new Error(resData.message || "Error");
+                    if (resData.status !== 'success') throw new Error();
                     pBar.style.width = Math.round(((i + 1) / total) * 100) + "%";
-                } catch (error) {
-                    pStatus.innerText = "Error at row " + (i + 1); pStatus.style.color = "red"; return;
-                }
+                } catch (error) { pStatus.innerText = "Error at row " + (i + 1); pStatus.style.color = "red"; return; }
             }
             pStatus.innerText = "Completed!"; pStatus.style.color = "green";
             setTimeout(() => { closeImportModal(); loadMembersList(); }, 1500);
         }
 
-        async function performAction(action) {
-            if (action !== 'sync_logs') return;
-            showLoader(true); showToast("Syncing...");
+        // --- LOGS SYSTEM ---
+        function openLogModal() { document.getElementById("logModal").classList.remove('hidden'); fetchRecentLogs(); }
+        function closeLogModal() { document.getElementById("logModal").classList.add('hidden'); }
+        async function fetchRecentLogs() {
+            const tbody = document.getElementById("logTableBody");
+            tbody.innerHTML = "<tr><td colspan='4'>Fetching logs...</td></tr>";
             try {
-                // API: /sync
-                const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-                const resData = await response.json();
-
-                if (resData.status === 'success') showToast("Sync Success!");
-                else showToast("Sync Failed: " + (resData.message || ""));
-            } catch (e) { showToast("Connection Error"); } finally { showLoader(false); }
-        }
-
-        window.addEventListener('DOMContentLoaded', loadMembersList);
-
-        function standardizeDate(dateStr) {
-            if (!dateStr) return "";
-            if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
-
-            let parts = dateStr.split(/[-/]/);
-            if (parts.length === 3 && parts[2].length === 4) {
-                let p1 = parseInt(parts[0]);
-                let p2 = parseInt(parts[1]);
-                let y = parts[2];
-                let m = p1, d = p2;
-
-                if (p1 > 12) {
-                    d = p1; m = p2;
-                }
-                return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-            }
-            return dateStr;
-        }
-
-        // --- HỆ THỐNG ĐO NHỊP TIM (HEARTBEAT) ---
-        let isOnline = false;
-
-        function updateConnectionUI(online) {
-            const dot = document.getElementById("connDot");
-            const text = document.getElementById("connText");
-            if (!dot || !text) return;
-
-            if (online && !isOnline) {
-                dot.className = "dot online";
-                text.innerText = "Connected";
-                text.style.color = "#28a745";
-            } else if (!online && isOnline) {
-                dot.className = "dot offline";
-                text.innerText = "Disconnected";
-                text.style.color = "#dc3545";
-            }
-            isOnline = online;
-        }
-
-        function checkConnection() {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 2000);
-
-            fetch('/ping', { method: 'GET', signal: controller.signal, cache: 'no-store' })
-                .then(response => {
-                    clearTimeout(timeoutId);
-                    updateConnectionUI(response.ok);
-                })
-                .catch(error => {
-                    clearTimeout(timeoutId);
-                    updateConnectionUI(false);
+                const res = await fetch('/recent_logs');
+                const logs = await res.json();
+                tbody.innerHTML = "";
+                logs.forEach(log => {
+                    tbody.insertAdjacentHTML('beforeend', `<tr><td>${escapeHtml(log.time)}</td><td><b>${escapeHtml(log.id)}</b></td><td>${escapeHtml(log.name)}</td><td>${escapeHtml(log.department)}</td></tr>`);
                 });
+            } catch (e) { tbody.innerHTML = "<tr><td colspan='4' style='color:red;'>Failed to load logs.</td></tr>"; }
         }
-
-        checkConnection();
-        setInterval(checkConnection, 3000);
-
+        function downloadCSVLog() { showToast("Starting download..."); window.location.href = '/download_log'; }
     </script>
+    <script src="/common.js"></script>
 </body>
 
 </html>

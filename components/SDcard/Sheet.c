@@ -6,159 +6,137 @@
 #include "esp_check.h"
 #include "Sheet.h"
 #include "cJSON.h"
-const char *SERIAL_NUMBER = "AM000";
+#include "SDcard.h"
 
+const char *SERIAL_NUMBER = "AM000";
 static const char *TAG = "SHEET";
 
-static const char *STUDENT_SHEET_PATH = "/sdcard/sheets/stu.bin";
-static const char *TEMP_STUDENT_SHEET_PATH = "/sdcard/sheets/stu_t.bin";
+// Đã đổi tên file lưu trữ từ "stu" (student) sang "usr" (user)
+static const char *USER_SHEET_PATH = "/sdcard/sheets/usr.bin";
+static const char *TEMP_USER_SHEET_PATH = "/sdcard/sheets/usr_t.bin";
 static const char *NEW_ACTION_SHEET_PATH = "/sdcard/sheets/new.bin";
 static const char *LOG_SHEET_PATH = "/sdcard/sheets/log.bin";
 
-const size_t STU_SIZE = sizeof(Student_Sheet_Object_t);
+const size_t USER_SIZE = sizeof(User_Sheet_Object_t);
 const size_t ACT_SIZE = sizeof(Action_Log_Object_t);
 const size_t LOG_SIZE = sizeof(Log_Sheet_Object_t);
 
-static FILE *f_iterator = NULL;
-
-static SemaphoreHandle_t s_sheet_mutex = NULL;
-
-void Sheet_Init(void)
-{
-    if (s_sheet_mutex == NULL)
-    {
-        s_sheet_mutex = xSemaphoreCreateMutex();
-    }
-}
-
 esp_err_t Sheet_ClearAll()
 {
-    if (s_sheet_mutex)
-        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
-    unlink(STUDENT_SHEET_PATH);
-    unlink(TEMP_STUDENT_SHEET_PATH);
+    SDCard_Lock();
+    unlink(USER_SHEET_PATH);
+    unlink(TEMP_USER_SHEET_PATH);
     unlink(NEW_ACTION_SHEET_PATH);
     unlink(LOG_SHEET_PATH);
-    if (s_sheet_mutex)
-        xSemaphoreGive(s_sheet_mutex);
+    SDcard_Unlock();
     return ESP_OK;
 }
 
-esp_err_t Sheet_Enroll(Student_Sheet_Object_t *student)
+esp_err_t Sheet_Enroll(User_Sheet_Object_t *user)
 {
-    if (s_sheet_mutex)
-        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
-    FILE *f = fopen(STUDENT_SHEET_PATH, "ab");
+    SDCard_Lock();
+    FILE *f = fopen(USER_SHEET_PATH, "ab");
     if (!f)
     {
-        if (s_sheet_mutex)
-            xSemaphoreGive(s_sheet_mutex); // Nhả khóa nếu lỗi
+        SDcard_Unlock();
         return ESP_FAIL;
     }
-    fwrite(student, STU_SIZE, 1, f);
+
+    fwrite(user, USER_SIZE, 1, f);
     fclose(f);
 
     struct tm bd;
-    localtime_r(&student->birthday, &bd);
+    localtime_r(&user->birthday, &bd);
     ESP_LOGI(TAG, "Enroll success: ID %.*s, Name %.*s",
-             (int)sizeof(student->student_id), student->student_id,
-             (int)sizeof(student->name), student->name);
-    if (s_sheet_mutex)
-        xSemaphoreGive(s_sheet_mutex); // LÀM XONG PHẢI NHẢ KHÓA
+             (int)sizeof(user->user_id), user->user_id,
+             (int)sizeof(user->name), user->name);
+    SDcard_Unlock();
     return ESP_OK;
 }
 
-esp_err_t Sheet_Search(Student_Sheet_Object_t *student, bool *result)
+esp_err_t Sheet_Search(User_Sheet_Object_t *user)
 {
-    if (s_sheet_mutex)
-        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
-    *result = false;
-    FILE *f = fopen(STUDENT_SHEET_PATH, "rb");
+    SDCard_Lock();
+
+    FILE *f = fopen(USER_SHEET_PATH, "rb");
     if (!f)
     {
-        if (s_sheet_mutex)
-            xSemaphoreGive(s_sheet_mutex);
-        return ESP_ERR_NOT_FOUND;
+        SDcard_Unlock();
+        return ESP_FAIL;
     }
-    Student_Sheet_Object_t temp;
 
-    bool check_id = (student->student_id[0] != '\0');
-    bool check_finger = (student->finger_uid > 0);
-    bool check_card = (student->card_uid[0] != '\0');
+    User_Sheet_Object_t temp;
 
-    while (fread(&temp, STU_SIZE, 1, f) == 1)
+    bool check_id = (user->user_id[0] != '\0');
+    bool check_finger = (user->finger_uid != 0xFFFF);
+    bool check_card = (user->card_uid[0] != '\0');
+
+    // Quét toàn bộ file
+    while (fread(&temp, USER_SIZE, 1, f) == 1)
     {
         bool is_match = false;
 
-        // So sánh ID (MỚI THÊM)
-        if (check_id && (strncmp(temp.student_id, student->student_id, sizeof(temp.student_id)) == 0))
-        {
+        if (check_id && (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0))
             is_match = true;
-        }
 
-        // So sánh Vân tay
-        if (!is_match && check_finger && (temp.finger_uid == student->finger_uid))
-        {
+        else if (check_finger && (temp.finger_uid == user->finger_uid))
             is_match = true;
-        }
 
-        // So sánh Thẻ từ
-        if (!is_match && check_card && (strncmp(temp.card_uid, student->card_uid, sizeof(temp.card_uid)) == 0))
-        {
+        else if (check_card && (strncmp(temp.card_uid, user->card_uid, sizeof(temp.card_uid)) == 0))
             is_match = true;
-        }
 
+        // Nếu TÌM THẤY
         if (is_match)
         {
-            *result = true;
-            temp.student_id[sizeof(temp.student_id) - 1] = '\0';
+            temp.user_id[sizeof(temp.user_id) - 1] = '\0';
             temp.name[sizeof(temp.name) - 1] = '\0';
-            temp.clazz[sizeof(temp.clazz) - 1] = '\0';
+            temp.department[sizeof(temp.department) - 1] = '\0';
 
-            *student = temp; // Đắp ngược data đầy đủ về biến gốc
-            break;
+            *user = temp; // Đắp data về
+
+            fclose(f);
+            SDcard_Unlock();
+            return ESP_OK; // << TRẢ VỀ ESP_OK NGAY TẠI ĐÂY
         }
     }
 
+    // Nếu vòng lặp chạy xong mà không thấy ai khớp
     fclose(f);
-    if (s_sheet_mutex)
-        xSemaphoreGive(s_sheet_mutex);
-    return ESP_OK;
+    SDcard_Unlock();
+
+    return ESP_ERR_NOT_FOUND; // << BÁO KHÔNG TÌM THẤY NGƯỜI NÀY
 }
 
-esp_err_t Sheet_Delete(Student_Sheet_Object_t *student)
+esp_err_t Sheet_Delete(User_Sheet_Object_t *user)
 {
-    if (s_sheet_mutex)
-        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
-    FILE *f_src = fopen(STUDENT_SHEET_PATH, "rb");
+    SDCard_Lock();
+    FILE *f_src = fopen(USER_SHEET_PATH, "rb");
     if (!f_src)
     {
-        if (s_sheet_mutex)
-            xSemaphoreGive(s_sheet_mutex);
+        SDcard_Unlock();
         return ESP_FAIL;
     }
-    FILE *f_dst = fopen(TEMP_STUDENT_SHEET_PATH, "wb");
+    FILE *f_dst = fopen(TEMP_USER_SHEET_PATH, "wb");
     if (!f_dst)
     {
         fclose(f_src);
-        if (s_sheet_mutex)
-            xSemaphoreGive(s_sheet_mutex);
+        SDcard_Unlock();
         return ESP_FAIL;
     }
 
-    Student_Sheet_Object_t temp;
+    User_Sheet_Object_t temp;
     bool found = false;
 
-    while (fread(&temp, STU_SIZE, 1, f_src) == 1)
+    while (fread(&temp, USER_SIZE, 1, f_src) == 1)
     {
         // Nếu khớp ID thì BỎ QUA (không chép sang file tạm -> tức là Xóa)
-        if (strncmp(temp.student_id, student->student_id, sizeof(temp.student_id)) == 0)
+        if (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0)
         {
             found = true;
             continue;
         }
         // Người khác thì chép giữ lại
-        fwrite(&temp, STU_SIZE, 1, f_dst);
+        fwrite(&temp, USER_SIZE, 1, f_dst);
     }
 
     fclose(f_src);
@@ -166,58 +144,53 @@ esp_err_t Sheet_Delete(Student_Sheet_Object_t *student)
 
     if (found)
     {
-        unlink(STUDENT_SHEET_PATH);
-        if (rename(TEMP_STUDENT_SHEET_PATH, STUDENT_SHEET_PATH) != 0)
+        unlink(USER_SHEET_PATH);
+        if (rename(TEMP_USER_SHEET_PATH, USER_SHEET_PATH) != 0)
         {
             ESP_LOGE(TAG, "Rename failed");
-            if (s_sheet_mutex)
-                xSemaphoreGive(s_sheet_mutex);
+            SDcard_Unlock();
             return ESP_FAIL;
         }
     }
     else
     {
-        unlink(TEMP_STUDENT_SHEET_PATH);
+        unlink(TEMP_USER_SHEET_PATH);
     }
-    if (s_sheet_mutex)
-        xSemaphoreGive(s_sheet_mutex);
+    SDcard_Unlock();
     return ESP_OK;
 }
 
-esp_err_t Sheet_Update(Student_Sheet_Object_t *student)
+esp_err_t Sheet_Update(User_Sheet_Object_t *user)
 {
-    if (s_sheet_mutex)
-        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
-    FILE *f_src = fopen(STUDENT_SHEET_PATH, "rb");
+    SDCard_Lock();
+    FILE *f_src = fopen(USER_SHEET_PATH, "rb");
     if (!f_src)
     {
-        if (s_sheet_mutex)
-            xSemaphoreGive(s_sheet_mutex);
+        SDcard_Unlock();
         return ESP_FAIL;
     }
-    FILE *f_dst = fopen(TEMP_STUDENT_SHEET_PATH, "wb");
+    FILE *f_dst = fopen(TEMP_USER_SHEET_PATH, "wb");
     if (!f_dst)
     {
         fclose(f_src);
-        if (s_sheet_mutex)
-            xSemaphoreGive(s_sheet_mutex);
+        SDcard_Unlock();
         return ESP_FAIL;
     }
 
-    Student_Sheet_Object_t temp;
+    User_Sheet_Object_t temp;
     bool found = false;
 
-    while (fread(&temp, STU_SIZE, 1, f_src) == 1)
+    while (fread(&temp, USER_SIZE, 1, f_src) == 1)
     {
-        if (strncmp(temp.student_id, student->student_id, sizeof(temp.student_id)) == 0)
+        if (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0)
         {
             found = true;
-            fwrite(student, STU_SIZE, 1, f_dst);
-            ESP_LOGI(TAG, "Update success: %.*s", (int)sizeof(student->student_id), student->student_id);
+            fwrite(user, USER_SIZE, 1, f_dst);
+            ESP_LOGI(TAG, "Update success: %.*s", (int)sizeof(user->user_id), user->user_id);
         }
         else
         {
-            fwrite(&temp, STU_SIZE, 1, f_dst);
+            fwrite(&temp, USER_SIZE, 1, f_dst);
         }
     }
 
@@ -226,179 +199,91 @@ esp_err_t Sheet_Update(Student_Sheet_Object_t *student)
 
     if (found)
     {
-        unlink(STUDENT_SHEET_PATH);
-        rename(TEMP_STUDENT_SHEET_PATH, STUDENT_SHEET_PATH);
+        unlink(USER_SHEET_PATH);
+        rename(TEMP_USER_SHEET_PATH, USER_SHEET_PATH);
     }
     else
     {
-        unlink(TEMP_STUDENT_SHEET_PATH);
+        unlink(TEMP_USER_SHEET_PATH);
     }
-    if (s_sheet_mutex)
-        xSemaphoreGive(s_sheet_mutex);
+    SDcard_Unlock();
     return ESP_OK;
 }
 
 esp_err_t Sheet_LogCheckIn(Log_Sheet_Object_t *log_entry)
 {
-    if (s_sheet_mutex)
-        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
+    SDCard_Lock();
     FILE *f = fopen(LOG_SHEET_PATH, "ab");
     if (!f)
     {
-        if (s_sheet_mutex)
-            xSemaphoreGive(s_sheet_mutex);
+        SDcard_Unlock();
         return ESP_FAIL;
     }
-    fwrite(log_entry, sizeof(Log_Sheet_Object_t), 1, f);
+    fwrite(log_entry, LOG_SIZE, 1, f);
     fclose(f);
-    if (s_sheet_mutex)
-        xSemaphoreGive(s_sheet_mutex);
+    SDcard_Unlock();
     return ESP_OK;
 }
 
-esp_err_t Sheet_PostNewAction(bool (*post)(char *))
+esp_err_t Sheet_LogCSV(const log_msg_t *log_entry)
 {
-    FILE *f = fopen(NEW_ACTION_SHEET_PATH, "rb");
+    SDcard_RotateLogIfNeeded("/sdcard/attendance_log.csv", "/sdcard/attendance_log_old.csv", 5242880);
+    SDCard_Lock();
+    FILE *f = fopen("/sdcard/attendance_log.csv", "a");
+
     if (f == NULL)
     {
-        return ESP_FAIL;
-    }
-
-    char post_data[512];
-    Action_Log_Object_t temp;
-    bool sync_success = true;
-
-    while (fread(&temp, ACT_SIZE, 1, f) == 1)
-    {
-        int len = 0;
-
-        switch (temp.action_type)
+        f = fopen("/sdcard/attendance_log.csv", "w");
+        if (f)
         {
-        case DELETE_ACTION:
-            len = snprintf(post_data, sizeof(post_data),
-                           "{\"serial\":\"%s\",\"action\":\"delete\", \"mssv\":\"%.*s\"}",
-                           SERIAL_NUMBER, (int)sizeof(temp.student_data.student_id), temp.student_data.student_id);
-            break;
-
-        case UPDATE_ACTION:
-        case ENROLL_ACTION:
-        {
-            const char *action_str = (temp.action_type == ENROLL_ACTION) ? "enroll" : "update";
-
-            len = snprintf(post_data, sizeof(post_data),
-                           "{\"serial\":\"%s\",\"action\":\"%s\", \"mssv\":\"%.*s\", \"name\":\"%.*s\", \"class\":\"%.*s\", \"finger_id\":\"%u\", \"rfid_uid\":\"%.*s\", \"birthday\":\"%lld\", \"ismale\":\"%d\"}",
-                           SERIAL_NUMBER, action_str,
-                           (int)sizeof(temp.student_data.student_id), temp.student_data.student_id,
-                           (int)sizeof(temp.student_data.name), temp.student_data.name,
-                           (int)sizeof(temp.student_data.clazz), temp.student_data.clazz,
-                           temp.student_data.finger_uid,
-                           (int)sizeof(temp.student_data.card_uid), temp.student_data.card_uid,
-                           temp.student_data.birthday, temp.student_data.ismale);
-            break;
+            fprintf(f, "\xEF\xBB\xBF"); // BOM cho Excel
+            fprintf(f, "Time,User ID,Full Name,Department\n");
         }
-        default:
-            continue;
-        }
-        if (len > 0)
+        else
         {
-            if (post(post_data) == false)
-            {
-                sync_success = false;
-                break;
-            }
+            SDcard_Unlock();
+            return ESP_FAIL;
         }
     }
+
+    fprintf(f, "%s,%s,%s,%s\n",
+            log_entry->time_str,
+            log_entry->user_data.user_id,
+            log_entry->user_data.name,
+            log_entry->user_data.department);
+
     fclose(f);
-    if (sync_success)
-    {
-        unlink(NEW_ACTION_SHEET_PATH);
-        return ESP_OK;
-    }
-    else
-    {
-        return ESP_FAIL;
-    }
-}
-
-esp_err_t Sheet_PostNewLog(bool (*post)(char *))
-{
-    FILE *f = fopen(LOG_SHEET_PATH, "rb");
-    if (f == NULL)
-    {
-        return ESP_OK;
-    }
-
-    char post_data[512];
-    Log_Sheet_Object_t temp;
-    bool sync_success = true;
-
-    while (fread(&temp, LOG_SIZE, 1, f) == 1)
-    {
-        int len = 0;
-        len = snprintf(post_data, sizeof(post_data),
-                       "{\"serial\":\"%s\",\"action\":\"log\",\"time\":\"%lld\",\"member_id\":\"%.*s\",\"name\":\"%.*s\"}",
-                       SERIAL_NUMBER,
-                       temp.timestamp,
-                       sizeof(temp.student_data.student_id), temp.student_data.student_id,
-                       sizeof(temp.student_data.name), temp.student_data.name);
-        if (len > 0)
-        {
-            if (post(post_data) == false)
-            {
-                sync_success = false;
-                break;
-            }
-        }
-    }
-    fclose(f);
-    if (sync_success)
-    {
-        unlink(LOG_SHEET_PATH);
-        return ESP_OK;
-    }
-    else
-    {
-        return ESP_FAIL;
-    }
-}
-
-esp_err_t Sheet_List_Begin(void)
-{
-    if (s_sheet_mutex)
-        xSemaphoreTake(s_sheet_mutex, portMAX_DELAY);
-    if (f_iterator != NULL)
-        fclose(f_iterator);
-
-    f_iterator = fopen(STUDENT_SHEET_PATH, "rb");
-    if (f_iterator == NULL)
-    {
-        if (s_sheet_mutex)
-            xSemaphoreGive(s_sheet_mutex);
-        return ESP_FAIL;
-    }
+    SDcard_Unlock();
     return ESP_OK;
 }
 
-esp_err_t Sheet_List_Next(Student_Sheet_Object_t *out_student)
+esp_err_t Sheet_List_GetChunk(uint32_t start_index, uint16_t request_count, User_Sheet_Object_t *out_users, uint16_t *out_actual_count)
 {
-    if (f_iterator == NULL)
+    *out_actual_count = 0; // Reset bộ đếm
+
+    SDCard_Lock(); // KHÓA MUTEX (Chỉ khóa trong tích tắc)
+
+    FILE *f = fopen(USER_SHEET_PATH, "rb");
+    if (!f)
+    {
+        SDcard_Unlock();
         return ESP_FAIL;
-
-    if (fread(out_student, STU_SIZE, 1, f_iterator) == 1)
-    {
-        return ESP_OK;
     }
 
-    return ESP_FAIL;
-}
-
-void Sheet_List_End(void)
-{
-    if (f_iterator != NULL)
+    // Nhảy con trỏ file đến đúng vị trí bắt đầu
+    if (fseek(f, start_index * USER_SIZE, SEEK_SET) != 0)
     {
-        fclose(f_iterator);
-        f_iterator = NULL;
+        fclose(f);
+        SDcard_Unlock();
+        return ESP_FAIL;
     }
-    if (s_sheet_mutex)
-        xSemaphoreGive(s_sheet_mutex);
+
+    // Đọc một phát lấy nguyên một cụm (chunk) vào RAM
+    // fread sẽ tự động trả về số lượng item nó thực tế đọc được
+    *out_actual_count = fread(out_users, USER_SIZE, request_count, f);
+
+    fclose(f);
+    SDcard_Unlock(); // MỞ KHÓA NGAY LẬP TỨC
+
+    return ESP_OK;
 }

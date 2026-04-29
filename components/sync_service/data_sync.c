@@ -76,35 +76,3 @@ static bool data_sync_post(char *post_data)
     }
     return false;
 }
-
-esp_err_t data_sync_execute_process(void)
-{
-    esp_err_t err = Sheet_PostNewAction(data_sync_post);
-    if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "sync new action failed");
-        return err;
-    }
-    err = Sheet_PostNewLog(data_sync_post);
-    if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "sync log failed");
-    }
-    return err;
-}
-
-// esp_err_t data_sync_current_log(Log_Sheet_Object_t *object)
-// {
-//     char post_data[256];
-//     int len = 0;
-//     len = snprintf(post_data, sizeof(post_data),
-//                    "{\"action\":\"log\",\"time\":\"%lld\",\"mssv\":\"%.*s\",\"name\":\"%.*s\"}",
-//                    object->timestamp,
-//                    sizeof(object->student_data.student_id), object->student_data.student_id,
-//                    sizeof(object->student_data.name), object->student_data.name);
-//     if (len <= 0 || data_sync_post(post_data) == false)
-//     {
-//         return ESP_FAIL;
-//     }
-//     return ESP_OK;
-// }

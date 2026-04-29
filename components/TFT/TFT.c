@@ -2,6 +2,7 @@
 #include "TFT.h"
 #include "app.h"
 #include "task_manager.h"
+#include "sync_service.h"
 
 #define CHUNK_SIZE MAX_SPI_CHUNK_SIZE / 2 // Đảm bảo phù hơp vói dung lượng bus
 #define CHUNK_WIDTH 320
@@ -392,26 +393,58 @@ void TFT_DrawImage_Queue(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_
 
 esp_err_t TFT_ShowImageFromSD(IMAGE name)
 {
+    SDCard_Lock(pdMS_TO_TICKS(2000));
+
     int index = 0;
     const char *path = image_path_array[name].image_path;
+
+    // 2. MỞ FILE
     FILE *f = fopen(path, "rb");
     if (!f)
     {
-        ESP_LOGE(TAG, "open file fail");
+        ESP_LOGE(TAG, "Failed to open: %s", path);
+        SDcard_Unlock(); // QUAN TRỌNG: Phải unlock trước khi thoát
         return ESP_FAIL;
     }
+
+    // Đọc chunk đầu tiên (Tiền xử lý)
     size_t z = fread(image[index], sizeof(uint8_t), CHUNK_SIZE, f);
-    for (int i = 0; i < TFT_HEIGHT / CHUNK_HEIGHT - 1; i++)
+    if (z == 0)
     {
-        TFT_DrawImage_Queue(0, i * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[index]);
-        index = (index + 1) % 2;
-        fread(image[index], sizeof(uint8_t), CHUNK_SIZE, f);
-        TFT_SPI_Wait_And_Cleanup();
+        fclose(f);
+        SDcard_Unlock();
+        return ESP_FAIL;
     }
+
+    // 3. VÒNG LẶP ĐỌC VÀ VẼ (PING-PONG BUFFER)
+    for (int i = 0; i < (TFT_HEIGHT / CHUNK_HEIGHT) - 1; i++)
+    {
+        // Ra lệnh vẽ (Sử dụng DMA nên không block CPU nhiều)
+        TFT_DrawImage_Queue(0, i * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[index]);
+
+        // Đổi buffer (Ping-pong)
+        index = (index + 1) % 2;
+
+        // Đọc chunk tiếp theo từ SD Card TRONG KHI DMA ĐANG VẼ chunk trước
+        // Đây là chỗ tối ưu đa nhiệm: CPU đọc SD card, DMA đẩy dữ liệu ra màn hình
+        z = fread(image[index], sizeof(uint8_t), CHUNK_SIZE, f);
+
+        // Đợi cho đến khi DMA vẽ xong chunk trước đó thì mới được lặp tiếp
+        // để đảm bảo không ghi đè vào buffer đang vẽ
+        TFT_SPI_Wait_And_Cleanup();
+
+        if (z < CHUNK_SIZE && i < (TFT_HEIGHT / CHUNK_HEIGHT) - 2)
+        {
+            break;
+        }
+    }
+
     TFT_DrawImage_Queue(0, TFT_HEIGHT - CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[index]);
     TFT_SPI_Wait_And_Cleanup();
 
     fclose(f);
+    SDcard_Unlock();
+
     return ESP_OK;
 }
 
@@ -445,51 +478,69 @@ void TFT_ShutDown()
     vTaskDelay(pdMS_TO_TICKS(100));
 }
 
-void TFT_ShowStudentInfor(Student_Sheet_Object_t *student, char *event_content)
+void TFT_ShowUserInfo(const char *user_id, const char *user_name, const char *event_content)
 {
-    char buffer[64];
     int32_t BACKGROUND = TFT_WHITE;
     int32_t FONT_COLOR = TFT_BLACK;
+
+    // 1. Xóa nền màn hình
     TFT_FillScreen(BACKGROUND);
-    TFT_PrintCentered(5, event_content, Font_16x26, TFT_GREEN, BACKGROUND);
 
-    snprintf(buffer, sizeof(buffer), "%.*s", (int)sizeof(student->name), student->name);
-    TFT_PrintCentered(40, buffer, Font_16x26, FONT_COLOR, BACKGROUND);
+    // 2. Hiện thông điệp (Ví dụ: "Xin chao", "Thanh cong") - Chữ to, màu xanh
+    TFT_PrintCentered(20, event_content, Font_16x26, TFT_GREEN, BACKGROUND);
 
-    uint16_t y_pos = 90;
-    uint16_t line_height = 25;
+    // 3. Hiện Tên người dùng (Ngay giữa màn hình, dễ nhìn nhất)
+    TFT_PrintCentered(60, user_name, Font_16x26, FONT_COLOR, BACKGROUND);
+
+    // 4. Hiện các thông tin phụ (ID)
+    uint16_t y_pos = 120;
     uint16_t x_label = 20;
-    uint16_t x_value = 140;
+    uint16_t x_value = 100;
 
-    TFT_WriteString(x_label, y_pos, "MSSV:", Font_11x18, FONT_COLOR, BACKGROUND);
+    // In User ID (Mã nhân viên / Mã số)
+    TFT_WriteString(x_label, y_pos, "ID:", Font_11x18, TFT_DARKGREY, BACKGROUND);
+    TFT_WriteString(x_value, y_pos, user_id, Font_11x18, FONT_COLOR, BACKGROUND);
 
-    snprintf(buffer, sizeof(buffer), "%.*s", (int)sizeof(student->student_id), student->student_id);
-    TFT_WriteString(x_value, y_pos, buffer, Font_11x18, FONT_COLOR, BACKGROUND);
+    // (Phòng ban department mình bỏ đi vì trong tft_cmd_t của bạn không có trường này.
+    // Nếu bạn muốn hiển thị lại, chỉ cần thêm department vào tft_cmd_t và truyền thêm vào hàm là xong).
+}
 
-    y_pos += line_height;
+void TFT_UpdateClockDisplay()
+{
+    char time_str[16];
+    char display_str[32];
 
-    TFT_WriteString(x_label, y_pos, "Lop:", Font_11x18, FONT_COLOR, BACKGROUND);
+    // 1. Lấy giờ hệ thống hiện tại
+    time_t now;
+    time(&now);
+    struct tm timeinfo;
+    localtime_r(&now, &timeinfo);
 
-    snprintf(buffer, sizeof(buffer), "%.*s", (int)sizeof(student->clazz), student->clazz);
-    TFT_WriteString(x_value, y_pos, buffer, Font_11x18, FONT_COLOR, BACKGROUND);
+    // 2. Format giờ dạng "HH:MM" (Ví dụ: "14:30")
+    // Nếu muốn có cả giây thì dùng "%H:%M:%S"
+    strftime(time_str, sizeof(time_str), "%H:%M", &timeinfo);
 
-    y_pos += line_height;
+    // 3. Tọa độ đặt đồng hồ (Góc trên bên phải)
+    // Giả sử dùng Font_11x18, chuỗi dài nhất khoảng 9 ký tự ("23:59 (!)") -> tốn ~99 pixels
+    // Nên ta đặt x_pos lùi lại khoảng 100px so với mép phải (320 - 110 = 210)
+    uint16_t x_pos = 210;
+    uint16_t y_pos = 5;
 
-    TFT_WriteString(x_label, y_pos, "Ngay sinh:", Font_11x18, FONT_COLOR, BACKGROUND);
+    // 4. Xóa vùng nền cũ để chống nhiễu chữ (Ghosting)
+    // Vẽ một hình chữ nhật màu trắng đè lên khu vực đồng hồ cũ
+    TFT_FillRectangle(x_pos, y_pos, 110, 20, TFT_WHITE);
 
-    time_t birthday_t = (time_t)student->birthday;
-    struct tm ts;
-    localtime_r(&birthday_t, &ts);
-
-    snprintf(buffer, sizeof(buffer), "%02d/%02d/%04d",
-             ts.tm_mday, ts.tm_mon + 1, ts.tm_year + 1900);
-
-    TFT_WriteString(x_value, y_pos, buffer, Font_11x18, FONT_COLOR, BACKGROUND);
-
-    y_pos += line_height;
-
-    TFT_WriteString(x_label, y_pos, "Gioi tinh:", Font_11x18, FONT_COLOR, BACKGROUND);
-
-    const char *gender_str = student->ismale ? "Nam" : "Nu";
-    TFT_WriteString(x_value, y_pos, gender_str, Font_11x18, FONT_COLOR, BACKGROUND);
+    // 5. Kiểm tra độ tin cậy của thời gian và in ra màn hình
+    if (sync_service_is_time_valid())
+    {
+        // Giờ Chuẩn: In bình thường, màu đen (hoặc xanh)
+        snprintf(display_str, sizeof(display_str), "%s", time_str);
+        TFT_WriteString(x_pos, y_pos, display_str, Font_11x18, TFT_BLACK, TFT_WHITE);
+    }
+    else
+    {
+        // Giờ Sai/Chưa Sync: Thêm dấu (!), in màu đỏ để cảnh báo
+        snprintf(display_str, sizeof(display_str), "%s (!)", time_str);
+        TFT_WriteString(x_pos, y_pos, display_str, Font_11x18, TFT_RED, TFT_WHITE);
+    }
 }

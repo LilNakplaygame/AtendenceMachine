@@ -11,6 +11,9 @@
 #include "esp_partition.h"
 #include <sys/param.h>
 #include <time.h>
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "esp_chip_info.h"
 
 #include "app.h"
 #include "wifi_manager.h"
@@ -19,14 +22,13 @@
 #include "web_portal.h"
 #include "http_client_.h"
 #include "app_mdns.h"
-#include "nvs.h"
 #include "Sheet.h"
 
 #define IP_LOCK_TIMEOUT_SEC 300
 #define MAX_JSON_BODY_SIZE 4096
 
 static const char *TAG = "HTTP_SERVER";
-static httpd_handle_t s_server = NULL;
+httpd_handle_t s_server = NULL;
 
 extern const uint8_t wifi_manager_html_start[] asm("_binary_wifi_manager_html_start");
 extern const uint8_t wifi_manager_html_end[] asm("_binary_wifi_manager_html_end");
@@ -38,9 +40,16 @@ extern const uint8_t favicon_icon_start[] asm("_binary_favicon_ico_start");
 extern const uint8_t favicon_icon_end[] asm("_binary_favicon_ico_end");
 extern const uint8_t settings_html_start[] asm("_binary_settings_html_start");
 extern const uint8_t settings_html_end[] asm("_binary_settings_html_end");
+extern const uint8_t debug_html_start[] asm("_binary_debug_html_start");
+extern const uint8_t debug_html_end[] asm("_binary_debug_html_end");
+extern const uint8_t common_js_start[] asm("_binary_common_js_start");
+extern const uint8_t common_js_end[] asm("_binary_common_js_end");
 
 static uint32_t s_active_ip = 0;
 static int64_t s_active_ts = 0;
+
+int current_enroll_status = 0; // 0: Idle, 1: Enrolling, 2: Success, 3: Failed
+char async_message[64] = {0};
 
 static bool is_operator_allowed(httpd_req_t *req)
 {
@@ -270,6 +279,16 @@ static esp_err_t favicon_handler(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)favicon_icon_start, favicon_icon_end - favicon_icon_start);
 }
 
+static esp_err_t common_js_get_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/javascript");
+
+    const size_t common_js_size = strlen((const char *)common_js_start);
+
+    httpd_resp_send(req, (const char *)common_js_start, common_js_size);
+    return ESP_OK;
+}
+
 static esp_err_t wifi_manager_handler(httpd_req_t *req)
 {
     if (check_permissions(req, false) != ESP_OK)
@@ -390,20 +409,27 @@ static esp_err_t members_add_handler(httpd_req_t *req)
     if (http_get_json_body(req, &root) != ESP_OK)
         return ESP_FAIL;
 
-    Student_Sheet_Object_t new_student;
-    memset(&new_student, 0, sizeof(Student_Sheet_Object_t));
+    // Khởi tạo struct mới và xóa sạch dữ liệu rác
+    User_Sheet_Object_t new_user;
+    memset(&new_user, 0, sizeof(User_Sheet_Object_t));
 
     cJSON *item;
 
+    // 1. Map "id" -> user_id
     if ((item = cJSON_GetObjectItem(root, "id")) && cJSON_IsString(item))
-        strncpy(new_student.student_id, item->valuestring, sizeof(new_student.student_id) - 1);
+        strncpy(new_user.user_id, item->valuestring, sizeof(new_user.user_id) - 1);
 
+    // 2. Map "name" -> name
     if ((item = cJSON_GetObjectItem(root, "name")) && cJSON_IsString(item))
-        strncpy(new_student.name, item->valuestring, sizeof(new_student.name) - 1);
+        strncpy(new_user.name, item->valuestring, sizeof(new_user.name) - 1);
 
-    if ((item = cJSON_GetObjectItem(root, "class")) && cJSON_IsString(item))
-        strncpy(new_student.clazz, item->valuestring, sizeof(new_student.clazz) - 1);
+    // 3. Map "class" hoặc "department" -> department
+    if ((item = cJSON_GetObjectItem(root, "department")) && cJSON_IsString(item))
+        strncpy(new_user.department, item->valuestring, sizeof(new_user.department) - 1);
+    else if ((item = cJSON_GetObjectItem(root, "class")) && cJSON_IsString(item)) // Backward compatibility
+        strncpy(new_user.department, item->valuestring, sizeof(new_user.department) - 1);
 
+    // 4. Map "dob" -> birthday
     if ((item = cJSON_GetObjectItem(root, "dob")) && cJSON_IsString(item))
     {
         int year = 0, month = 0, day = 0;
@@ -413,40 +439,83 @@ static esp_err_t members_add_handler(httpd_req_t *req)
             tm_info.tm_year = year - 1900;
             tm_info.tm_mon = month - 1;
             tm_info.tm_mday = day;
-            new_student.birthday = mktime(&tm_info);
+            new_user.birthday = mktime(&tm_info);
         }
     }
 
+    // 5. Map "gender" -> is_male
     if ((item = cJSON_GetObjectItem(root, "gender")) && cJSON_IsString(item))
     {
         if (strcmp(item->valuestring, "Male") == 0 || strcmp(item->valuestring, "1") == 0)
-            new_student.ismale = true;
+            new_user.is_male = true;
         else
-            new_student.ismale = false;
+            new_user.is_male = false;
     }
 
+    // Xóa cJSON object để tránh rò rỉ bộ nhớ (Memory Leak)
     cJSON_Delete(root);
 
-    if (new_student.student_id[0] == '\0')
+    // Kiểm tra dữ liệu bắt buộc (User ID)
+    if (new_user.user_id[0] == '\0')
     {
         return send_json_status(req, false, "missing_id");
     }
 
-    new_student.finger_uid = 0;
-    memset(new_student.card_uid, 0, sizeof(new_student.card_uid));
+    // 6. Gán giá trị mặc định cho Vân tay và Thẻ RFID
+    new_user.finger_uid = 0xFFFF; // 0xFFFF thường mang ý nghĩa là chưa đăng ký vân tay
+    memset(new_user.card_uid, 0, sizeof(new_user.card_uid));
 
-    esp_err_t err = Sheet_Enroll(&new_student);
+    // Lưu vào SD Card
+    esp_err_t err = Sheet_Enroll(&new_user);
 
     if (err == ESP_OK)
     {
-        ESP_LOGI(TAG, "Saved new member to SD Card successfully: %s", new_student.student_id);
+        ESP_LOGI(TAG, "Saved new member to SD Card successfully: %s", new_user.user_id);
         return send_json_status(req, true, NULL);
     }
     else
     {
-        ESP_LOGE(TAG, "Failed to enroll student to SD card");
+        ESP_LOGE(TAG, "Failed to enroll user to SD card");
         return send_json_status(req, false, "sd_card_error");
     }
+}
+
+static esp_err_t members_download_log_handler(httpd_req_t *req)
+{
+    const char *filepath = "/sdcard/attendance_log.csv";
+
+    SDCard_Lock();
+    FILE *f = fopen(filepath, "r");
+    if (!f)
+    {
+        SDcard_Unlock();
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Log file not found");
+        return ESP_FAIL;
+    }
+
+    httpd_resp_set_type(req, "text/csv");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=attendance_log.csv");
+
+    char buffer[1024]; // Buffer nhỏ để stream
+    size_t read_bytes;
+
+    // Đọc và gửi từng đoạn cho đến hết file
+    while ((read_bytes = fread(buffer, 1, sizeof(buffer), f)) > 0)
+    {
+        if (httpd_resp_send_chunk(req, buffer, read_bytes) != ESP_OK)
+        {
+            fclose(f);
+            SDcard_Unlock();
+            return ESP_FAIL; // Lỗi đường truyền
+        }
+    }
+
+    fclose(f);
+    SDcard_Unlock();
+
+    // Gửi chunk trống để kết thúc HTTP stream
+    httpd_resp_send_chunk(req, NULL, 0);
+    return ESP_OK;
 }
 
 static esp_err_t members_list_handler(httpd_req_t *req)
@@ -457,55 +526,65 @@ static esp_err_t members_list_handler(httpd_req_t *req)
     set_no_cache(req);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
 
-    // 1. Gửi dấu mở mảng JSON>
-    esp_err_t ret = httpd_resp_send_chunk(req, "[", 1);
-    if (ret != ESP_OK)
-    {
-        return ret;
-    }
-    if (Sheet_List_Begin() == ESP_OK)
-    {
-        Student_Sheet_Object_t student;
-        bool is_first = true;
-        char chunk_buf[512];
+    if (httpd_resp_send_chunk(req, "[", 1) != ESP_OK)
+        return ESP_FAIL;
 
-        while (Sheet_List_Next(&student) == ESP_OK)
+    // Cấu hình Chunk: Mỗi lần đọc 5 người (Tốn khoảng 350 bytes RAM)
+    const uint16_t CHUNK_SIZE = 5;
+    User_Sheet_Object_t user_chunk[CHUNK_SIZE];
+    uint16_t actual_count = 0;
+    uint32_t current_index = 0;
+    bool is_first = true;
+    char chunk_buf[512];
+
+    while (1)
+    {
+        // 1. GỌI THẺ SD: Chỉ lấy 5 người rồi nhả thẻ SD ra ngay lập tức!
+        if (Sheet_List_GetChunk(current_index, CHUNK_SIZE, user_chunk, &actual_count) != ESP_OK)
         {
-            // --- CHỐT AN TOÀN: Dọn sạch rác thẻ nhớ ---
-            // Ép ký tự kết thúc chuỗi để tránh in lan sang vùng nhớ khác
-            student.student_id[sizeof(student.student_id) - 1] = '\0';
-            student.name[sizeof(student.name) - 1] = '\0';
-            student.clazz[sizeof(student.clazz) - 1] = '\0';
-            student.card_uid[sizeof(student.card_uid) - 1] = '\0';
+            break; // Lỗi đọc thẻ
+        }
 
-            // Xử lý ngày sinh
+        if (actual_count == 0)
+        {
+            break; // Đã đọc đến cuối file, thoát vòng lặp
+        }
+
+        // 2. THẺ SD ĐÃ ĐƯỢC TỰ DO. Thoải mái xử lý dữ liệu và gửi Wi-Fi
+        for (int i = 0; i < actual_count; i++)
+        {
+            // Dọn sạch chuỗi rác
+            user_chunk[i].user_id[sizeof(user_chunk[i].user_id) - 1] = '\0';
+            user_chunk[i].name[sizeof(user_chunk[i].name) - 1] = '\0';
+            user_chunk[i].department[sizeof(user_chunk[i].department) - 1] = '\0';
+
             struct tm bd;
-            time_t bday_time = (time_t)student.birthday;
+            time_t bday_time = (time_t)user_chunk[i].birthday;
             localtime_r(&bday_time, &bd);
 
-            // Đóng gói data
             int len = snprintf(chunk_buf, sizeof(chunk_buf),
-                               "%s{\"id\":\"%s\",\"name\":\"%s\",\"class\":\"%s\",\"dob\":\"%04d-%02d-%02d\",\"gender\":\"%s\",\"finger_id\":%u,\"card_uid\":\"%s\"}",
+                               "%s{\"id\":\"%s\",\"name\":\"%s\",\"department\":\"%s\",\"dob\":\"%04d-%02d-%02d\",\"gender\":\"%s\",\"finger_uid\":%u,\"card_uid\":\"%s\"}",
                                is_first ? "" : ",",
-                               student.student_id,
-                               student.name,
-                               student.clazz,
+                               user_chunk[i].user_id,
+                               user_chunk[i].name,
+                               user_chunk[i].department,
                                bd.tm_year + 1900, bd.tm_mon + 1, bd.tm_mday,
-                               student.ismale ? "Male" : "Female",
-                               student.finger_uid,
-                               student.card_uid);
+                               user_chunk[i].is_male ? "Male" : "Female",
+                               user_chunk[i].finger_uid,
+                               user_chunk[i].card_uid);
 
             httpd_resp_send_chunk(req, chunk_buf, len);
             is_first = false;
         }
-        Sheet_List_End();
+
+        // Tăng index để vòng lặp sau lấy 5 người tiếp theo
+        current_index += actual_count;
+
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 
-    // 3. Gửi dấu đóng mảng
     httpd_resp_send_chunk(req, "]", 1);
-    // 4. Báo kết thúc Stream
     httpd_resp_send_chunk(req, NULL, 0);
-
     return ESP_OK;
 }
 
@@ -513,45 +592,48 @@ static esp_err_t members_delete_handler(httpd_req_t *req)
 {
     if (check_permissions(req, true) != ESP_OK)
         return ESP_OK;
+
     set_no_cache(req);
 
     cJSON *root = NULL;
     if (http_get_json_body(req, &root) != ESP_OK)
         return ESP_FAIL;
 
-    char student_id[32] = {0};
-    int finger_id = -1;
+    char user_id[16] = {0};
 
+    // Chỉ lấy đúng "id" từ Web gửi xuống
     cJSON *item = cJSON_GetObjectItem(root, "id");
     if (cJSON_IsString(item))
-        strncpy(student_id, item->valuestring, sizeof(student_id) - 1);
+    {
+        strlcpy(user_id, item->valuestring, sizeof(user_id));
+    }
 
-    item = cJSON_GetObjectItem(root, "finger_id");
-    if (cJSON_IsNumber(item))
-        finger_id = item->valueint;
-    else if (cJSON_IsString(item))
-        finger_id = atoi(item->valuestring);
-
-    if (student_id[0] == 0 && finger_id < 0)
+    if (user_id[0] == '\0')
     {
         cJSON_Delete(root);
         return send_json_status(req, false, "missing_args");
     }
-    esp_err_t err = app_user_delete(student_id, finger_id);
+
+    // Gọi hàm xóa phần cứng
+    esp_err_t err = app_user_delete(user_id);
+
     cJSON_Delete(root);
     return send_json_status(req, err == ESP_OK, err == ESP_OK ? NULL : "delete_failed");
 }
 
 static esp_err_t members_edit_handler(httpd_req_t *req)
 {
+    // 1. Kiểm tra phân quyền & chặn cache
     if (check_permissions(req, true) != ESP_OK)
         return ESP_OK;
     set_no_cache(req);
 
+    // 2. Lấy dữ liệu JSON từ Web
     cJSON *root = NULL;
     if (http_get_json_body(req, &root) != ESP_OK)
         return ESP_FAIL;
 
+    // 3. Kiểm tra bắt buộc phải có ID mới cho sửa
     cJSON *id_item = cJSON_GetObjectItem(root, "id");
     if (!cJSON_IsString(id_item) || id_item->valuestring[0] == '\0')
     {
@@ -559,22 +641,24 @@ static esp_err_t members_edit_handler(httpd_req_t *req)
         return send_json_status(req, false, "missing_id");
     }
 
-    Student_Sheet_Object_t user_info = {0};
-    strncpy(user_info.student_id, id_item->valuestring, sizeof(user_info.student_id) - 1);
+    // 4. Khởi tạo Struct chứa dữ liệu cập nhật
+    User_Sheet_Object_t user_info;
+    memset(&user_info, 0, sizeof(User_Sheet_Object_t));
 
-    bool found = false;
-    Sheet_Search(&user_info, &found);
-    if (!found)
-    {
-        cJSON_Delete(root);
-        return send_json_status(req, false, "user_not_found");
-    }
+    // Khởi tạo các giá trị mặc định cho phần cứng (Sẽ bị ghi đè bởi app_user_edit)
+    user_info.finger_uid = 0xFFFF;
+
+    // Copy ID (Dùng strlcpy cực an toàn)
+    strlcpy(user_info.user_id, id_item->valuestring, sizeof(user_info.user_id));
+
+    // 5. Trích xuất thông tin thay đổi (Tên, Phòng ban, NS, Giới tính)
     cJSON *item;
     if ((item = cJSON_GetObjectItem(root, "name")) && cJSON_IsString(item))
-        strncpy(user_info.name, item->valuestring, sizeof(user_info.name) - 1);
+        strlcpy(user_info.name, item->valuestring, sizeof(user_info.name));
 
-    if ((item = cJSON_GetObjectItem(root, "class")) && cJSON_IsString(item))
-        strncpy(user_info.clazz, item->valuestring, sizeof(user_info.clazz) - 1);
+    // LƯU Ý: JSON phải truyền "department" thay vì "class"
+    if ((item = cJSON_GetObjectItem(root, "department")) && cJSON_IsString(item))
+        strlcpy(user_info.department, item->valuestring, sizeof(user_info.department));
 
     if ((item = cJSON_GetObjectItem(root, "dob")) && cJSON_IsString(item))
     {
@@ -591,89 +675,27 @@ static esp_err_t members_edit_handler(httpd_req_t *req)
 
     if ((item = cJSON_GetObjectItem(root, "gender")) && cJSON_IsString(item))
     {
-        user_info.ismale = (strcmp(item->valuestring, "Male") == 0 || strcmp(item->valuestring, "1") == 0);
+        user_info.is_male = (strcmp(item->valuestring, "Male") == 0 || strcmp(item->valuestring, "1") == 0);
     }
 
+    // Xóa RAM cho JSON
     cJSON_Delete(root);
-    esp_err_t err = Sheet_Update(&user_info);
 
-    return send_json_status(req, err == ESP_OK, err == ESP_OK ? NULL : "update_failed");
-}
+    // 6. GỌI TẦNG APP ĐỂ XỬ LÝ LOGIC
+    esp_err_t err = app_user_edit(&user_info);
 
-static esp_err_t members_sync_handler(httpd_req_t *req)
-{
-    if (check_permissions(req, false) != ESP_OK)
-        return ESP_OK;
-
-    set_no_cache(req);
-    http_drain_body(req);
-
-    esp_err_t err = sync_service_trigger_from_web();
-
-    if (err == ESP_ERR_INVALID_STATE)
-    {
-        return send_json_status(req, false, "busy");
-    }
-    else if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Sync trigger failed: %s", esp_err_to_name(err));
-        return send_json_status(req, false, "trigger_failed");
-    }
-
-    return send_json_status(req, true, NULL);
-}
-
-static esp_err_t config_gas_url_handler(httpd_req_t *req)
-{
-    char pass_hdr[32];
-    bool authorized = false;
-
-    if (httpd_req_get_hdr_value_str(req, "Admin-Pass", pass_hdr, sizeof(pass_hdr)) == ESP_OK)
-    {
-        if (strcmp(pass_hdr, web_auth_get_password()) == 0)
-        {
-            authorized = true;
-            ESP_LOGI("HTTP_SERVER", "Authorized via Header Password");
-        }
-    }
-
-    if (!authorized)
-    {
-        if (check_permissions(req, true) != ESP_OK)
-        {
-            httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Sai mật khẩu hoặc phiên làm việc hết hạn");
-            return ESP_FAIL;
-        }
-    }
-
-    set_no_cache(req);
-
-    cJSON *root = NULL;
-    if (http_get_json_body(req, &root) != ESP_OK)
-        return ESP_FAIL;
-
-    cJSON *item = cJSON_GetObjectItem(root, "gas_url");
-    esp_err_t err = ESP_FAIL;
-    const char *err_msg = "update_failed";
-
-    if (cJSON_IsString(item) && item->valuestring != NULL && item->valuestring[0] != '\0')
-    {
-        err = _http_client_update_url(item->valuestring);
-    }
-    else
-    {
-        err = ESP_ERR_INVALID_ARG;
-        err_msg = "missing_gas_url";
-    }
-
-    cJSON_Delete(root);
+    // 7. Phản hồi lại Web
     if (err == ESP_OK)
     {
         return send_json_status(req, true, NULL);
     }
+    else if (err == ESP_ERR_NOT_FOUND)
+    {
+        return send_json_status(req, false, "user_not_found");
+    }
     else
     {
-        return send_json_status(req, false, err_msg);
+        return send_json_status(req, false, "update_failed");
     }
 }
 
@@ -728,7 +750,6 @@ static esp_err_t settings_change_password_handler(httpd_req_t *req)
 static void deep_sleep_timer_cb(void *arg)
 {
     ESP_LOGW(TAG, "Entering Deep Sleep now...");
-    sync_service_enter_deep_sleep();
 }
 
 static esp_err_t deep_sleep_handler(httpd_req_t *req)
@@ -762,10 +783,212 @@ static esp_err_t deep_sleep_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-static esp_err_t ota_update_handler(httpd_req_t *req)
+static esp_err_t enroll_status_handler(httpd_req_t *req)
+{
+    set_no_cache(req); // Rất quan trọng với hàm Polling
+    httpd_resp_set_type(req, "application/json");
+
+    char response[128];
+    snprintf(response, sizeof(response), "{\"status\":%d, \"msg\":\"%s\"}", current_enroll_status, async_message);
+
+    if (current_enroll_status == 2 || current_enroll_status == 3)
+    {
+        current_enroll_status = 0;
+    }
+
+    return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t members_enroll_handler(httpd_req_t *req)
 {
     if (check_permissions(req, true) != ESP_OK)
         return ESP_OK;
+
+    set_no_cache(req);
+    if (current_enroll_status == 1)
+    {
+        ESP_LOGW(TAG, "Từ chối Enroll: Cảm biến đang bận!");
+        return send_json_status(req, false, "Hệ thống đang bận đăng ký cho người khác. Vui lòng chờ!");
+    }
+
+    cJSON *root = NULL;
+    if (http_get_json_body(req, &root) != ESP_OK)
+        return ESP_FAIL;
+
+    char student_id[32] = {0};
+    char enroll_type[16] = {0};
+
+    cJSON *item = cJSON_GetObjectItem(root, "id");
+    if (cJSON_IsString(item) && item->valuestring != NULL)
+    {
+        strncpy(student_id, item->valuestring, sizeof(student_id) - 1);
+    }
+
+    item = cJSON_GetObjectItem(root, "type");
+    if (cJSON_IsString(item) && item->valuestring != NULL)
+    {
+        strncpy(enroll_type, item->valuestring, sizeof(enroll_type) - 1);
+    }
+
+    cJSON_Delete(root);
+
+    if (student_id[0] == '\0' || enroll_type[0] == '\0')
+    {
+        ESP_LOGE(TAG, "Missing id or type in enroll request");
+        return send_json_status(req, false, "missing_arguments");
+    }
+
+    ESP_LOGI(TAG, "Web request enroll ngầm cho ID: %s, Type: %s", student_id, enroll_type);
+    app_trigger_enroll_async(student_id, enroll_type);
+
+    return send_json_status(req, true, "Đang khởi động cảm biến...");
+}
+
+esp_err_t members_logs_data_handler(httpd_req_t *req)
+{
+    const char *filepath = "/sdcard/attendance_log.csv";
+
+    long start_pos = SDcard_GetOffsetOfLastLines(filepath, 50);
+
+    SDCard_Lock();
+    FILE *f = fopen(filepath, "r");
+    if (!f)
+    {
+        SDcard_Unlock();
+        httpd_resp_send_chunk(req, "[]", 2);
+        return ESP_OK;
+    }
+
+    fseek(f, start_pos, SEEK_SET);
+
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_send_chunk(req, "[", 1);
+
+    char line[256];
+    bool is_first = true;
+
+    // Bỏ qua dòng đầu tiên nếu start_pos > 0 (vì nó thường là dòng bị cắt dở)
+    if (start_pos > 0)
+        fgets(line, sizeof(line), f);
+
+    while (fgets(line, sizeof(line), f))
+    {
+        // Tách chuỗi CSV đơn giản (Giả sử: Time, ID, Name, Dept)
+        char *time = strtok(line, ",");
+        char *id = strtok(NULL, ",");
+        char *name = strtok(NULL, ",");
+        char *dept = strtok(NULL, "\n\r");
+
+        if (time && id && name && dept)
+        {
+            char json_item[512];
+            int len = snprintf(json_item, sizeof(json_item),
+                               "%s{\"time\":\"%s\",\"id\":\"%s\",\"name\":\"%s\",\"department\":\"%s\"}",
+                               is_first ? "" : ",", time, id, name, dept);
+
+            httpd_resp_send_chunk(req, json_item, len);
+            is_first = false;
+        }
+    }
+
+    fclose(f);
+    SDcard_Unlock();
+
+    httpd_resp_send_chunk(req, "]", 1);
+    httpd_resp_send_chunk(req, NULL, 0);
+    return ESP_OK;
+}
+
+static esp_err_t ping_handler(httpd_req_t *req)
+{
+    set_no_cache(req);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"status\":\"ok\"}");
+}
+
+static esp_err_t check_auth(httpd_req_t *req)
+{
+    char *buf;
+    size_t buf_len;
+
+    buf_len = httpd_req_get_hdr_value_len(req, "Authorization") + 1;
+    if (buf_len > 1)
+    {
+        buf = malloc(buf_len);
+        if (httpd_req_get_hdr_value_str(req, "Authorization", buf, buf_len) == ESP_OK)
+        {
+
+            if (strcmp(buf, "Basic YWRtaW46MTIzNDU2") == 0)
+            {
+                free(buf);
+                return ESP_OK;
+            }
+        }
+        free(buf);
+    }
+
+    httpd_resp_set_status(req, "401 Unauthorized");
+    httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Secure Debug Area\"");
+    httpd_resp_send(req, "401 Unauthorized", HTTPD_RESP_USE_STRLEN);
+
+    return ESP_FAIL;
+}
+
+static esp_err_t debug_get_handler(httpd_req_t *req)
+{
+    // if (check_auth(req) != ESP_OK)
+    // {
+    //     return ESP_OK;
+    // }
+    const size_t debug_html_size = (debug_html_end - debug_html_start);
+
+    httpd_resp_set_type(req, "text/html");
+
+    httpd_resp_send(req, (const char *)debug_html_start, debug_html_size);
+    return ESP_OK;
+}
+
+static esp_err_t ws_handler(httpd_req_t *req)
+{
+    if (req->method == HTTP_GET)
+    {
+        // if (check_auth(req) != ESP_OK)
+        // {
+        //     ESP_LOGW("WS", "Từ chối kết nối WS do sai/thiếu mật khẩu!");
+        //     return ESP_OK;
+        // }
+        ESP_LOGI("WEB_CONSOLE", "Trình duyệt đã kết nối vào Terminal!");
+        web_portal_kick();
+        return ESP_OK;
+    }
+    httpd_ws_frame_t ws_pkt;
+    uint8_t buf[64] = {0};
+    memset(&ws_pkt, 0, sizeof(httpd_ws_frame_t));
+    ws_pkt.type = HTTPD_WS_TYPE_TEXT;
+    ws_pkt.payload = buf;
+
+    esp_err_t ret = httpd_ws_recv_frame(req, &ws_pkt, 63);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE("WS", "Loi doc WebSocket frame: %d", ret);
+        return ret;
+    }
+
+    if (ws_pkt.len > 0)
+    {
+        buf[ws_pkt.len] = '\0';
+        if (strcmp((char *)buf, "ping") == 0)
+        {
+            web_portal_kick();
+        }
+    }
+    return ESP_OK;
+}
+
+static esp_err_t ota_update_handler(httpd_req_t *req)
+{
+    // if (check_auth(req) != ESP_OK)
+    //     return ESP_OK;
 
     esp_ota_handle_t update_handle = 0;
     const esp_partition_t *update_partition = NULL;
@@ -882,163 +1105,101 @@ static esp_err_t ota_update_handler(httpd_req_t *req)
 
     send_json_status(req, true, NULL);
 
+    nvs_handle_t my_handle;
+    esp_err_t err_nvs = nvs_open("storage", NVS_READWRITE, &my_handle);
+    if (err_nvs == ESP_OK)
+    {
+        nvs_set_u8(my_handle, "web_mode", 1);
+        nvs_commit(my_handle);
+        nvs_close(my_handle);
+        ESP_LOGI(TAG, "Đã chốt NVS web_mode=1. Web sẽ tự mở lại sau khi Reset.");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Không thể ghi NVS: %s", esp_err_to_name(err_nvs));
+    }
+
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_restart();
 
     return ESP_OK;
 }
 
-static esp_err_t settings_activate_sheet_handler(httpd_req_t *req)
+static void system_reboot_task(void *arg)
 {
-    if (check_permissions(req, true) != ESP_OK)
-        return ESP_OK;
-    set_no_cache(req);
+    ESP_LOGW("SYS", "System will reboot in 1 second...");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    ESP_LOGW("SYS", "Rebooting now!");
+    esp_restart();
 
-    cJSON *root = NULL;
-    if (http_get_json_body(req, &root) != ESP_OK)
-        return ESP_FAIL;
+    vTaskDelete(NULL);
+}
 
-    esp_err_t err = ESP_FAIL;
-    char msg[64] = {0};
-    char sheet_url[512] = {0};
-
-    cJSON *email_item = cJSON_GetObjectItem(root, "user_email");
-
-    if (cJSON_IsString(email_item) && email_item->valuestring[0] != '\0')
+esp_err_t reboot_post_handler(httpd_req_t *req)
+{
+    // if (check_auth(req) != ESP_OK)
+    //     return ESP_OK;
+    ESP_LOGI("SYS", "Received Reboot request from Web Terminal");
+    nvs_handle_t my_handle;
+    if (nvs_open("storage", NVS_READWRITE, &my_handle) == ESP_OK)
     {
-        ESP_LOGI(TAG, "Activating sheet for email: %s", email_item->valuestring);
-
-        err = http_client_get_url_from_gas(
-            email_item->valuestring,
-            sheet_url,
-            sizeof(sheet_url));
-
-        if (err != ESP_OK)
-        {
-            strcpy(msg, "setup_failed");
-        }
+        nvs_set_u8(my_handle, "web_mode", 1);
+        nvs_commit(my_handle);
+        nvs_close(my_handle);
+        ESP_LOGI("SYS", "Đã chốt NVS web_mode=1. Web sẽ tự mở lại!");
     }
     else
     {
-        strcpy(msg, "missing_email_field");
-        err = ESP_ERR_INVALID_ARG;
+        ESP_LOGE("SYS", "Lỗi không mở được NVS!");
     }
+    const char *resp = "Rebooting...";
+    httpd_resp_sendstr(req, resp);
 
-    cJSON_Delete(root);
+    xTaskCreate(system_reboot_task, "reboot_task", 2048, NULL, 5, NULL);
 
-    httpd_resp_set_type(req, "application/json");
-    char resp_str[1024];
-
-    if (err == ESP_OK && strlen(sheet_url) > 0)
-    {
-        snprintf(resp_str, sizeof(resp_str),
-                 "{\"status\":\"success\",\"sheet_url\":\"%s\"}",
-                 sheet_url);
-    }
-    else
-    {
-        snprintf(resp_str, sizeof(resp_str),
-                 "{\"status\":\"fail\",\"message\":\"%s\"}",
-                 msg);
-    }
-
-    return httpd_resp_sendstr(req, resp_str);
+    return ESP_OK;
 }
 
-static esp_err_t settings_get_sheet_url_handler(httpd_req_t *req)
+esp_err_t sysinfo_get_handler(httpd_req_t *req)
 {
-    if (check_permissions(req, false) != ESP_OK)
-    {
-        return ESP_OK;
-    }
+    // 1. GỌI LÍNH GÁC: Chặn người lạ
+    // if (check_auth(req) != ESP_OK)
+    //     return ESP_OK;
 
-    set_no_cache(req);
+    // 2. Lấy thông tin chip và bộ nhớ
+    esp_chip_info_t chip_info;
+    esp_chip_info(&chip_info);
 
-    char sheet_url[512] = {0};
+    uint32_t free_heap = esp_get_free_heap_size();
+    uint32_t min_free_heap = esp_get_minimum_free_heap_size();
 
-    http_client_get_sheet_url(sheet_url, sizeof(sheet_url));
+    // 3. Tính toán thời gian đã chạy (Uptime)
+    uint64_t uptime_sec = esp_timer_get_time() / 1000000; // Đổi từ micro-giây sang giây
+    uint32_t up_h = uptime_sec / 3600;
+    uint32_t up_m = (uptime_sec % 3600) / 60;
+    uint32_t up_s = uptime_sec % 60;
 
-    char json_resp[600];
+    // 4. Đóng gói vào chuỗi Text để gởi về Web
+    char buffer[300];
+    snprintf(buffer, sizeof(buffer),
+             "\n=== ESP32 SYSTEM HEALTH ===\n"
+             "Chip Model    : ESP32-S3 (%d cores)\n"
+             "IDF Version   : %s\n"
+             "Free Heap     : %lu Bytes\n"
+             "Min Free Heap : %lu Bytes (Mức nguy hiểm thấp nhất)\n"
+             "System Uptime : %02lu:%02lu:%02lu (Giờ:Phút:Giây)\n"
+             "===========================\n",
+             chip_info.cores,
+             esp_get_idf_version(),
+             free_heap,
+             min_free_heap,
+             up_h, up_m, up_s);
 
-    if (strlen(sheet_url) > 0)
-    {
-        snprintf(json_resp, sizeof(json_resp), "{\"sheet_url\":\"%s\"}", sheet_url);
-    }
-    else
-    {
-        snprintf(json_resp, sizeof(json_resp), "{}");
-    }
+    // 5. Gửi về trình duyệt
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, buffer);
 
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, json_resp);
-}
-
-static esp_err_t enroll_status_handler(httpd_req_t *req)
-{
-    char response[128];
-    snprintf(response, sizeof(response), "{\"status\":%d, \"msg\":\"%s\"}",
-             current_enroll_status, async_message);
-
-    httpd_resp_set_type(req, "application/json");
-
-    if (current_enroll_status == 2 || current_enroll_status == 3)
-    {
-        current_enroll_status = 0;
-    }
-
-    return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
-}
-
-static esp_err_t members_enroll_handler(httpd_req_t *req)
-{
-    if (check_permissions(req, true) != ESP_OK)
-        return ESP_OK;
-
-    set_no_cache(req);
-    if (current_enroll_status == 1)
-    {
-        ESP_LOGW(TAG, "Từ chối Enroll: Cảm biến đang bận!");
-        return send_json_status(req, false, "Hệ thống đang bận đăng ký cho người khác. Vui lòng chờ!");
-    }
-
-    cJSON *root = NULL;
-    if (http_get_json_body(req, &root) != ESP_OK)
-        return ESP_FAIL;
-
-    char student_id[32] = {0};
-    char enroll_type[16] = {0};
-
-    cJSON *item = cJSON_GetObjectItem(root, "id");
-    if (cJSON_IsString(item) && item->valuestring != NULL)
-    {
-        strncpy(student_id, item->valuestring, sizeof(student_id) - 1);
-    }
-
-    item = cJSON_GetObjectItem(root, "type");
-    if (cJSON_IsString(item) && item->valuestring != NULL)
-    {
-        strncpy(enroll_type, item->valuestring, sizeof(enroll_type) - 1);
-    }
-
-    cJSON_Delete(root);
-
-    if (student_id[0] == '\0' || enroll_type[0] == '\0')
-    {
-        ESP_LOGE(TAG, "Missing id or type in enroll request");
-        return send_json_status(req, false, "missing_arguments");
-    }
-
-    ESP_LOGI(TAG, "Web request enroll ngầm cho ID: %s, Type: %s", student_id, enroll_type);
-    app_trigger_enroll_async(student_id, enroll_type);
-
-    return send_json_status(req, true, "Đang khởi động cảm biến...");
-}
-
-static esp_err_t ping_handler(httpd_req_t *req)
-{
-    set_no_cache(req);
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, "{\"status\":\"ok\"}");
+    return ESP_OK;
 }
 
 esp_err_t start_webserver(void)
@@ -1075,21 +1236,21 @@ esp_err_t start_webserver(void)
         {"/add", HTTP_POST, members_add_handler, NULL},
         {"/delete", HTTP_POST, members_delete_handler, NULL},
         {"/edit", HTTP_POST, members_edit_handler, NULL},
-        {"/sync", HTTP_POST, members_sync_handler, NULL},
         {"/enroll", HTTP_POST, members_enroll_handler, NULL},
-        {"/url", HTTP_POST, config_gas_url_handler, NULL},
         {"/settings/change_password", HTTP_POST, settings_change_password_handler, NULL},
         {"/settings/deep_sleep", HTTP_POST, deep_sleep_handler, NULL},
-        {"/settings/update", HTTP_POST, ota_update_handler, NULL},
-        {"/settings/google_config", HTTP_POST, settings_activate_sheet_handler, NULL},
-        {"/settings/get_sheet_url", HTTP_GET, settings_get_sheet_url_handler, NULL},
+        {"/debug/update", HTTP_POST, ota_update_handler, NULL},
         {"/enroll_status", HTTP_GET, enroll_status_handler, NULL},
-        {"/ping", HTTP_GET, ping_handler, NULL}};
+        {"/ping", HTTP_GET, ping_handler, NULL},
+        {"/debug", HTTP_GET, debug_get_handler, NULL},
+        {"/ws", HTTP_GET, ws_handler, NULL, true},
+        {"/debug/reboot", HTTP_POST, reboot_post_handler, NULL},
+        {"/debug/sysinfo", HTTP_GET, sysinfo_get_handler, NULL},
+        {"/common.js", HTTP_GET, common_js_get_handler, NULL}};
 
     int num_uris = sizeof(uris) / sizeof(uris[0]);
     for (int i = 0; i < num_uris; i++)
     {
-        httpd_register_uri_handler(s_server, &uris[i]);
         esp_err_t err = httpd_register_uri_handler(s_server, &uris[i]);
         if (err != ESP_OK)
         {

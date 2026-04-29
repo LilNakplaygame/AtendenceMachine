@@ -1,6 +1,8 @@
 #include "web_portal.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs_flash.h"
+#include "nvs.h"
 
 #include "wifi_manager.h"
 #include "http_server.h"
@@ -17,6 +19,18 @@ static esp_timer_handle_t s_timeout_timer = NULL;
 static void stop_portal_internal(void)
 {
     ESP_LOGW(TAG, "Stopping Web Portal...");
+    nvs_handle_t h;
+    if (nvs_open("storage", NVS_READWRITE, &h) == ESP_OK)
+    {
+        nvs_set_u8(h, "web_mode", 0);
+        nvs_commit(h);
+        nvs_close(h);
+        ESP_LOGI(TAG, "Đã ghi NVS web_mode = 0. Máy đã quay về chế độ an toàn.");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Lỗi không mở được NVS để lưu web_mode");
+    }
 
     stop_webserver();
 
@@ -99,13 +113,11 @@ esp_err_t web_portal_close(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    // 1. Dừng Timer ngay lập tức để tránh callback chạy chồng chéo
     if (s_timeout_timer)
     {
         esp_timer_stop(s_timeout_timer);
     }
 
-    // 2. Gọi hàm nội bộ để tắt dịch vụ
     stop_portal_internal();
 
     return ESP_OK;
@@ -118,11 +130,9 @@ void web_portal_kick(void)
         return;
     }
 
-    // Stop timer cũ và start lại từ đầu
     esp_timer_stop(s_timeout_timer);
     esp_timer_start_once(s_timeout_timer, WEB_TIMEOUT_US);
 
-    // Log mức Debug để tránh spam console nếu request nhiều
     ESP_LOGD(TAG, "Portal timer extended.");
 }
 

@@ -2,52 +2,36 @@
 #define SYNC_SERVICE_H
 
 #include "esp_err.h"
-#include <stdint.h>
 #include <stdbool.h>
+#include <time.h>
 
 #ifdef __cplusplus
 extern "C"
 {
 #endif
 
-// Cấu hình giờ mặc định (23:00)
-#define SYNC_SERVICE_DEFAULT_HOUR 20
-#define SYNC_SERVICE_DEFAULT_MINUTE 10
-
     /**
-     * @brief Khởi tạo Service.
+     * @brief Khởi tạo các Timer dùng cho dịch vụ Sync
      */
     esp_err_t sync_service_init(void);
 
     /**
-     * @brief Bắt đầu Service. Tự động kiểm tra tính toàn vẹn của thời gian.
+     * @brief Bắt đầu luồng kiểm tra giờ (Load NVS và gọi NTP lần đầu)
      */
     esp_err_t sync_service_start(void);
 
-    /**
-     * @brief Dừng Service (Dừng Timer).
-     */
-    esp_err_t sync_service_stop(void);
+    void sync_service_mark_reliable(time_t current_time);
 
     /**
-     * @brief Kích hoạt Full Sync (Data + Time) ngay lập tức.
+     * @brief Kích hoạt đồng bộ thủ công từ Web Admin
      */
-    esp_err_t sync_service_trigger_now(void);
-
     esp_err_t sync_service_trigger_from_web(void);
 
-    esp_err_t sync_service_set_schedule(uint8_t hour, uint8_t minute);
-
     /**
-     * @brief Kiểm tra xem giờ hệ thống có tin cậy để ghi log không.
+     * @brief Kiểm tra xem giờ hiện tại có chuẩn xác không
+     * @return true nếu đã lấy giờ mạng thành công, false nếu đang dùng giờ NVS/sai giờ
      */
     bool sync_service_is_time_valid(void);
-
-    /**
-     * @brief Vào chế độ Deep Sleep.
-     * @note  Cần cấu hình nguồn đánh thức (nút nhấn/timer) trước hoặc trong hàm này.
-     */
-    void sync_service_enter_deep_sleep(void);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32 System Console</title>
+    <style>
+        /* CSS reset & Dark theme */
+        body {
+            background-color: #121212;
+            color: #00FF00;
+            font-family: 'Courier New', Courier, monospace;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+
+        /* Header */
+        #header {
+            background-color: #1e1e1e;
+            padding: 10px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #333;
+        }
+
+        #header h2 {
+            margin: 0;
+            font-size: 18px;
+            color: #ffffff;
+            letter-spacing: 1px;
+        }
+
+        /* Basic Buttons */
+        button {
+            background-color: #333;
+            color: #fff;
+            border: 1px solid #555;
+            padding: 6px 15px;
+            cursor: pointer;
+            font-family: inherit;
+            border-radius: 3px;
+            transition: 0.2s;
+        }
+
+        button:hover {
+            background-color: #555;
+            color: #00FF00;
+        }
+
+        /* Custom Button Colors */
+        .btn-info {
+            background-color: #004466;
+            color: #66ccff;
+            border-color: #0088cc;
+        }
+
+        .btn-info:hover {
+            background-color: #0088cc;
+            color: #fff;
+        }
+
+        .btn-warn {
+            background-color: #664400;
+            color: #ffcc66;
+            border-color: #cc8800;
+        }
+
+        .btn-warn:hover {
+            background-color: #cc8800;
+            color: #fff;
+        }
+
+        /* Control Panel (OTA & Tools) */
+        #control-panel {
+            background-color: #1a1a1a;
+            padding: 10px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #333;
+            font-size: 14px;
+            color: #ccc;
+        }
+
+        .ota-box {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        input[type="file"] {
+            color: #aaa;
+            font-family: inherit;
+        }
+
+        progress {
+            width: 100px;
+            height: 15px;
+            display: none;
+        }
+
+        /* Terminal Area */
+        #terminal {
+            flex-grow: 1;
+            padding: 15px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
+        /* Log Colors */
+        .log-error {
+            color: #FF5555;
+            font-weight: bold;
+        }
+
+        .log-warn {
+            color: #FFFF55;
+        }
+
+        .log-info {
+            color: #55FFFF;
+        }
+
+        .log-sys {
+            color: #888888;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="header">
+        <div style="display: flex; align-items: center; gap: 15px;">
+            <h2>> ESP-IDF System Monitor</h2>
+            <span id="ws-status" style="color: #FF5555; font-size: 14px;">🔴 Offline</span>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 15px;">
+            <label style="font-size: 14px; cursor: pointer;">
+                <input type="checkbox" id="autoScrollToggle" checked> Auto-Scroll
+            </label>
+            <button onclick="clearTerminal()">[ Clear Log ]</button>
+        </div>
+    </div>
+
+    <div id="control-panel">
+        <div class="ota-box">
+            <span>OTA Update:</span>
+            <input type="file" id="otafile" accept=".bin">
+            <button onclick="startOTA()">Upload</button>
+            <progress id="ota-progress" value="0" max="100"></progress>
+            <span id="ota-status"></span>
+        </div>
+
+        <div style="display: flex; gap: 10px; align-items: center;">
+            <button class="btn-info" onclick="getSysInfo()">ℹ️ Sys Info</button>
+            <button class="btn-warn" onclick="rebootDevice()">🔄 Reboot</button>
+        </div>
+    </div>
+
+    <div id="terminal"></div>
+
+    <script>
+        const terminal = document.getElementById('terminal');
+        const statusIndicator = document.getElementById('ws-status');
+        const autoScrollToggle = document.getElementById('autoScrollToggle');
+        const wsUrl = `ws://${window.location.hostname}/ws`;
+
+        let websocket;
+        const MAX_LOG_LINES = 500;
+
+        // --- HEARTBEAT KEEPALIVE (Chống tắt Web sau 5 phút) ---
+        setInterval(() => {
+            if (websocket && websocket.readyState === WebSocket.OPEN) {
+                websocket.send("ping"); // Gọi hàm web_portal_kick() dưới ESP32
+            }
+        }, 60000); // Bắn ping mỗi 60 giây
+
+        // --- BẮT SỰ KIỆN ĐÓNG TAB (Mật thư ngầm) ---
+        window.addEventListener('beforeunload', function () {
+            // Khi đóng tab, vẫn gửi lệnh khóa ngầm để ESP32 ghi NVS = 0 và tắt Web
+            navigator.sendBeacon('/api/lock');
+        });
+
+        // --- WEBSOCKET HANDLING ---
+        function initWebSocket() {
+            websocket = new WebSocket(wsUrl);
+
+            websocket.onopen = function (event) {
+                statusIndicator.innerHTML = "🟢 Online";
+                statusIndicator.style.color = "#55FF55";
+                appendLog(">>> CONNECTED TO ESP32 WEBSOCKET <<<", "log-sys");
+            };
+
+            websocket.onclose = function (event) {
+                statusIndicator.innerHTML = "🔴 Offline";
+                statusIndicator.style.color = "#FF5555";
+                appendLog(">>> DISCONNECTED. RECONNECTING... <<<", "log-error");
+                setTimeout(initWebSocket, 3000);
+            };
+
+            websocket.onmessage = function (event) {
+                appendLog(event.data);
+            };
+
+            websocket.onerror = function (event) {
+                appendLog(">>> WEBSOCKET ERROR <<<", "log-error");
+            };
+        }
+
+        // --- LOGGING ENGINE ---
+        function appendLog(text, customClass = "") {
+            let cleanText = text.replace(/\x1b\[[0-9;]*m/g, '');
+            const now = new Date();
+            const timeStr = `[${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}] `;
+
+            const span = document.createElement('span');
+            span.textContent = timeStr + cleanText + '\n';
+
+            if (customClass !== "") {
+                span.className = customClass;
+            } else {
+                if (cleanText.includes("E ")) span.className = "log-error";
+                else if (cleanText.includes("W ")) span.className = "log-warn";
+                else if (cleanText.includes("I ")) span.className = "log-info";
+            }
+
+            terminal.appendChild(span);
+
+            if (terminal.childNodes.length > MAX_LOG_LINES) {
+                terminal.removeChild(terminal.firstChild);
+            }
+
+            if (autoScrollToggle.checked) {
+                terminal.scrollTop = terminal.scrollHeight;
+            }
+        }
+
+        function clearTerminal() {
+            terminal.innerHTML = '';
+            appendLog(">>> TERMINAL CLEARED <<<", "log-sys");
+        }
+
+        // --- SYSTEM COMMANDS ---
+        function getSysInfo() {
+            appendLog(">>> FETCHING SYSTEM INFO... <<<", "log-sys");
+            fetch('/debug/sysinfo')
+                .then(r => r.text())
+                .then(d => appendLog(d, "log-info"))
+                .catch(e => appendLog(">>> ERROR FETCHING INFO <<<", "log-error"));
+        }
+
+        function rebootDevice() {
+            if (confirm("Reboot ESP32? (Trang sẽ tự động kết nối lại)")) {
+                appendLog(">>> REBOOTING INTO MAINTENANCE MODE... <<<", "log-warn");
+                fetch('/debug/reboot', { method: 'POST' });
+            }
+        }
+
+        function startOTA() {
+            const file = document.getElementById('otafile').files[0];
+            if (!file) return alert("Select .bin file!");
+
+            const prog = document.getElementById('ota-progress');
+            const stat = document.getElementById('ota-status');
+            prog.style.display = 'inline-block';
+            appendLog(">>> STARTING OTA... DO NOT DISCONNECT <<<", "log-warn");
+
+            const xhr = new XMLHttpRequest();
+            xhr.open("POST", "/debug/update", true);
+            xhr.upload.onprogress = (e) => {
+                if (e.lengthComputable) {
+                    let p = Math.round((e.loaded / e.total) * 100);
+                    prog.value = p;
+                    stat.textContent = p + "%";
+                }
+            };
+            xhr.onload = () => {
+                if (xhr.status === 200) appendLog(">>> OTA SUCCESS! REBOOTING... <<<", "log-info");
+                else appendLog(">>> OTA FAILED! <<<", "log-error");
+            };
+            xhr.send(file);
+        }
+
+        window.onload = initWebSocket;
+    </script>
+</body>
+
+</html>
