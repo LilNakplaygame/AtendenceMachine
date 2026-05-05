@@ -30,6 +30,8 @@
 static const char *TAG = "HTTP_SERVER";
 httpd_handle_t s_server = NULL;
 
+volatile bool s_is_debugging = false;
+
 extern const uint8_t wifi_manager_html_start[] asm("_binary_wifi_manager_html_start");
 extern const uint8_t wifi_manager_html_end[] asm("_binary_wifi_manager_html_end");
 extern const uint8_t members_html_start[] asm("_binary_members_html_start");
@@ -47,9 +49,6 @@ extern const uint8_t common_js_end[] asm("_binary_common_js_end");
 
 static uint32_t s_active_ip = 0;
 static int64_t s_active_ts = 0;
-
-int current_enroll_status = 0; // 0: Idle, 1: Enrolling, 2: Success, 3: Failed
-char async_message[64] = {0};
 
 static bool is_operator_allowed(httpd_req_t *req)
 {
@@ -461,6 +460,26 @@ static esp_err_t members_add_handler(httpd_req_t *req)
         return send_json_status(req, false, "missing_id");
     }
 
+    // =================================================================
+    // BƯỚC 5.5: KIỂM TRA TRÙNG LẶP ID TRƯỚC KHI LƯU VÀO THẺ NHỚ
+    // =================================================================
+    User_Sheet_Object_t check_duplicate;
+    memset(&check_duplicate, 0, sizeof(User_Sheet_Object_t));
+
+    // Copy ID cần kiểm tra vào struct tạm
+    strlcpy(check_duplicate.user_id, new_user.user_id, sizeof(check_duplicate.user_id));
+    check_duplicate.finger_uid = 0xFFFF; // Đặt về mặc định để Sheet_Search không bị nhiễu vân tay
+
+    // Nếu Sheet_Search trả về ESP_OK -> Đã có người dùng này trong hệ thống
+    if (Sheet_Search(&check_duplicate) == ESP_OK)
+    {
+        ESP_LOGW("HTTP_SERVER", "Tu choi tao moi: User ID %s da ton tai!", new_user.user_id);
+
+        // Trả về JSON báo lỗi "id_exists" cho Web xử lý hiển thị
+        return send_json_status(req, false, "id_exists");
+    }
+    // =================================================================
+
     // 6. Gán giá trị mặc định cho Vân tay và Thẻ RFID
     new_user.finger_uid = 0xFFFF; // 0xFFFF thường mang ý nghĩa là chưa đăng ký vân tay
     memset(new_user.card_uid, 0, sizeof(new_user.card_uid));
@@ -470,12 +489,12 @@ static esp_err_t members_add_handler(httpd_req_t *req)
 
     if (err == ESP_OK)
     {
-        ESP_LOGI(TAG, "Saved new member to SD Card successfully: %s", new_user.user_id);
+        ESP_LOGI("HTTP_SERVER", "Saved new member to SD Card successfully: %s", new_user.user_id);
         return send_json_status(req, true, NULL);
     }
     else
     {
-        ESP_LOGE(TAG, "Failed to enroll user to SD card");
+        ESP_LOGE("HTTP_SERVER", "Failed to enroll user to SD card");
         return send_json_status(req, false, "sd_card_error");
     }
 }
@@ -785,16 +804,20 @@ static esp_err_t deep_sleep_handler(httpd_req_t *req)
 
 static esp_err_t enroll_status_handler(httpd_req_t *req)
 {
-    set_no_cache(req); // Rất quan trọng với hàm Polling
+    set_no_cache(req);
     httpd_resp_set_type(req, "application/json");
 
-    char response[128];
-    snprintf(response, sizeof(response), "{\"status\":%d, \"msg\":\"%s\"}", current_enroll_status, async_message);
+    char msg_buf[64] = {0};
 
-    if (current_enroll_status == 2 || current_enroll_status == 3)
-    {
-        current_enroll_status = 0;
-    }
+    // Gọi API từ app.c để lấy trạng thái và tin nhắn một cách an toàn (đã qua Mutex)
+    int status = app_get_enroll_status(msg_buf, sizeof(msg_buf));
+
+    char response[128];
+    snprintf(response, sizeof(response), "{\"status\":%d, \"msg\":\"%s\"}", status, msg_buf);
+    app_reset_enroll_status();
+    // LƯU Ý: Ở code cũ bạn có logic reset status về 0 khi đọc xong 2 hoặc 3.
+    // Nếu Frontend của bạn yêu cầu phải reset về 0, bạn cần tạo thêm 1 hàm app_reset_enroll_status()
+    // bên file app.c để gọi ở đây. Nếu Frontend tự biết ngắt polling thì không cần.
 
     return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
 }
@@ -805,7 +828,7 @@ static esp_err_t members_enroll_handler(httpd_req_t *req)
         return ESP_OK;
 
     set_no_cache(req);
-    if (current_enroll_status == 1)
+    if (app_get_enroll_status(NULL, 0) == 1)
     {
         ESP_LOGW(TAG, "Từ chối Enroll: Cảm biến đang bận!");
         return send_json_status(req, false, "Hệ thống đang bận đăng ký cho người khác. Vui lòng chờ!");
@@ -906,44 +929,19 @@ static esp_err_t ping_handler(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"status\":\"ok\"}");
 }
 
-static esp_err_t check_auth(httpd_req_t *req)
-{
-    char *buf;
-    size_t buf_len;
-
-    buf_len = httpd_req_get_hdr_value_len(req, "Authorization") + 1;
-    if (buf_len > 1)
-    {
-        buf = malloc(buf_len);
-        if (httpd_req_get_hdr_value_str(req, "Authorization", buf, buf_len) == ESP_OK)
-        {
-
-            if (strcmp(buf, "Basic YWRtaW46MTIzNDU2") == 0)
-            {
-                free(buf);
-                return ESP_OK;
-            }
-        }
-        free(buf);
-    }
-
-    httpd_resp_set_status(req, "401 Unauthorized");
-    httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Secure Debug Area\"");
-    httpd_resp_send(req, "401 Unauthorized", HTTPD_RESP_USE_STRLEN);
-
-    return ESP_FAIL;
-}
-
 static esp_err_t debug_get_handler(httpd_req_t *req)
 {
-    // if (check_auth(req) != ESP_OK)
-    // {
-    //     return ESP_OK;
-    // }
+    // Bật NVS ngay khi có người vào trang Debug (Phòng ngừa Crash ESP32)
+    nvs_handle_t my_handle;
+    if (nvs_open("storage", NVS_READWRITE, &my_handle) == ESP_OK)
+    {
+        nvs_set_u8(my_handle, "web_mode", 1);
+        nvs_commit(my_handle);
+        nvs_close(my_handle);
+    }
+
     const size_t debug_html_size = (debug_html_end - debug_html_start);
-
     httpd_resp_set_type(req, "text/html");
-
     httpd_resp_send(req, (const char *)debug_html_start, debug_html_size);
     return ESP_OK;
 }
@@ -952,15 +950,11 @@ static esp_err_t ws_handler(httpd_req_t *req)
 {
     if (req->method == HTTP_GET)
     {
-        // if (check_auth(req) != ESP_OK)
-        // {
-        //     ESP_LOGW("WS", "Từ chối kết nối WS do sai/thiếu mật khẩu!");
-        //     return ESP_OK;
-        // }
         ESP_LOGI("WEB_CONSOLE", "Trình duyệt đã kết nối vào Terminal!");
         web_portal_kick();
         return ESP_OK;
     }
+
     httpd_ws_frame_t ws_pkt;
     uint8_t buf[64] = {0};
     memset(&ws_pkt, 0, sizeof(httpd_ws_frame_t));
@@ -979,7 +973,7 @@ static esp_err_t ws_handler(httpd_req_t *req)
         buf[ws_pkt.len] = '\0';
         if (strcmp((char *)buf, "ping") == 0)
         {
-            web_portal_kick();
+            web_portal_kick(); // Nhận được ping thì gia hạn 5 phút
         }
     }
     return ESP_OK;
@@ -1005,7 +999,7 @@ static esp_err_t ota_update_handler(httpd_req_t *req)
     ESP_LOGI(TAG, "Writing to partition subtype %d at offset 0x%x",
              update_partition->subtype, (unsigned int)update_partition->address);
 
-    const size_t BUF_SIZE = 1024;
+    const size_t BUF_SIZE = 8092;
     char *buf = (char *)malloc(BUF_SIZE);
     if (!buf)
     {
@@ -1246,7 +1240,9 @@ esp_err_t start_webserver(void)
         {"/ws", HTTP_GET, ws_handler, NULL, true},
         {"/debug/reboot", HTTP_POST, reboot_post_handler, NULL},
         {"/debug/sysinfo", HTTP_GET, sysinfo_get_handler, NULL},
-        {"/common.js", HTTP_GET, common_js_get_handler, NULL}};
+        {"/common.js", HTTP_GET, common_js_get_handler, NULL},
+        {"/logs_data", HTTP_GET, members_logs_data_handler, NULL},
+        {"/download_log", HTTP_GET, members_download_log_handler, NULL}};
 
     int num_uris = sizeof(uris) / sizeof(uris[0]);
     for (int i = 0; i < num_uris; i++)

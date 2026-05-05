@@ -1,6 +1,11 @@
 #ifndef APP_DEF_H
 #define APP_DEF_H
 
+#include <stdint.h> // Bắt buộc phải có thư viện này để dùng kiểu uint16_t
+
+// ==========================================
+// 1. CẤU HÌNH PHẦN CỨNG (HARDWARE PINS & CONFIGS)
+// ==========================================
 #define BUTTON_GPIO_NUM 4
 #define BUTTON_ACTIVE_LEVEL 0
 #define BUTTON_DEBOUNCE_MS 50
@@ -12,8 +17,27 @@
 #define AS608_BAUDRATE 115200
 
 #define PN532_SDA_GPIO_NUM 7
-#define PN532_SCL_GPIO_NUM 8
+#define PN532_SCL_GPIO_NUM 15
 #define PN532_RST_GPIO_NUM 5
 #define PN532_IRQ_GPIO_NUM 6
 
-#endif
+// ==========================================
+// 2. CÁC CẤU TRÚC DỮ LIỆU DÙNG CHUNG (CORE DATA STRUCTURES)
+// ==========================================
+
+// Phân loại nguồn quẹt điểm danh
+typedef enum
+{
+    RFID,
+    FINGER
+} attendance_type;
+
+// Gói dữ liệu điểm danh gửi từ Cảm biến -> Bộ xử lý trung tâm
+typedef struct
+{
+    attendance_type type; // Loại điểm danh (Thẻ hay Vân tay)
+    char card_uid[21];    // Mã thẻ từ (nếu có)
+    uint16_t finger_id;   // Mã ID vân tay (nếu có)
+} attendance_event_t;
+
+#endif // APP_DEF_H

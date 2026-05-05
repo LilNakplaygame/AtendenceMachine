@@ -56,6 +56,17 @@ esp_err_t SDcard_Init()
         ESP_LOGI(TAG, "SD card mounted at %s\n", SD_path);
     }
     sdmmc_card_print_info(stdout, card);
+    const char *sheets_dir = "/sdcard/sheets";
+    struct stat st = {0};
+    if (stat(sheets_dir, &st) == -1)
+    {
+        ESP_LOGI(TAG, "Creating directory: %s", sheets_dir);
+        if (mkdir(sheets_dir, 0755) != 0)
+        {
+            ESP_LOGE(TAG, "Failed to create directory %s. Error: %s", sheets_dir, strerror(errno));
+            // Không trả về lỗi ở đây để các chức năng khác vẫn có thể chạy
+        }
+    }
     return err;
 }
 

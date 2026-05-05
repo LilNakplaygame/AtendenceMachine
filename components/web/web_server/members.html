@@ -627,7 +627,7 @@
             const tbody = document.getElementById("logTableBody");
             tbody.innerHTML = "<tr><td colspan='4'>Fetching logs...</td></tr>";
             try {
-                const res = await fetch('/recent_logs');
+                const res = await fetch('/logs_data');
                 const logs = await res.json();
                 tbody.innerHTML = "";
                 logs.forEach(log => {
@@ -636,6 +636,7 @@
             } catch (e) { tbody.innerHTML = "<tr><td colspan='4' style='color:red;'>Failed to load logs.</td></tr>"; }
         }
         function downloadCSVLog() { showToast("Starting download..."); window.location.href = '/download_log'; }
+        window.addEventListener('load', loadMembersList);
     </script>
     <script src="/common.js"></script>
 </body>

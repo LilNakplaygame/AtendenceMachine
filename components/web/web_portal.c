@@ -12,6 +12,7 @@ static const char *TAG = "WEB_PORTAL";
 
 #define WEB_TIMEOUT_MINUTES 5
 #define WEB_TIMEOUT_US (WEB_TIMEOUT_MINUTES * 60ULL * 1000000ULL)
+#define IS_DEV_MODE 1
 
 static bool s_is_open = false;
 static esp_timer_handle_t s_timeout_timer = NULL;
@@ -44,9 +45,13 @@ static void stop_portal_internal(void)
 static void timeout_callback(void *arg)
 {
     if (!s_is_open)
-    {
         return;
-    }
+
+#if IS_DEV_MODE
+    ESP_LOGI(TAG, "[DEV_MODE] Bỏ qua Timeout, gia hạn thêm...");
+    esp_timer_start_once(s_timeout_timer, WEB_TIMEOUT_US); // Tự đá timer đếm lại
+    return;
+#endif
 
     ESP_LOGW(TAG, "Auto-off Timer expired (%d minutes). Closing Portal.", WEB_TIMEOUT_MINUTES);
     stop_portal_internal();

@@ -2,6 +2,7 @@
 #include "TFT.h"
 #include "app.h"
 #include "task_manager.h"
+#include "string.h"
 #include "sync_service.h"
 
 #define CHUNK_SIZE MAX_SPI_CHUNK_SIZE / 2 // Đảm bảo phù hơp vói dung lượng bus
@@ -456,11 +457,6 @@ void TFT_ShowGIFfromEEPROM(GIF_name name)
     {
         for (int j = 0; j < HEIGHT / CHUNK_HEIGHT; j++)
         {
-            if (has_new_request())
-            {
-                interrupt = true;
-                return;
-            }
             W25Q_read(infor.addr + j * CHUNK_SIZE, (uint8_t *)image[0], CHUNK_SIZE);
             TFT_DrawImage(0, j * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[0]);
             offset += 2 * CHUNK_SIZE;

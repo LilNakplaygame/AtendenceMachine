@@ -184,12 +184,6 @@
             }
         }, 60000); // Bắn ping mỗi 60 giây
 
-        // --- BẮT SỰ KIỆN ĐÓNG TAB (Mật thư ngầm) ---
-        window.addEventListener('beforeunload', function () {
-            // Khi đóng tab, vẫn gửi lệnh khóa ngầm để ESP32 ghi NVS = 0 và tắt Web
-            navigator.sendBeacon('/api/lock');
-        });
-
         // --- WEBSOCKET HANDLING ---
         function initWebSocket() {
             websocket = new WebSocket(wsUrl);

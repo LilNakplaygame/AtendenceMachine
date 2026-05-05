@@ -7,11 +7,11 @@
 #include "Sheet.h"
 #include "cJSON.h"
 #include "SDcard.h"
+#include <errno.h>
 
 const char *SERIAL_NUMBER = "AM000";
 static const char *TAG = "SHEET";
 
-// Đã đổi tên file lưu trữ từ "stu" (student) sang "usr" (user)
 static const char *USER_SHEET_PATH = "/sdcard/sheets/usr.bin";
 static const char *TEMP_USER_SHEET_PATH = "/sdcard/sheets/usr_t.bin";
 static const char *NEW_ACTION_SHEET_PATH = "/sdcard/sheets/new.bin";
@@ -227,25 +227,32 @@ esp_err_t Sheet_LogCheckIn(Log_Sheet_Object_t *log_entry)
 
 esp_err_t Sheet_LogCSV(const log_msg_t *log_entry)
 {
-    SDcard_RotateLogIfNeeded("/sdcard/attendance_log.csv", "/sdcard/attendance_log_old.csv", 5242880);
+    const char *LOG_FILE_PATH = "/sdcard/attendance_log.csv";
+
     SDCard_Lock();
-    FILE *f = fopen("/sdcard/attendance_log.csv", "a");
+
+    // Mở file chế độ "a" (Tự động nối tiếp, tự động tạo mới nếu chưa có)
+    FILE *f = fopen(LOG_FILE_PATH, "a");
 
     if (f == NULL)
     {
-        f = fopen("/sdcard/attendance_log.csv", "w");
-        if (f)
-        {
-            fprintf(f, "\xEF\xBB\xBF"); // BOM cho Excel
-            fprintf(f, "Time,User ID,Full Name,Department\n");
-        }
-        else
-        {
-            SDcard_Unlock();
-            return ESP_FAIL;
-        }
+        ESP_LOGE("SHEET", "Lỗi mở file thẻ SD. errno: %d (%s)", errno, strerror(errno));
+        SDcard_Unlock();
+        return ESP_FAIL;
     }
 
+    // Đưa con trỏ đọc về cuối file để kiểm tra kích thước
+    fseek(f, 0, SEEK_END);
+
+    // NẾU FILE TRỐNG RỖNG (= 0 bytes) -> CHẮC CHẮN LÀ FILE MỚI TẠO!
+    if (ftell(f) == 0)
+    {
+        // Ghi chữ ký BOM và Dòng tiêu đề ngay lập tức
+        fprintf(f, "\xEF\xBB\xBF");
+        fprintf(f, "Time,User ID,Full Name,Department\n");
+    }
+
+    // Ghi dữ liệu điểm danh thực tế
     fprintf(f, "%s,%s,%s,%s\n",
             log_entry->time_str,
             log_entry->user_data.user_id,
