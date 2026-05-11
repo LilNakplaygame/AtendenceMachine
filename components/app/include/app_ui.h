@@ -5,12 +5,34 @@
 #include <stdbool.h>
 #include "bsp_data_spi_bus.h" // Chứa định nghĩa IMAGE và GIF_name
 
+typedef enum
+{
+    UI_EVT_BOOTING,            // Màn hình khởi động hệ thống
+    UI_EVT_IDLE,               // Trạng thái chờ: Hiện đồng hồ
+    UI_EVT_SLEEP,              // Trạng thái ngủ: Tắt màn hình
+    UI_EVT_ACCESS_GRANTED,     // Điểm danh đúng
+    UI_EVT_ACCESS_DENIED,      // Điểm danh sai/Lạ
+    UI_EVT_ENROLL_START,       // Bắt đầu thêm người
+    UI_EVT_ENROLL_STEP_1,      // Hướng dẫn đặt tay 1
+    UI_EVT_ENROLL_STEP_REMOVE, // Hướng dẫn nhấc tay
+    UI_EVT_ENROLL_STEP_2,      // Hướng dẫn đặt tay 2
+    UI_EVT_ENROLL_CARD,        // Hướng dẫn quẹt thẻ
+    UI_EVT_ENROLL_PROCESSING,  // Đang xử lý (Chờ AS608 ghép vân tay)
+    UI_EVT_ENROLL_SUCCESS,     // Thêm thành công
+    UI_EVT_ENROLL_FAIL,        // Thêm thất bại
+    UI_EVT_WEB_ON,             // Bật Web Server
+    UI_EVT_WEB_OFF             // Tắt Web Server
+} ui_event_t;
+typedef struct
+{
+    ui_event_t event;
+    char user_id[16];
+    char user_name[32];
+    char msg[32];
+} ui_cmd_t;
+
 void app_ui_init(void);
 
-// Hàm vẽ giao diện bằng code (Ngày thường)
-void app_screen_show_normal(IMAGE status, const char *user_name, const char *user_id, const char *msg);
-
-// Hàm hiển thị GIF sự kiện (Ngày lễ)
-void app_screen_show_event(IMAGE status, GIF_name gif_name, const char *user_name, const char *user_id, const char *msg);
+void app_ui_send_event(ui_event_t event, const char *user_name, const char *user_id, const char *msg);
 
 #endif // APP_UI_H

@@ -2,7 +2,7 @@
 #define APP_DEF_H
 
 #include <stdint.h> // Bắt buộc phải có thư viện này để dùng kiểu uint16_t
-
+#include <stdbool.h>
 // ==========================================
 // 1. CẤU HÌNH PHẦN CỨNG (HARDWARE PINS & CONFIGS)
 // ==========================================
@@ -38,6 +38,29 @@ typedef struct
     attendance_type type; // Loại điểm danh (Thẻ hay Vân tay)
     char card_uid[21];    // Mã thẻ từ (nếu có)
     uint16_t finger_id;   // Mã ID vân tay (nếu có)
+    uint64_t scan_uptime_us;
 } attendance_event_t;
+
+typedef struct __attribute__((packed))
+{
+    int64_t birthday;
+    uint16_t finger_uid;
+    bool is_male;
+
+    char user_id[16];
+    char card_uid[16];
+    char department[16];
+    char name[64];
+
+} User_Sheet_Object_t;
+
+typedef struct
+{
+    bool is_cmd_sync_offline;
+    User_Sheet_Object_t user_data;
+    char time_str[32];
+    uint64_t scan_uptime_us;
+    bool is_time_synced;
+} log_msg_t;
 
 #endif // APP_DEF_H

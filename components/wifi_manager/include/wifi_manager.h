@@ -29,8 +29,8 @@ extern "C"
      * @param len Độ dài của buffer
      * @return ESP_OK nếu thành công
      */
-    esp_err_t wifi_manager_scan(char *json_buf, size_t len);
-
+    esp_err_t wifi_manager_trigger_scan(void);
+    char *wifi_manager_get_results(void);
     /**
      * @brief Lấy SSID đang kết nối
      */

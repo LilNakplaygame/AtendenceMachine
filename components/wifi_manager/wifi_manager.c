@@ -47,11 +47,28 @@ static const char *TAG = "WIFI_MGR";
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT BIT1
 
+typedef enum
+{
+    WIFI_SCAN_IDLE,
+    WIFI_SCAN_RUNNING,
+    WIFI_SCAN_DONE
+} wifi_scan_status_t;
+
+typedef enum
+{
+    WIFI_CONN_IDLE,
+    WIFI_CONN_CONNECTING
+} wifi_conn_status_t;
+
 static EventGroupHandle_t s_wifi_event_group;
 static esp_netif_t *s_netif_sta = NULL;
 static int s_retry_num = 0;
 static int s_wifi_user_count = 0;
 static SemaphoreHandle_t s_wifi_mutex = NULL;
+static wifi_scan_status_t s_scan_status = WIFI_SCAN_IDLE;
+static wifi_conn_status_t s_conn_status = WIFI_CONN_IDLE;
+static char *s_scan_result_json = NULL;
+static wifi_config_t s_temp_wifi_config = {0};
 
 /* --- Ping Callback --- */
 static void test_on_ping_success(esp_ping_handle_t hdl, void *args)
@@ -195,88 +212,160 @@ void wifi_manager_init(void)
     WIFI_LOGI("WiFi Manager Initialized");
 }
 
-esp_err_t wifi_manager_connect_new(const char *ssid, const char *password)
+static void wifi_connect_task(void *pvParameters)
 {
-    wifi_config_t wifi_config = {0};
-    strlcpy((char *)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid));
-    if (password)
-    {
-        strlcpy((char *)wifi_config.sta.password, password, sizeof(wifi_config.sta.password));
-    }
-    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    // BƯỚC 1: ĐỢI 2 GIÂY ĐỂ WEB SERVER TRẢ LỜI 200 OK VỀ CHO ĐIỆN THOẠI
+    vTaskDelay(pdMS_TO_TICKS(2000));
 
-    WIFI_LOGI("Attempting to connect to new SSID: %s", ssid);
+    WIFI_LOGI("WiFi Connect Task: Bắt đầu chuyển mạng...");
 
+    // BƯỚC 2: BÂY GIỜ MỚI ĐƯỢC NGẮT MẠNG CŨ VÀ CÀI MẠNG MỚI
     esp_wifi_disconnect();
-    s_retry_num = 0;
     xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
 
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
+    // Cài vào RAM trước để thử nghiệm
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_wifi_set_config(WIFI_IF_STA, &s_temp_wifi_config);
     esp_wifi_connect();
 
+    // BƯỚC 3: Chờ 15s xem có IP không
     EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
                                            WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
                                            pdFALSE, pdFALSE,
-                                           pdMS_TO_TICKS(10000));
+                                           pdMS_TO_TICKS(15000));
 
     if (bits & WIFI_CONNECTED_BIT)
     {
-        WIFI_LOGI("Connected to %s! Saving to NVS...", ssid);
+        WIFI_LOGI("Kết nối THÀNH CÔNG! Đang lưu vào Flash...");
         esp_wifi_set_storage(WIFI_STORAGE_FLASH);
-        esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
-        esp_wifi_set_storage(WIFI_STORAGE_RAM);
-        return ESP_OK;
-    }
-
-    WIFI_LOGE("Failed to connect to %s", ssid);
-    return ESP_FAIL;
-}
-
-esp_err_t wifi_manager_scan(char *json_buf, size_t len)
-{
-    WIFI_LOGI("Starting WiFi Scan...");
-    wifi_scan_config_t scan_config = {.show_hidden = true, .scan_type = WIFI_SCAN_TYPE_ACTIVE};
-
-    esp_err_t ret = esp_wifi_scan_start(&scan_config, true);
-    if (ret != ESP_OK)
-        return ret;
-
-    uint16_t ap_count = 0;
-    esp_wifi_scan_get_ap_num(&ap_count);
-    WIFI_LOGI("Scan done. Found %d APs", ap_count);
-
-    if (ap_count > 10)
-        ap_count = 10;
-    wifi_ap_record_t *ap_list = (wifi_ap_record_t *)malloc(sizeof(wifi_ap_record_t) * ap_count);
-
-    if (!ap_list)
-        return ESP_ERR_NO_MEM;
-
-    ESP_ERROR_CHECK(esp_wifi_scan_get_ap_records(&ap_count, ap_list));
-
-    cJSON *root = cJSON_CreateObject();
-    cJSON *ssid_array = cJSON_CreateArray();
-    cJSON_AddItemToObject(root, "SSID", ssid_array);
-
-    for (int i = 0; i < ap_count; i++)
-    {
-        cJSON_AddItemToArray(ssid_array, cJSON_CreateString((char *)ap_list[i].ssid));
-    }
-
-    char *json_str = cJSON_PrintUnformatted(root);
-    if (json_str)
-    {
-        strlcpy(json_buf, json_str, len);
-        free(json_str);
+        esp_wifi_set_config(WIFI_IF_STA, &s_temp_wifi_config);
     }
     else
     {
-        ret = ESP_FAIL;
+        WIFI_LOGE("Kết nối THẤT BẠI!");
+        // Tuyệt đối không gọi esp_wifi_connect() ở đây nữa để tránh infinite loop.
+        // Hãy để OS tự quyết định hoặc chờ người dùng cấu hình lại.
     }
 
-    cJSON_Delete(root);
-    free(ap_list);
-    return ret;
+    // BƯỚC 4: MỞ KHOÁ VÀ TỰ SÁT
+    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
+    s_conn_status = WIFI_CONN_IDLE;
+    xSemaphoreGive(s_wifi_mutex);
+
+    WIFI_LOGI("WiFi Connect Task: Xong nhiệm vụ.");
+    vTaskDelete(NULL);
+}
+
+// 2. API NHẬN LỆNH TỪ WEB (Chỉ nhận lệnh rồi chuồn)
+esp_err_t wifi_manager_connect_new(const char *ssid, const char *password)
+{
+    if (s_wifi_mutex == NULL)
+        s_wifi_mutex = xSemaphoreCreateMutex();
+
+    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
+    if (s_conn_status == WIFI_CONN_CONNECTING)
+    {
+        xSemaphoreGive(s_wifi_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_conn_status = WIFI_CONN_CONNECTING;
+    xSemaphoreGive(s_wifi_mutex);
+
+    // Lưu vào biến tạm
+    memset(&s_temp_wifi_config, 0, sizeof(wifi_config_t));
+    strlcpy((char *)s_temp_wifi_config.sta.ssid, ssid, sizeof(s_temp_wifi_config.sta.ssid));
+    if (password)
+    {
+        strlcpy((char *)s_temp_wifi_config.sta.password, password, sizeof(s_temp_wifi_config.sta.password));
+    }
+    s_temp_wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+
+    // QUAN TRỌNG: KHÔNG ĐƯỢC GỌI esp_wifi_disconnect() Ở ĐÂY NỮA!
+    // Ném hết việc nặng cho Task ngầm, hàm này trả về ESP_OK ngay lập tức.
+    xTaskCreatePinnedToCore(wifi_connect_task, "wifi_conn", 4096, NULL, 4, NULL, 0);
+
+    return ESP_OK;
+}
+
+static void wifi_scan_task(void *pvParameters)
+{
+    WIFI_LOGI("WiFi Scan Task: Starting...");
+
+    wifi_scan_config_t scan_config = {
+        .show_hidden = true,
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE};
+
+    // 1. Bắt đầu quét (Hàm này block task này nhưng không block Web Server)
+    esp_wifi_scan_start(&scan_config, true);
+
+    uint16_t ap_count = 0;
+    esp_wifi_scan_get_ap_num(&ap_count);
+    if (ap_count > 15)
+        ap_count = 15; // Giới hạn số lượng để tiết kiệm RAM
+
+    wifi_ap_record_t *ap_list = (wifi_ap_record_t *)malloc(sizeof(wifi_ap_record_t) * ap_count);
+    if (ap_list)
+    {
+        esp_wifi_scan_get_ap_records(&ap_count, ap_list);
+
+        cJSON *root = cJSON_CreateObject();
+        cJSON *ssid_array = cJSON_CreateArray();
+        cJSON_AddItemToObject(root, "SSID", ssid_array);
+
+        for (int i = 0; i < ap_count; i++)
+        {
+            if (strlen((char *)ap_list[i].ssid) > 0)
+            {
+                cJSON_AddItemToArray(ssid_array, cJSON_CreateString((char *)ap_list[i].ssid));
+            }
+        }
+
+        // 2. Cập nhật dữ liệu vào buffer dùng chung (có Mutex bảo vệ)
+        xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
+        if (s_scan_result_json)
+            free(s_scan_result_json);
+        s_scan_result_json = cJSON_PrintUnformatted(root);
+        s_scan_status = WIFI_SCAN_DONE;
+        xSemaphoreGive(s_wifi_mutex);
+
+        cJSON_Delete(root);
+        free(ap_list);
+    }
+
+    WIFI_LOGI("WiFi Scan Task: Finished");
+    vTaskDelete(NULL);
+}
+
+// Hàm kích hoạt quét (Dùng cho Handler /scan)
+esp_err_t wifi_manager_trigger_scan(void)
+{
+    if (s_wifi_mutex == NULL)
+        s_wifi_mutex = xSemaphoreCreateMutex();
+
+    // KHOÁ MUTEX LẠI TRƯỚC KHI KIỂM TRA
+    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
+    if (s_scan_status == WIFI_SCAN_RUNNING)
+    {
+        xSemaphoreGive(s_wifi_mutex); // Nhớ mở khoá trước khi return
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_scan_status = WIFI_SCAN_RUNNING;
+    xSemaphoreGive(s_wifi_mutex); // Mở khoá ra
+
+    xTaskCreatePinnedToCore(wifi_scan_task, "wifi_scan", 4096, NULL, 3, NULL, 0);
+    return ESP_OK;
+}
+// Hàm lấy kết quả (Dùng cho Handler /scan_results)
+char *wifi_manager_get_results(void)
+{
+    char *out = NULL;
+    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
+    if (s_scan_status == WIFI_SCAN_DONE && s_scan_result_json)
+    {
+        out = strdup(s_scan_result_json); // Copy ra một bản để gửi
+    }
+    xSemaphoreGive(s_wifi_mutex);
+    return out;
 }
 
 void wifi_manager_get_ssid(char *buf, size_t len)

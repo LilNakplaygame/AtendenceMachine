@@ -30,7 +30,8 @@
         <div class="content">
             <div class="card-grid">
                 <div class="card-wifi">
-                    <form action="/wifi_manager/cfgwifi" method="POST" class="form-wifi" id="wifiForm">
+                    <!-- BỎ ACTION và METHOD đi, ta dùng JS để bắt sự kiện -->
+                    <form class="form-wifi" id="wifiForm">
                         <label for="ssid">SSID:</label>
                         <select id="ssid" name="ssid"></select>
                         <p><a id="btn-scan" href="javascript:void(0)">Scan</a></p>
@@ -38,12 +39,10 @@
                         <label for="pass">Password:</label>
                         <input type="text" id="pass" name="pass" autocomplete="current-password" />
 
-                        <!-- bỏ phần IP Address -->
+                        <label>Status:</label>
+                        <label id="connected" style="font-weight: bold; color: #034078;">Checking...</label>
 
-                        <label>Connected:</label>
-                        <label id="connected"></label>
-
-                        <input type="submit" value="Submit" />
+                        <input type="submit" value="Connect" />
                     </form>
                 </div>
             </div>
@@ -51,75 +50,158 @@
     </section>
 
     <script>
-        // ------ helpers ------
+        // ------ Helpers ------
         const showLoader = (v = true) => {
             const el = document.getElementById('loader');
-            if (!el) return;
-            el.style.display = v ? 'flex' : 'none';
+            if (el) el.style.display = v ? 'flex' : 'none';
         };
-
         const clearChildren = (el) => {
             while (el.firstChild) el.removeChild(el.firstChild);
         };
 
-        // ------ tải trạng thái SSID đang kết nối ------
-        function getConnectedSSID() {
-            showLoader(true);
-            const xhttp = new XMLHttpRequest();
-            xhttp.onreadystatechange = function () {
-                if (xhttp.readyState === 4) {
-                    if (xhttp.status === 200) {
-                        // backend nên trả chuỗi: "ConnectedSSID" hoặc "Not Connected"
-                        document.getElementById('connected').textContent = xhttp.responseText || '';
-                    }
-                    showLoader(false);
+        // ------ Lấy SSID hiện tại ------
+        async function getConnectedSSID() {
+            try {
+                const response = await fetch('/wifi_manager/getSsid');
+                if (response.ok) {
+                    const text = await response.text();
+                    document.getElementById('connected').textContent = text;
                 }
-            };
-            xhttp.open('GET', '/wifi_manager/getSsid', true); // đổi endpoint: /getSsid
-            xhttp.send();
+            } catch (error) {
+                console.error('Lỗi lấy SSID', error);
+            }
         }
 
-        // ------ quét SSID và đổ vào <select> ------
-        function scan_handler() {
+        // ------ Quét mạng Wi-Fi ------
+        // ------ Quét mạng Wi-Fi (Đã nâng cấp dùng Polling) ------
+        async function scan_handler() {
             showLoader(true);
-            const xhttp = new XMLHttpRequest();
-            xhttp.onreadystatechange = function () {
-                if (xhttp.readyState === 4) {
-                    if (xhttp.status === 200) {
+            const sel = document.getElementById('ssid');
+
+            // Đổi text để người dùng biết máy đang rà sóng
+            clearChildren(sel);
+            const phWait = document.createElement('option');
+            phWait.value = '';
+            phWait.textContent = 'Scanning... Please wait (~3s)';
+            sel.appendChild(phWait);
+
+            try {
+                // 1. Gửi lệnh kích hoạt quét ngầm
+                const response = await fetch('/wifi_manager/scan');
+                const statusData = await response.json();
+
+                if (statusData.status === "started" || statusData.status === "busy") {
+
+                    // 2. Bắt đầu vòng lặp hỏi thăm xem quét xong chưa (Polling)
+                    let attempts = 0;
+                    const scanInterval = setInterval(async () => {
+                        attempts++;
                         try {
-                            const obj = JSON.parse(xhttp.responseText); // { SSID: [...] }
-                            const sel = document.getElementById('ssid');
-                            clearChildren(sel);
+                            const res = await fetch('/wifi_manager/scan_results');
+                            const data = await res.json();
 
-                            // thêm placeholder
-                            const ph = document.createElement('option');
-                            ph.value = '';
-                            ph.textContent = '-- chọn mạng Wi-Fi --';
-                            sel.appendChild(ph);
+                            // Nếu ESP32 trả về danh sách SSID -> Đã quét xong!
+                            if (data.SSID) {
+                                clearInterval(scanInterval); // Dừng hỏi thăm
+                                clearChildren(sel);
 
-                            const unique = Array.from(new Set((obj.SSID || []).filter(s => !!s)));
-                            unique.sort((a, b) => a.localeCompare(b));
+                                const ph = document.createElement('option');
+                                ph.value = '';
+                                ph.textContent = '-- Choose Wi-Fi --';
+                                sel.appendChild(ph);
 
-                            unique.forEach(name => {
-                                const opt = document.createElement('option');
-                                opt.value = name;
-                                opt.textContent = name;
-                                sel.appendChild(opt);
-                            });
+                                // Lọc trùng và sắp xếp
+                                const unique = Array.from(new Set((data.SSID || []).filter(s => !!s)));
+                                unique.sort((a, b) => a.localeCompare(b));
+
+                                unique.forEach(name => {
+                                    const opt = document.createElement('option');
+                                    opt.value = name;
+                                    opt.textContent = name;
+                                    sel.appendChild(opt);
+                                });
+
+                                showLoader(false);
+                            }
                         } catch (e) {
-                            console.error('Parse /scan JSON error:', e);
+                            console.log("Waiting for scan results...");
                         }
-                    }
-                    showLoader(false);
+
+                        // Timeout nếu quá 10 lần (20 giây) không thấy kết quả
+                        if (attempts > 10) {
+                            clearInterval(scanInterval);
+                            alert("Scan timeout! Please try again.");
+                            showLoader(false);
+                        }
+                    }, 2000); // Mỗi 2 giây hỏi 1 lần
                 }
-            };
-            xhttp.open('GET', '/wifi_manager/scan', true);
-            xhttp.send();
+            } catch (error) {
+                alert("Cannot trigger scan! Check connection.");
+                showLoader(false);
+            }
         }
-        document.getElementById('btn-scan').addEventListener('click', scan_handler);
-        window.addEventListener('load', () => {
-            getConnectedSSID();
+
+        // ------ Gửi cấu hình và Chờ kết nối (Polling) ------
+        // ------ Gửi cấu hình và Chờ kết nối (Fire & Forget) ------
+        document.getElementById('wifiForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const ssid = document.getElementById('ssid').value;
+            const pass = document.getElementById('pass').value;
+
+            if (!ssid) {
+                alert("Vui lòng chọn mạng Wi-Fi!"); return;
+            }
+
+            showLoader(true);
+
+            // Ép fetch chỉ được đợi 3 giây (tránh lỗi ngắt mạng đột ngột)
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 3000);
+
+            try {
+                const response = await fetch('/wifi_manager/cfgwifi', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: `ssid=${encodeURIComponent(ssid)}&pass=${encodeURIComponent(pass)}`,
+                    signal: controller.signal
+                });
+
+                clearTimeout(timeoutId);
+
+                if (response.ok) {
+                    handleRedirect(ssid);
+                }
+            } catch (error) {
+                // Fetch bị đứt do ESP32 cắt cầu dao Wi-Fi
+                clearTimeout(timeoutId);
+                handleRedirect(ssid);
+            }
         });
+
+        function handleRedirect(ssid) {
+            showLoader(false);
+            // 1. Thông báo cho người dùng
+            alert(`Đã nhận lệnh! ESP32 đang chuyển sang mạng: ${ssid}\n\nĐang chuyển hướng sang trang quản lý...`);
+
+            // 2. Thay đổi giao diện thành trang chờ (Chống người dùng bấm bậy)
+            document.querySelector('.card-wifi').innerHTML = `
+        <div style="text-align: center; padding: 20px;">
+            <h2 style="color: #28a745;">🚀 Đang hòa mạng nhà bạn...</h2>
+            <p>Vui lòng kết nối điện thoại vào Wi-Fi <b>${ssid}</b></p>
+            <p>Trình duyệt sẽ tự động chuyển hướng sau vài giây.</p>
+            <p>Nếu không tự chuyển, hãy truy cập: <br><a href="http://maychamcong.local" style="font-size: 20px; font-weight: bold;">http://maychamcong.local</a></p>
+        </div>
+    `;
+
+            // 3. Delay 8 giây để ESP32 kịp lấy IP và điện thoại kịp đổi mạng, sau đó mới đá sang mDNS
+            setTimeout(() => {
+                window.location.href = "http://maychamcong.local";
+            }, 8000);
+        }
+
+        // Bắt sự kiện lúc load
+        document.getElementById('btn-scan').addEventListener('click', scan_handler);
+        window.addEventListener('load', getConnectedSSID);
     </script>
     <script src="/common.js"></script>
 </body>

@@ -1,9 +1,6 @@
 #include <stdio.h>
 #include "TFT.h"
-#include "app.h"
-#include "task_manager.h"
 #include "string.h"
-#include "sync_service.h"
 
 #define CHUNK_SIZE MAX_SPI_CHUNK_SIZE / 2 // Đảm bảo phù hơp vói dung lượng bus
 #define CHUNK_WIDTH 320
@@ -268,29 +265,36 @@ esp_err_t TFT_Init()
 static void TFT_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_t color, uint16_t bgcolor)
 {
     uint32_t i, b, j;
+    uint32_t pixel_count = font.width * font.height;
+    
+    // Tạo 1 mảng buffer trong RAM (Dùng DMA để truyền SPI tốc độ cao)
+    uint8_t *char_buf = (uint8_t *)heap_caps_malloc(pixel_count * 2, MALLOC_CAP_DMA);
+    if (char_buf == NULL) return; // Hết RAM thì nghỉ vẽ
 
-    TFT_SetAddressWindow(x, y, x + font.width - 1, y + font.height - 1);
-
+    uint32_t idx = 0;
     for (i = 0; i < font.height; i++)
     {
         b = font.data[(ch - 32) * font.height + i];
         for (j = 0; j < font.width; j++)
         {
-            if ((b << j) & 0x8000)
-            {
-                uint8_t data[] = {color >> 8, color & 0xFF};
-                TFT_WriteData(data, sizeof(data));
-            }
-            else
-            {
-                uint8_t data[] = {bgcolor >> 8, bgcolor & 0xFF};
-                TFT_WriteData(data, sizeof(data));
+            if ((b << j) & 0x8000) {
+                char_buf[idx++] = color >> 8;
+                char_buf[idx++] = color & 0xFF;
+            } else {
+                char_buf[idx++] = bgcolor >> 8;
+                char_buf[idx++] = bgcolor & 0xFF;
             }
         }
     }
-}
 
-static void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor)
+    // Set khung và bắn nguyên 1 cục data qua SPI trong 1 nhịp duy nhất
+    TFT_SetAddressWindow(x, y, x + font.width - 1, y + font.height - 1);
+    TFT_WriteData(char_buf, idx);
+    
+    // Nhớ giải phóng RAM
+    free(char_buf);
+}
+void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor)
 {
     while (*str)
     {
@@ -303,8 +307,9 @@ static void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef fon
                 break;
             }
 
-            if (*str == ' ')
+           if (*str == ' ')
             {
+                x += font.width; // CHỈNH SỬA Ở ĐÂY: Phải nhích con trỏ x lên
                 str++;
                 continue;
             }
@@ -338,7 +343,7 @@ void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t 
     uint8_t pixel[] = {color >> 8, color & 0xFF};
     uint16_t line_size_bytes = w * sizeof(pixel);
 
-    uint8_t *line = malloc(line_size_bytes);
+    uint8_t *line = (uint8_t *)heap_caps_malloc(line_size_bytes, MALLOC_CAP_DMA);
     if (line == NULL)
     {
         return;
@@ -472,71 +477,4 @@ void TFT_ShutDown()
     vTaskDelay(pdMS_TO_TICKS(100));
     TFT_Sleep();
     vTaskDelay(pdMS_TO_TICKS(100));
-}
-
-void TFT_ShowUserInfo(const char *user_id, const char *user_name, const char *event_content)
-{
-    int32_t BACKGROUND = TFT_WHITE;
-    int32_t FONT_COLOR = TFT_BLACK;
-
-    // 1. Xóa nền màn hình
-    TFT_FillScreen(BACKGROUND);
-
-    // 2. Hiện thông điệp (Ví dụ: "Xin chao", "Thanh cong") - Chữ to, màu xanh
-    TFT_PrintCentered(20, event_content, Font_16x26, TFT_GREEN, BACKGROUND);
-
-    // 3. Hiện Tên người dùng (Ngay giữa màn hình, dễ nhìn nhất)
-    TFT_PrintCentered(60, user_name, Font_16x26, FONT_COLOR, BACKGROUND);
-
-    // 4. Hiện các thông tin phụ (ID)
-    uint16_t y_pos = 120;
-    uint16_t x_label = 20;
-    uint16_t x_value = 100;
-
-    // In User ID (Mã nhân viên / Mã số)
-    TFT_WriteString(x_label, y_pos, "ID:", Font_11x18, TFT_DARKGREY, BACKGROUND);
-    TFT_WriteString(x_value, y_pos, user_id, Font_11x18, FONT_COLOR, BACKGROUND);
-
-    // (Phòng ban department mình bỏ đi vì trong tft_cmd_t của bạn không có trường này.
-    // Nếu bạn muốn hiển thị lại, chỉ cần thêm department vào tft_cmd_t và truyền thêm vào hàm là xong).
-}
-
-void TFT_UpdateClockDisplay()
-{
-    char time_str[16];
-    char display_str[32];
-
-    // 1. Lấy giờ hệ thống hiện tại
-    time_t now;
-    time(&now);
-    struct tm timeinfo;
-    localtime_r(&now, &timeinfo);
-
-    // 2. Format giờ dạng "HH:MM" (Ví dụ: "14:30")
-    // Nếu muốn có cả giây thì dùng "%H:%M:%S"
-    strftime(time_str, sizeof(time_str), "%H:%M", &timeinfo);
-
-    // 3. Tọa độ đặt đồng hồ (Góc trên bên phải)
-    // Giả sử dùng Font_11x18, chuỗi dài nhất khoảng 9 ký tự ("23:59 (!)") -> tốn ~99 pixels
-    // Nên ta đặt x_pos lùi lại khoảng 100px so với mép phải (320 - 110 = 210)
-    uint16_t x_pos = 210;
-    uint16_t y_pos = 5;
-
-    // 4. Xóa vùng nền cũ để chống nhiễu chữ (Ghosting)
-    // Vẽ một hình chữ nhật màu trắng đè lên khu vực đồng hồ cũ
-    TFT_FillRectangle(x_pos, y_pos, 110, 20, TFT_WHITE);
-
-    // 5. Kiểm tra độ tin cậy của thời gian và in ra màn hình
-    if (sync_service_is_time_valid())
-    {
-        // Giờ Chuẩn: In bình thường, màu đen (hoặc xanh)
-        snprintf(display_str, sizeof(display_str), "%s", time_str);
-        TFT_WriteString(x_pos, y_pos, display_str, Font_11x18, TFT_BLACK, TFT_WHITE);
-    }
-    else
-    {
-        // Giờ Sai/Chưa Sync: Thêm dấu (!), in màu đỏ để cảnh báo
-        snprintf(display_str, sizeof(display_str), "%s (!)", time_str);
-        TFT_WriteString(x_pos, y_pos, display_str, Font_11x18, TFT_RED, TFT_WHITE);
-    }
 }

@@ -64,6 +64,7 @@ extern spi_device_handle_t TFT_SPI_PORT;
 #define TFT_YELLOW 0xFFE0
 #define TFT_WHITE 0xFFFF
 #define TFT_DARKGREY 0x7BEF
+#define TFT_ORANGE 0xFD20
 #define TFT_COLOR565(r, g, b) (((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3))
 
 // call before initializing any SPI devices
@@ -82,6 +83,7 @@ esp_err_t TFT_Init(void);
  */
 void TFT_Unsleep(void);
 
+void TFT_PrintCentered(uint16_t y, const char *text, FontDef font, uint16_t color, uint16_t bgcolor);
 /**
  * @brief Bật màn hình
  */
@@ -91,8 +93,17 @@ void TFT_Sleep(void);
  * @brief Phủ toàn bộ màn hình một màu.
  * @param[in] color màu để phủ màn hình.
  */
+void TFT_PrintCentered(uint16_t y, const char *text, FontDef font, uint16_t color, uint16_t bgcolor);
+
 void TFT_FillScreen(uint16_t color);
 
+void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);
+
+void TFT_DrawImage_Queue(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data);
+
+void TFT_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data);
+
+void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor);
 /**
  * @brief Hiển thị hình ảnh từ SD Card lên màn hình.
  * @param[in] name Tên của hình ảnh, được ánh xạ cho index của một mảng chứa đường dẫn đến file ảnh.
@@ -118,7 +129,4 @@ void TFT_ShutDown();
  * @param[in] student: con trỏ tới thông tin thành viên cần in.
  * @param[in] event_content: con trỏ tới vùng nhớ chứa nội dung của việc in (Enroll, Update,...)
  */
-void TFT_ShowUserInfo(const char *user_id, const char *user_name, const char *event_content);
-
-void TFT_UpdateClockDisplay();
 #endif

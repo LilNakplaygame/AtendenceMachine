@@ -11,7 +11,6 @@
         .actions p a {
             white-space: nowrap !important;
             padding: 10px 20px !important;
-            /* Thêm chút đệm 2 bên cho nút đẹp hơn */
         }
 
         .card-equal {
@@ -209,6 +208,22 @@
         .log-table-container {
             max-height: 400px;
             overflow-y: auto;
+            border: 1px solid #e0e0e0;
+            border-radius: 4px;
+        }
+
+        /* Dropdown chọn tháng */
+        .select-month {
+            padding: 10px;
+            border-radius: 4px;
+            border: 1px solid #034078;
+            font-size: 1rem;
+            color: #034078;
+            font-weight: bold;
+            background-color: #fff;
+            outline: none;
+            cursor: pointer;
+            min-width: 200px;
         }
     </style>
 </head>
@@ -282,6 +297,7 @@
         </div>
     </section>
 
+    <!-- MODAL ADD MEMBER -->
     <div id="addMemberModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeAddModal()"></div>
         <div class="modal-dialog">
@@ -308,6 +324,7 @@
         </div>
     </div>
 
+    <!-- MODAL EDIT MEMBER -->
     <div id="editMemberModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeEditModal()"></div>
         <div class="modal-dialog">
@@ -334,6 +351,7 @@
         </div>
     </div>
 
+    <!-- MODAL IMPORT CSV -->
     <div id="importModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeImportModal()"></div>
         <div class="modal-dialog">
@@ -362,6 +380,7 @@
         </div>
     </div>
 
+    <!-- MODAL XEM LOGS THEO THÁNG -->
     <div id="logModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeLogModal()"></div>
         <div class="modal-dialog" style="max-width: 850px;">
@@ -370,23 +389,40 @@
                 <button class="modal-close" onclick="closeLogModal()">&times;</button>
             </div>
             <div style="padding: 20px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                    <p style="margin: 0; color: #555;">Recent 50 records</p>
+
+                <div
+                    style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; background: #f8f9fa; padding: 15px; border-radius: 8px; border: 1px solid #e9ecef;">
+                    <div>
+                        <label for="logMonthSelect" style="font-weight: bold; margin-right: 10px; color: #333;">Select
+                            Month:</label>
+                        <select id="logMonthSelect" class="select-month" onchange="fetchLogDataForSelectedMonth()">
+                            <option value="">Loading...</option>
+                        </select>
+                    </div>
                     <button onclick="downloadCSVLog()"
-                        style="background-color: #28a745; color: white; border: none; padding: 10px 15px; border-radius: 4px; cursor: pointer; font-weight: bold;">Download
-                        Full CSV</button>
+                        style="background-color: #28a745; color: white; border: none; padding: 10px 15px; border-radius: 4px; cursor: pointer; font-weight: bold; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+                        ⬇ Download CSV
+                    </button>
                 </div>
+
+                <p style="margin: 0 0 10px 0; color: #888; font-size: 0.9rem;">* Displaying the most recent 50 records
+                    of the selected month.</p>
+
                 <div class="table-responsive log-table-container">
                     <table class="table-members">
-                        <thead>
+                        <thead style="position: sticky; top: 0; z-index: 1;">
                             <tr>
-                                <th>Time</th>
+                                <th>Date & Time</th>
                                 <th>ID</th>
                                 <th>Full Name</th>
                                 <th>Department</th>
                             </tr>
                         </thead>
-                        <tbody id="logTableBody"></tbody>
+                        <tbody id="logTableBody">
+                            <tr>
+                                <td colspan='4'>Please select a month...</td>
+                            </tr>
+                        </tbody>
                     </table>
                 </div>
             </div>
@@ -411,7 +447,15 @@
             return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
         }
 
-        // --- DATA LOADING & RENDER ---
+        // HÀM QUAN TRỌNG: LỘT DẤU TIẾNG VIỆT
+        function removeAccents(str) {
+            if (!str) return "";
+            return str.normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/đ/g, 'd').replace(/Đ/g, 'D');
+        }
+
+        // --- DATA LOADING & RENDER MEMBERS ---
         async function loadMembersList() {
             showLoader(true);
             try {
@@ -421,8 +465,8 @@
                 console.error("API Error:", error);
                 showToast("Server error. Showing Demo Data.");
                 allMembers = [
-                    { id: "NV001", name: "Nguyễn Văn Anh", department: "Kỹ thuật", dob: "1995-01-10", gender: "Male", finger_uid: 1, card_uid: "" },
-                    { id: "NV002", name: "Trần Thị Bình", department: "Hành chính", dob: "1998-02-15", gender: "Female", finger_uid: 0, card_uid: "A1B2C3" }
+                    { id: "NV001", name: "Nguyen Van Anh", department: "Ky thuat", dob: "1995-01-10", gender: "Male", finger_uid: 1, card_uid: "" },
+                    { id: "NV002", name: "Tran Thi Binh", department: "Hanh chinh", dob: "1998-02-15", gender: "Female", finger_uid: 0, card_uid: "A1B2C3" }
                 ];
             } finally {
                 filteredMembers = allMembers;
@@ -481,8 +525,9 @@
         }
 
         function filterMembers() {
-            const q = document.getElementById("searchInput").value.toLowerCase();
-            filteredMembers = allMembers.filter(m => (m.name && m.name.toLowerCase().includes(q)) || (m.id && m.id.toLowerCase().includes(q)));
+            // Cũng lột dấu ở thanh tìm kiếm luôn để gõ "Khôi" hay "Khoi" đều tìm ra
+            const q = removeAccents(document.getElementById("searchInput").value.toLowerCase());
+            filteredMembers = allMembers.filter(m => (m.name && removeAccents(m.name.toLowerCase()).includes(q)) || (m.id && m.id.toLowerCase().includes(q)));
             currentPage = 1; renderTable();
         }
         function changePage(d) { currentPage += d; renderTable(); }
@@ -544,10 +589,12 @@
             event.preventDefault();
             const prefix = action === 'add' ? 'new' : 'edit';
             const endpoint = action === 'add' ? '/add' : '/edit';
+
+            // ÁP DỤNG LỘT DẤU Ở ĐÂY TRƯỚC KHI GÓI DATA
             const data = {
                 id: document.getElementById(`${prefix}Id`).value.trim(),
-                name: document.getElementById(`${prefix}Name`).value.trim(),
-                department: document.getElementById(`${prefix}Dept`).value.trim(),
+                name: removeAccents(document.getElementById(`${prefix}Name`).value.trim()),
+                department: removeAccents(document.getElementById(`${prefix}Dept`).value.trim()),
                 dob: document.getElementById(`${prefix}Dob`).value,
                 gender: document.getElementById(`${prefix}Gender`).value
             };
@@ -573,7 +620,6 @@
             document.getElementById("csvFileInput").value = "";
         }
         function downloadSampleCSV() {
-            // THỐNG NHẤT HEADER: User ID, Full Name, Department, Date of Birth, Gender
             const csv = "User ID,Full Name,Department,Date of Birth,Gender\nNV016,Nguyen Van X,Ky Thuat,2005-05-15,Male\nNV017,Tran Thi Y,Hanh Chinh,2006-10-20,Female";
             const blob = new Blob(["\uFEFF" + csv], { type: 'text/csv;charset=utf-8;' });
             const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = "Template_Members.csv";
@@ -587,10 +633,11 @@
                 let newUsers = [];
                 for (let i = 1; i < rows.length; i++) {
                     const cols = rows[i].split(',');
+                    // ÁP DỤNG LỘT DẤU CHO DATA TỪ FILE CSV
                     if (cols.length >= 2) newUsers.push({
                         id: cols[0].trim(),
-                        name: cols[1].trim(),
-                        department: cols[2] ? cols[2].trim() : "",
+                        name: removeAccents(cols[1].trim()),
+                        department: cols[2] ? removeAccents(cols[2].trim()) : "",
                         dob: cols[3] ? cols[3].trim() : "",
                         gender: cols[4] ? cols[4].trim() : "Male"
                     });
@@ -620,22 +667,102 @@
             setTimeout(() => { closeImportModal(); loadMembersList(); }, 1500);
         }
 
+        // ========================================================
         // --- LOGS SYSTEM ---
-        function openLogModal() { document.getElementById("logModal").classList.remove('hidden'); fetchRecentLogs(); }
-        function closeLogModal() { document.getElementById("logModal").classList.add('hidden'); }
-        async function fetchRecentLogs() {
-            const tbody = document.getElementById("logTableBody");
-            tbody.innerHTML = "<tr><td colspan='4'>Fetching logs...</td></tr>";
+        // ========================================================
+
+        async function openLogModal() {
+            document.getElementById("logModal").classList.remove('hidden');
+            await fetchLogMonthList();
+        }
+
+        function closeLogModal() {
+            document.getElementById("logModal").classList.add('hidden');
+        }
+
+        async function fetchLogMonthList() {
+            const select = document.getElementById("logMonthSelect");
+            select.innerHTML = "<option value=''>Loading...</option>";
+
             try {
                 const res = await fetch('/logs_data');
-                const logs = await res.json();
-                tbody.innerHTML = "";
-                logs.forEach(log => {
-                    tbody.insertAdjacentHTML('beforeend', `<tr><td>${escapeHtml(log.time)}</td><td><b>${escapeHtml(log.id)}</b></td><td>${escapeHtml(log.name)}</td><td>${escapeHtml(log.department)}</td></tr>`);
+                let files = await res.json();
+
+                select.innerHTML = "";
+
+                if (!files || files.length === 0) {
+                    select.innerHTML = "<option value=''>No log files found</option>";
+                    document.getElementById("logTableBody").innerHTML = "<tr><td colspan='4'>No data available in SD Card.</td></tr>";
+                    return;
+                }
+
+                files.sort().reverse();
+
+                files.forEach(file => {
+                    let label = file;
+                    let match = file.match(/L_(\d{2})(\d{2})\.csv/);
+                    if (match) {
+                        let year = "20" + match[1];
+                        let month = match[2];
+                        label = `Month ${month} / ${year}`;
+                    }
+                    select.add(new Option(label, file));
                 });
-            } catch (e) { tbody.innerHTML = "<tr><td colspan='4' style='color:red;'>Failed to load logs.</td></tr>"; }
+
+                fetchLogDataForSelectedMonth();
+
+            } catch (e) {
+                console.error(e);
+                select.innerHTML = "<option value=''>Failed to load months</option>";
+            }
         }
-        function downloadCSVLog() { showToast("Starting download..."); window.location.href = '/download_log'; }
+
+        async function fetchLogDataForSelectedMonth() {
+            const tbody = document.getElementById("logTableBody");
+            const filename = document.getElementById("logMonthSelect").value;
+
+            if (!filename) return;
+
+            tbody.innerHTML = "<tr><td colspan='4'><div class='loading' style='margin:10px auto;'></div></td></tr>";
+
+            try {
+                const res = await fetch('/logs_view?file=' + filename);
+                const logs = await res.json();
+
+                tbody.innerHTML = "";
+
+                if (logs.length === 0) {
+                    tbody.innerHTML = "<tr><td colspan='4'>No attendance records for this month.</td></tr>";
+                    return;
+                }
+
+                logs.forEach(log => {
+                    let timeStyle = log.time.includes('SYNC') ? 'color: #ff9800; font-style: italic; font-weight: bold;' : '';
+
+                    tbody.insertAdjacentHTML('beforeend', `
+                        <tr>
+                            <td style="${timeStyle}">${escapeHtml(log.time)}</td>
+                            <td><b>${escapeHtml(log.id)}</b></td>
+                            <td style="text-align: left;">${escapeHtml(log.name)}</td>
+                            <td>${escapeHtml(log.department)}</td>
+                        </tr>
+                    `);
+                });
+            } catch (e) {
+                tbody.innerHTML = "<tr><td colspan='4' style='color:red; font-weight:bold;'>Error reading file from SD Card.</td></tr>";
+            }
+        }
+
+        function downloadCSVLog() {
+            const filename = document.getElementById("logMonthSelect").value;
+            if (!filename) {
+                showToast("Please select a month to download!");
+                return;
+            }
+            showToast("Starting download...");
+            window.location.href = '/download_logs?file=' + filename;
+        }
+
         window.addEventListener('load', loadMembersList);
     </script>
     <script src="/common.js"></script>

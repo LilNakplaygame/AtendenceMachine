@@ -393,6 +393,4 @@ void as608_resume_irq(void)
 
     gpio_set_intr_type(s_cfg.irq_pin, GPIO_INTR_POSEDGE);
     gpio_intr_enable(s_cfg.irq_pin);
-
-    ESP_LOGI(TAG, "IRQ Re-enabled. Ready for sleep.");
 }

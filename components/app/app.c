@@ -10,6 +10,10 @@
 #include "cJSON.h"
 #include "nvs_flash.h"
 #include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include <sys/time.h>
+#include "esp_netif.h"
+#include "lwip/inet.h"
 
 // Các file cấu hình và giao tiếp nội bộ
 #include "app_defs.h"
@@ -124,14 +128,26 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
 
     if (strcmp(enroll_type, "card") == 0)
     {
-        app_screen_show_normal(REGISTER, current_user.name, current_user.user_id, "Vui long quet the...");
+        app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Vui long quet the...");
 
         esp_err_t err_card = app_sensors_wait_for_card(uid, sizeof(uid));
 
         if (err_card != ESP_OK)
         {
-            app_screen_show_normal(DENY, current_user.name, current_user.user_id, "Loi the / Het gio!");
+            app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Loi the / Het gio!");
             return err_card;
+        }
+
+        User_Sheet_Object_t check_dup;
+        memset(&check_dup, 0, sizeof(check_dup));
+        strlcpy(check_dup.card_uid, uid, sizeof(check_dup.card_uid));
+        check_dup.finger_uid = 0xFFFF;
+
+        if (Sheet_Search(&check_dup) == ESP_OK)
+        {
+            ESP_LOGW(TAG, "The %s da duoc su dung boi ID khac!", uid);
+            app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "The da duoc su dung!");
+            return ESP_ERR_INVALID_STATE; // Báo lỗi trùng
         }
         strlcpy(current_user.card_uid, uid, sizeof(current_user.card_uid));
     }
@@ -142,13 +158,18 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
 
         if (err_finger != ESP_OK)
         {
-            if (err_finger == ESP_ERR_TIMEOUT)
+            // 🚨 BẮT MÃ LỖI TRÙNG VÂN TAY TỪ SENSOR
+            if (err_finger == ESP_ERR_INVALID_STATE)
             {
-                app_screen_show_normal(DENY, current_user.name, current_user.user_id, "Het thoi gian!");
+                app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Van tay da ton tai!");
+            }
+            else if (err_finger == ESP_ERR_TIMEOUT)
+            {
+                app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Het thoi gian!");
             }
             else
             {
-                app_screen_show_normal(DENY, current_user.name, current_user.user_id, "Loi quet van tay!");
+                app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Loi cam bien!");
             }
             return err_finger;
         }
@@ -159,15 +180,12 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
         return ESP_ERR_INVALID_ARG;
     }
 
-    ESP_LOGI(TAG, "Saving update to SD Card...");
-    app_screen_show_normal(REGISTER, current_user.name, current_user.user_id, "Dang luu du lieu...");
-
     esp_err_t err_sd = Sheet_Update(&current_user);
 
     if (err_sd != ESP_OK)
     {
         ESP_LOGE(TAG, "Save to SD failed -> Rolling back...");
-        app_screen_show_normal(DENY, current_user.name, current_user.user_id, "Loi the nho SD!");
+        app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Loi the nho SD!");
 
         if (strcmp(enroll_type, "finger") == 0 && fid != 0xFFFF)
         {
@@ -177,7 +195,7 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
     }
 
     ESP_LOGI(TAG, "<<< REGISTER DONE SUCCESSFULLY!");
-    app_screen_show_normal(ACCESS, current_user.name, current_user.user_id, "Dang ky Thanh Cong!");
+    app_ui_send_event(UI_EVT_ENROLL_SUCCESS, current_user.name, current_user.user_id, "Dang ky Thanh Cong!");
 
     return ESP_OK;
 }
@@ -290,102 +308,103 @@ esp_err_t find_in_db(attendance_event_t *input_evt, User_Sheet_Object_t *out_use
 
 static void task_attendance(void *arg)
 {
-    ESP_LOGI(TAG, "Attendance State Machine Task Started");
-    attendance_state_t current_state = STATE_IDLE;
+    ESP_LOGI("APP", "Attendance Brain Started (Core 1)");
     attendance_event_t evt;
     User_Sheet_Object_t user_info;
-    esp_err_t ret = ESP_OK;
 
     while (1)
     {
-        switch (current_state)
+        // Ngủ đông chờ cảm biến ném sự kiện vào Queue (Mất 0% CPU)
+        if (xQueueReceive(q_attendance, &evt, portMAX_DELAY) == pdPASS)
         {
-        case STATE_IDLE:
-            if (xQueueReceive(q_attendance, &evt, portMAX_DELAY) == pdPASS)
-            {
-                // Chặn quẹt thẻ/vân tay rác nếu hệ thống đang đăng ký người mới
-                int enr_status = app_get_enroll_status(NULL, 0);
-                if (enr_status == 1)
-                {
-                    ESP_LOGW(TAG, "Hệ thống đang Enroll. Vứt bỏ lệnh chấm công này!");
-                }
-                else
-                {
-                    current_state = STATE_PROCESSING;
-                }
-            }
-            break;
+            // Bảo vệ: Bỏ qua nếu Web đang bật chế độ thêm người mới
+            if (app_get_enroll_status(NULL, 0) == 1)
+                continue;
 
-        case STATE_PROCESSING:
-            ret = find_in_db(&evt, &user_info);
+            // BƯỚC 1: TRUY VẤN DATABASE (Tìm ID trong thẻ SD/Flash)
+            esp_err_t ret = find_in_db(&evt, &user_info);
+
+            // BƯỚC 2: XỬ LÝ KẾT QUẢ VÀ GỌI UI LẬP TỨC
             if (ret == ESP_OK)
-                current_state = STATE_SUCCESS;
+            {
+                // Truy cập hợp lệ: Quăng cục Data cho app_ui.c tự xử (Hiển thị Normal hay GIF là việc của UI)
+                app_ui_send_event(UI_EVT_ACCESS_GRANTED, user_info.name, user_info.user_id, "Welcome!");
+                // BƯỚC 3: ĐÓNG GÓI CHO KẾ TOÁN LƯU LOG
+                log_msg_t log_entry;
+                memset(&log_entry, 0, sizeof(log_msg_t));
+                log_entry.is_cmd_sync_offline = false;
+                log_entry.user_data = user_info;
+                log_entry.scan_uptime_us = evt.scan_uptime_us; // Giữ chặt thời gian vật lý
+                log_entry.is_time_synced = sync_service_is_time_valid();
+
+                // Ném cho Core 0 lưu thẻ nhớ (Không chờ đợi)
+                xQueueSend(q_logging, &log_entry, 0);
+            }
             else if (ret == ESP_ERR_NOT_FOUND)
-                current_state = STATE_DENIED;
-            else
-                current_state = STATE_SYSTEM_ERROR;
-            break;
-
-        case STATE_SUCCESS:
-        {
-            // app_screen_show_normal(ACCESS, user_info.name, user_info.user_id, "Welcome!");
-
-            log_msg_t log_entry;
-            log_entry.user_data = user_info;
-
-            time_t now;
-            struct tm timeinfo;
-            time(&now);
-            localtime_r(&now, &timeinfo);
-
-            if (sync_service_is_time_valid())
             {
-                // Đã đổi dấu phẩy thành dấu gạch cách " - "
-                strftime(log_entry.time_str, sizeof(log_entry.time_str), "%d/%m/%Y %H:%M:%S - OK", &timeinfo);
+                // Thẻ/Vân tay không có trong hệ thống
+                app_ui_send_event(UI_EVT_ACCESS_DENIED, NULL, NULL, "Access Denied!");
             }
             else
             {
-                // Rút gọn thành "WARN" để không bao giờ bị tràn chuỗi mất chữ nữa
-                strftime(log_entry.time_str, sizeof(log_entry.time_str), "%d/%m/%Y %H:%M:%S - WARN", &timeinfo);
+                vTaskDelay(pdMS_TO_TICKS(2000)); // Delay 2s cảnh báo nhân viên không quẹt nữa
             }
-
-            xQueueSend(q_logging, &log_entry, 0);
-            current_state = STATE_IDLE;
-            break;
-        }
-
-        case STATE_DENIED:
-            app_screen_show_normal(DENY, NULL, NULL, "Access Denied!");
-            current_state = STATE_IDLE;
-            break;
-
-        case STATE_SYSTEM_ERROR:
-            ESP_LOGE(TAG, "Critical Error in Database/SD Card!");
-            app_screen_show_normal(DENY, NULL, NULL, "System Error!");
-            vTaskDelay(pdMS_TO_TICKS(2000));
-            current_state = STATE_IDLE;
-            break;
         }
     }
 }
 
+// Hàm tính giờ thực tế từ Uptime lúc quẹt thẻ
+static time_t calc_real_time_from_uptime(uint64_t event_uptime_us)
+{
+    struct timeval tv_now;
+    gettimeofday(&tv_now, NULL);
+    uint64_t current_uptime_us = esp_timer_get_time();
+
+    // Nếu quẹt thẻ trước khi máy khởi động (lỗi logic), trả về giờ hiện tại
+    if (current_uptime_us < event_uptime_us)
+        return tv_now.tv_sec;
+
+    uint64_t diff_sec = (current_uptime_us - event_uptime_us) / 1000000ULL;
+    return tv_now.tv_sec - diff_sec;
+}
+
 static void task_logging(void *arg)
 {
-    ESP_LOGI("LOG_TASK", "Task Logging (Offline Mode) Started");
+    ESP_LOGI("LOG_TASK", "Task Logging (SD Card Manager) Started");
     log_msg_t log_entry;
 
     while (1)
     {
         if (xQueueReceive(q_logging, &log_entry, portMAX_DELAY) == pdPASS)
         {
-            esp_err_t ret = Sheet_LogCSV(&log_entry);
-            if (ret == ESP_OK)
+            if (log_entry.is_time_synced)
             {
-                ESP_LOGI("LOG_TASK", "-> Ghi the SD THANH CONG!");
+                // ---- ĐÃ CÓ MẠNG / NTP ----
+                time_t real_time = calc_real_time_from_uptime(log_entry.scan_uptime_us);
+                struct tm timeinfo;
+                localtime_r(&real_time, &timeinfo);
+
+                // 1. Tạo tên file theo chuẩn DOS 8.3 (Tối đa 8 ký tự trước dấu chấm)
+                // Ví dụ: Năm 2026, tháng 05 -> "L_2605.csv" (File name 6 ký tự)
+                char file_path[32];
+                snprintf(file_path, sizeof(file_path), "L_%02d%02d.csv",
+                         (timeinfo.tm_year % 100), timeinfo.tm_mon + 1);
+
+                // 2. Format lại chuỗi thời gian
+                char final_time_str[32];
+                strftime(final_time_str, sizeof(final_time_str), "%d/%m/%Y %H:%M:%S - OK", &timeinfo);
+
+                // 3. Ghi vào file tháng
+                if (Sheet_LogCSV_Dynamic(file_path, final_time_str, &log_entry.user_data) == ESP_OK)
+                {
+                    ESP_LOGI("LOG_TASK", "Ghi file %s thanh cong: %s", file_path, log_entry.user_data.user_id);
+                }
             }
             else
             {
-                ESP_LOGE("LOG_TASK", "-> LOI: Khong the ghi file CSV! Ma loi: %s", esp_err_to_name(ret));
+                // ---- MẤT MẠNG / CHƯA CÓ NTP ----
+                ESP_LOGW("LOG_TASK", "Chua co thoi gian! Ghi vao HANG DOI OFFLINE.");
+                Sheet_LogUnsynced(&log_entry);
             }
         }
     }
@@ -395,18 +414,33 @@ static void open_web_task(void *pvParameters)
 {
     if (web_portal_is_open())
     {
-        app_screen_show_normal(REGISTER, NULL, NULL, "Dang tat Web...");
+        // ĐANG BẬT -> RA LỆNH TẮT
         web_portal_close();
-        app_screen_show_normal(ACCESS, NULL, NULL, "Da tat Web!");
+        app_ui_send_event(UI_EVT_WEB_OFF, NULL, NULL, NULL);
     }
     else
     {
-        app_screen_show_normal(REGISTER, NULL, NULL, "Dang mo Web AP...");
+        // ĐANG TẮT -> RA LỆNH BẬT
         web_portal_open();
-        app_screen_show_normal(ACCESS, NULL, NULL, "Web OK! IP:192.168.4.1");
+
+        // 1. LẤY ĐỊA CHỈ IP THẬT CỦA ESP32
+        char ip_str[32] = "192.168.4.1"; // Mặc định là IP lúc phát Wi-Fi (AP mode)
+
+        esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"); // Lấy card mạng kết nối Wi-Fi nhà
+        if (netif)
+        {
+            esp_netif_ip_info_t ip_info;
+            if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK && ip_info.ip.addr != 0)
+            {
+                // Nếu đã nối mạng nhà thành công -> Lấy IP mạng nhà
+                esp_ip4addr_ntoa(&ip_info.ip, ip_str, sizeof(ip_str));
+            }
+        }
+
+        // 2. Bắn sự kiện hiển thị màn hình Web kèm theo cái IP vừa lấy được
+        app_ui_send_event(UI_EVT_WEB_ON, NULL, NULL, ip_str);
     }
 
-    // RẤT QUAN TRỌNG: Trước khi tự sát, phải giải phóng cái Handle cho lần bấm nút tiếp theo
     s_web_task_handle = NULL;
     vTaskDelete(NULL);
 }
@@ -461,6 +495,7 @@ esp_err_t app_init(void)
     data_spi_bus_init();
     W25Q_init();
     SDcard_Init();
+    Sheet_Init_Folders();
 
     // ========================================================
     // 3. KHỞI TẠO BIẾN GIAO TIẾP (Mutex & Queue)

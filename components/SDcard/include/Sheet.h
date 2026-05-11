@@ -3,49 +3,15 @@
 #include <time.h>
 #include <stdbool.h>
 #include "esp_err.h"
+#include "esp_http_server.h"
 #include "SDcard.h"
+#include "app_defs.h"
 
 #define DELETE_ACTION -1
 #define UPDATE_ACTION 0
 #define ENROLL_ACTION 1
 
-typedef struct __attribute__((packed))
-{
-    int64_t birthday;
-    uint16_t finger_uid;
-    bool is_male;
-
-    char user_id[16];
-    char card_uid[16];
-    char department[16];
-    char name[64];
-
-} User_Sheet_Object_t;
-
-typedef struct
-{
-    User_Sheet_Object_t user_data;
-    char time_str[32];
-} log_msg_t;
-
-typedef struct __attribute__((packed))
-{
-    int64_t timestamp;
-    User_Sheet_Object_t user_data;
-} Log_Sheet_Object_t;
-
-typedef struct __attribute__((packed))
-{
-    int8_t action_type;
-    User_Sheet_Object_t user_data;
-} Action_Log_Object_t;
-
-extern const size_t STU_SIZE;
-extern const size_t LOG_SIZE;
-extern const size_t ACT_SIZE;
-
-esp_err_t Sheet_ClearAll();
-
+esp_err_t Sheet_Init_Folders(void);
 /**
  * @brief Đăng ký người dùng mới.
  * @param[in] user Địa chỉ con trỏ đến đối tượng người dùng cần thêm.
@@ -82,6 +48,16 @@ esp_err_t Sheet_Search(User_Sheet_Object_t *user);
  */
 esp_err_t Sheet_Update(User_Sheet_Object_t *user);
 
-esp_err_t Sheet_LogCSV(const log_msg_t *log_entry);
+esp_err_t Sheet_LogCSV_Dynamic(const char *file_path, const char *time_str, const User_Sheet_Object_t *user);
+
+esp_err_t Sheet_LogUnsynced(const log_msg_t *log_entry);
+
+void Sheet_ClearUnsynced();
 
 esp_err_t Sheet_List_GetChunk(uint32_t start_index, uint16_t request_count, User_Sheet_Object_t *out_users, uint16_t *out_actual_count);
+
+esp_err_t Sheet_StreamFileToHTTP(httpd_req_t *req, const char *filename);
+
+esp_err_t Sheet_ViewLogAsJSON(httpd_req_t *req, const char *filename);
+
+esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len);

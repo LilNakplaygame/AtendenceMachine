@@ -8,26 +8,39 @@
 #include "cJSON.h"
 #include "SDcard.h"
 #include <errno.h>
+#include <dirent.h>
 
 const char *SERIAL_NUMBER = "AM000";
 static const char *TAG = "SHEET";
 
+#define DIR_SHEETS "/sdcard/sheets"
+#define DIR_LOGS "/sdcard/logs"
+
 static const char *USER_SHEET_PATH = "/sdcard/sheets/usr.bin";
 static const char *TEMP_USER_SHEET_PATH = "/sdcard/sheets/usr_t.bin";
-static const char *NEW_ACTION_SHEET_PATH = "/sdcard/sheets/new.bin";
-static const char *LOG_SHEET_PATH = "/sdcard/sheets/log.bin";
+static const char *UNSYNC_LOG_PATH = "/sdcard/sheets/unsync.bin";
 
 const size_t USER_SIZE = sizeof(User_Sheet_Object_t);
-const size_t ACT_SIZE = sizeof(Action_Log_Object_t);
-const size_t LOG_SIZE = sizeof(Log_Sheet_Object_t);
 
-esp_err_t Sheet_ClearAll()
+esp_err_t Sheet_Init_Folders(void)
 {
     SDCard_Lock();
-    unlink(USER_SHEET_PATH);
-    unlink(TEMP_USER_SHEET_PATH);
-    unlink(NEW_ACTION_SHEET_PATH);
-    unlink(LOG_SHEET_PATH);
+    struct stat st = {0};
+
+    // Kiểm tra và tạo thư mục chứa Database
+    if (stat(DIR_SHEETS, &st) == -1)
+    {
+        mkdir(DIR_SHEETS, 0777);
+        ESP_LOGI(TAG, "Da tao thu muc: %s", DIR_SHEETS);
+    }
+
+    // Kiểm tra và tạo thư mục chứa Log điểm danh
+    if (stat(DIR_LOGS, &st) == -1)
+    {
+        mkdir(DIR_LOGS, 0777);
+        ESP_LOGI(TAG, "Da tao thu muc: %s", DIR_LOGS);
+    }
+
     SDcard_Unlock();
     return ESP_OK;
 }
@@ -210,57 +223,110 @@ esp_err_t Sheet_Update(User_Sheet_Object_t *user)
     return ESP_OK;
 }
 
-esp_err_t Sheet_LogCheckIn(Log_Sheet_Object_t *log_entry)
+// ======================================================================
+// 1. GHI LOG THEO THÁNG (FILE TÊN ĐỘNG)
+// ======================================================================
+esp_err_t Sheet_LogCSV_Dynamic(const char *file_name, const char *time_str, const User_Sheet_Object_t *user)
 {
+    char full_path[64];
+    // Tự động ghép nối đường dẫn: /sdcard/logs/ + L_2605.csv
+    snprintf(full_path, sizeof(full_path), "%s/%s", DIR_LOGS, file_name);
+
     SDCard_Lock();
-    FILE *f = fopen(LOG_SHEET_PATH, "ab");
-    if (!f)
+
+    FILE *f = fopen(full_path, "a");
+    if (f == NULL)
     {
+        ESP_LOGE(TAG, "Loi tao file thang %s. errno: %d", full_path, errno);
         SDcard_Unlock();
         return ESP_FAIL;
     }
-    fwrite(log_entry, LOG_SIZE, 1, f);
+
+    fseek(f, 0, SEEK_END);
+    if (ftell(f) == 0)
+    {
+        fprintf(f, "\xEF\xBB\xBF"); // BOM UTF-8
+        fprintf(f, "Time,User ID,Full Name,Department\n");
+    }
+
+    fprintf(f, "%s,%s,%s,%s\n", time_str, user->user_id, user->name, user->department);
+
     fclose(f);
     SDcard_Unlock();
     return ESP_OK;
 }
+// ======================================================================
+// 2. GHI VÀO HÀNG ĐỢI OFFLINE (LƯU BINARY ĐỂ ĐỌC CHO NHANH)
+// ======================================================================
 
-esp_err_t Sheet_LogCSV(const log_msg_t *log_entry)
+esp_err_t Sheet_LogUnsynced(const log_msg_t *log_entry)
 {
-    const char *LOG_FILE_PATH = "/sdcard/attendance_log.csv";
-
     SDCard_Lock();
-
-    // Mở file chế độ "a" (Tự động nối tiếp, tự động tạo mới nếu chưa có)
-    FILE *f = fopen(LOG_FILE_PATH, "a");
-
-    if (f == NULL)
+    FILE *f = fopen(UNSYNC_LOG_PATH, "ab");
+    if (!f)
     {
-        ESP_LOGE("SHEET", "Lỗi mở file thẻ SD. errno: %d (%s)", errno, strerror(errno));
+        ESP_LOGE(TAG, "Loi mo file unsync.bin");
         SDcard_Unlock();
         return ESP_FAIL;
     }
-
-    // Đưa con trỏ đọc về cuối file để kiểm tra kích thước
-    fseek(f, 0, SEEK_END);
-
-    // NẾU FILE TRỐNG RỖNG (= 0 bytes) -> CHẮC CHẮN LÀ FILE MỚI TẠO!
-    if (ftell(f) == 0)
-    {
-        // Ghi chữ ký BOM và Dòng tiêu đề ngay lập tức
-        fprintf(f, "\xEF\xBB\xBF");
-        fprintf(f, "Time,User ID,Full Name,Department\n");
-    }
-
-    // Ghi dữ liệu điểm danh thực tế
-    fprintf(f, "%s,%s,%s,%s\n",
-            log_entry->time_str,
-            log_entry->user_data.user_id,
-            log_entry->user_data.name,
-            log_entry->user_data.department);
-
+    fwrite(log_entry, sizeof(log_msg_t), 1, f);
     fclose(f);
     SDcard_Unlock();
+    ESP_LOGI(TAG, "Da luu ban ghi Offline cho ID: %s", log_entry->user_data.user_id);
+    return ESP_OK;
+}
+
+void Sheet_ClearUnsynced()
+{
+    SDCard_Lock();
+    unlink(UNSYNC_LOG_PATH);
+    SDcard_Unlock();
+}
+
+esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len)
+{
+    if (!json_buf)
+        return ESP_ERR_INVALID_ARG;
+
+    SDCard_Lock();
+    DIR *dir = opendir(DIR_LOGS);
+    if (!dir)
+    {
+        SDcard_Unlock();
+        snprintf(json_buf, max_len, "[]");
+        return ESP_FAIL;
+    }
+
+    size_t offset = snprintf(json_buf, max_len, "[");
+    bool is_first = true;
+    struct dirent *entry;
+
+    // Quét từng file trong thư mục
+    while ((entry = readdir(dir)) != NULL)
+    {
+        // Bộ lọc: Chỉ lấy file bắt đầu bằng L_ và kết thúc bằng .csv
+        if (strncmp(entry->d_name, "L_", 2) == 0 && strstr(entry->d_name, ".csv") != NULL)
+        {
+            int written = snprintf(json_buf + offset, max_len - offset,
+                                   "%s\"%s\"", is_first ? "" : ",", entry->d_name);
+
+            // Chống tràn bộ đệm chuỗi
+            if (written > 0 && offset + written < max_len)
+            {
+                offset += written;
+                is_first = false;
+            }
+            else
+            {
+                break; // Hết dung lượng chuỗi, ngưng quét
+            }
+        }
+    }
+
+    closedir(dir);
+    SDcard_Unlock();
+
+    snprintf(json_buf + offset, max_len - offset, "]");
     return ESP_OK;
 }
 
@@ -292,5 +358,98 @@ esp_err_t Sheet_List_GetChunk(uint32_t start_index, uint16_t request_count, User
     fclose(f);
     SDcard_Unlock(); // MỞ KHÓA NGAY LẬP TỨC
 
+    return ESP_OK;
+}
+
+esp_err_t Sheet_StreamFileToHTTP(httpd_req_t *req, const char *filename)
+{
+    char filepath[64];
+    snprintf(filepath, sizeof(filepath), "/sdcard/logs/%s", filename);
+
+    SDCard_Lock();
+    FILE *f = fopen(filepath, "r");
+    if (!f)
+    {
+        SDcard_Unlock();
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Khong tim thay file");
+        return ESP_FAIL;
+    }
+
+    // Set Header
+    httpd_resp_set_type(req, "text/csv");
+    char disposition[64];
+    snprintf(disposition, sizeof(disposition), "attachment; filename=\"%s\"", filename);
+    httpd_resp_set_hdr(req, "Content-Disposition", disposition);
+
+    // Bơm dữ liệu (Chunking)
+    char chunk[1024];
+    size_t chunk_size;
+    while ((chunk_size = fread(chunk, 1, sizeof(chunk), f)) > 0)
+    {
+        if (httpd_resp_send_chunk(req, chunk, chunk_size) != ESP_OK)
+            break;
+    }
+
+    fclose(f);
+    SDcard_Unlock();
+
+    httpd_resp_send_chunk(req, NULL, 0); // Báo kết thúc
+    return ESP_OK;
+}
+
+// 2. Hàm cho phép xem dữ liệu 50 dòng cuối (View)
+esp_err_t Sheet_ViewLogAsJSON(httpd_req_t *req, const char *filename)
+{
+    char filepath[64];
+    snprintf(filepath, sizeof(filepath), "/sdcard/logs/%s", filename);
+
+    long start_pos = SDcard_GetOffsetOfLastLines(filepath, 50);
+
+    SDCard_Lock();
+    FILE *f = fopen(filepath, "r");
+    if (!f)
+    {
+        SDcard_Unlock();
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "[]");
+        return ESP_OK;
+    }
+
+    fseek(f, start_pos, SEEK_SET);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_send_chunk(req, "[", 1);
+
+    char line[128];
+    bool is_first = true;
+
+    if (start_pos > 0)
+        fgets(line, sizeof(line), f);
+    else
+        fgets(line, sizeof(line), f); // Bỏ qua Header
+
+    while (fgets(line, sizeof(line), f))
+    {
+        line[strcspn(line, "\r\n")] = 0;
+        char *time = strtok(line, ",");
+        char *id = strtok(NULL, ",");
+        char *name = strtok(NULL, ",");
+        char *dept = strtok(NULL, ",");
+
+        if (time && id && name && dept)
+        {
+            char json_item[256];
+            int len = snprintf(json_item, sizeof(json_item),
+                               "%s{\"time\":\"%s\",\"id\":\"%s\",\"name\":\"%s\",\"department\":\"%s\"}",
+                               is_first ? "" : ",", time, id, name, dept);
+            httpd_resp_send_chunk(req, json_item, len);
+            is_first = false;
+        }
+    }
+
+    fclose(f);
+    SDcard_Unlock();
+
+    httpd_resp_send_chunk(req, "]", 1);
+    httpd_resp_send_chunk(req, NULL, 0);
     return ESP_OK;
 }

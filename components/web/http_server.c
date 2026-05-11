@@ -320,35 +320,49 @@ static esp_err_t get_ssid_handler(httpd_req_t *req)
     return httpd_resp_sendstr(req, ssid);
 }
 
-static esp_err_t scan_handler(httpd_req_t *req)
+static esp_err_t scan_trigger_handler(httpd_req_t *req)
 {
     if (check_permissions(req, false) != ESP_OK)
         return ESP_OK;
 
     set_no_cache(req);
     httpd_resp_set_type(req, "application/json");
-    const size_t BUF_SIZE = 4096;
-    char *buf = malloc(BUF_SIZE);
 
-    if (!buf)
+    // Gọi API quét ngầm mới
+    esp_err_t err = wifi_manager_trigger_scan();
+
+    if (err == ESP_OK)
     {
-        ESP_LOGE(TAG, "Failed to allocate memory for scan buffer");
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No mem");
+        return httpd_resp_sendstr(req, "{\"status\":\"started\"}");
     }
-
-    esp_err_t err = wifi_manager_scan(buf, BUF_SIZE);
-
-    if (err != ESP_OK)
+    else
     {
-        ESP_LOGE(TAG, "wifi_manager_scan failed: %s", esp_err_to_name(err));
-        free(buf);
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Scan failed");
+        return httpd_resp_sendstr(req, "{\"status\":\"busy\"}");
     }
+}
 
-    esp_err_t ret = httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+// 2. HANDLER LẤY KẾT QUẢ: Xử lý GET /wifi_manager/scan_results
+static esp_err_t scan_results_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, false) != ESP_OK)
+        return ESP_OK;
 
-    free(buf);
-    return ret;
+    set_no_cache(req);
+    httpd_resp_set_type(req, "application/json");
+
+    // Gọi API lấy kết quả JSON
+    char *json = wifi_manager_get_results();
+
+    if (json)
+    {
+        esp_err_t ret = httpd_resp_sendstr(req, json);
+        free(json); // Nhớ free RAM do hàm get_results đã strdup
+        return ret;
+    }
+    else
+    {
+        return httpd_resp_sendstr(req, "{\"status\":\"waiting\"}");
+    }
 }
 
 static esp_err_t cfgwifi_handler(httpd_req_t *req)
@@ -369,9 +383,7 @@ static esp_err_t cfgwifi_handler(httpd_req_t *req)
     {
         int r = httpd_req_recv(req, body + rec, total - rec);
         if (r == HTTPD_SOCK_ERR_TIMEOUT)
-        {
             continue;
-        }
         if (r <= 0)
         {
             free(body);
@@ -390,11 +402,26 @@ static esp_err_t cfgwifi_handler(httpd_req_t *req)
     {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing SSID");
     }
-    esp_err_t err = wifi_manager_connect_new(ssid, pass);
 
-    httpd_resp_set_status(req, "303 See Other");
-    httpd_resp_set_hdr(req, "Location", "/wifi_manager");
-    return httpd_resp_sendstr(req, (err == ESP_OK) ? "Redirecting..." : "Connect failed");
+    // 1. TRẢ LỜI TRÌNH DUYỆT NGAY LẬP TỨC ĐỂ KHÔNG BỊ ĐƠ
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"status\":\"ok\", \"message\":\"Connecting...\"}");
+
+    // 2. SAU ĐÓ MỚI GỌI HÀM KẾT NỐI WI-FI
+    // Lưu ý quan trọng: Hàm này bên trong phải được thiết kế dạng Non-blocking (Tạo event hoặc FreeRTOS task)
+    esp_err_t err = wifi_manager_connect_new(ssid, pass);
+    if (err == ESP_OK)
+    {
+        // BÍ THUẬT NẰM Ở ĐÂY: Ép trình duyệt đóng socket ngay sau khi nhận phản hồi
+        httpd_resp_set_hdr(req, "Connection", "close");
+
+        return httpd_resp_sendstr(req, "{\"status\":\"ok\"}");
+    }
+    else
+    {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Busy");
+    }
+    return ESP_OK;
 }
 
 static esp_err_t members_add_handler(httpd_req_t *req)
@@ -497,44 +524,6 @@ static esp_err_t members_add_handler(httpd_req_t *req)
         ESP_LOGE("HTTP_SERVER", "Failed to enroll user to SD card");
         return send_json_status(req, false, "sd_card_error");
     }
-}
-
-static esp_err_t members_download_log_handler(httpd_req_t *req)
-{
-    const char *filepath = "/sdcard/attendance_log.csv";
-
-    SDCard_Lock();
-    FILE *f = fopen(filepath, "r");
-    if (!f)
-    {
-        SDcard_Unlock();
-        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Log file not found");
-        return ESP_FAIL;
-    }
-
-    httpd_resp_set_type(req, "text/csv");
-    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=attendance_log.csv");
-
-    char buffer[1024]; // Buffer nhỏ để stream
-    size_t read_bytes;
-
-    // Đọc và gửi từng đoạn cho đến hết file
-    while ((read_bytes = fread(buffer, 1, sizeof(buffer), f)) > 0)
-    {
-        if (httpd_resp_send_chunk(req, buffer, read_bytes) != ESP_OK)
-        {
-            fclose(f);
-            SDcard_Unlock();
-            return ESP_FAIL; // Lỗi đường truyền
-        }
-    }
-
-    fclose(f);
-    SDcard_Unlock();
-
-    // Gửi chunk trống để kết thúc HTTP stream
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
 }
 
 static esp_err_t members_list_handler(httpd_req_t *req)
@@ -867,59 +856,72 @@ static esp_err_t members_enroll_handler(httpd_req_t *req)
     return send_json_status(req, true, "Đang khởi động cảm biến...");
 }
 
-esp_err_t members_logs_data_handler(httpd_req_t *req)
+static esp_err_t members_logs_list_handler(httpd_req_t *req)
 {
-    const char *filepath = "/sdcard/attendance_log.csv";
-
-    long start_pos = SDcard_GetOffsetOfLastLines(filepath, 50);
-
-    SDCard_Lock();
-    FILE *f = fopen(filepath, "r");
-    if (!f)
-    {
-        SDcard_Unlock();
-        httpd_resp_send_chunk(req, "[]", 2);
+    if (check_permissions(req, true) != ESP_OK)
         return ESP_OK;
-    }
+    char json_buf[512]; // Cấp phát 512 bytes đủ chứa khoảng 30 tháng
 
-    fseek(f, start_pos, SEEK_SET);
-
-    httpd_resp_set_type(req, "application/json; charset=utf-8");
-    httpd_resp_send_chunk(req, "[", 1);
-
-    char line[256];
-    bool is_first = true;
-
-    // Bỏ qua dòng đầu tiên nếu start_pos > 0 (vì nó thường là dòng bị cắt dở)
-    if (start_pos > 0)
-        fgets(line, sizeof(line), f);
-
-    while (fgets(line, sizeof(line), f))
+    // Yêu cầu thư viện Sheet làm việc
+    if (Sheet_GetLogFileList(json_buf, sizeof(json_buf)) == ESP_OK)
     {
-        // Tách chuỗi CSV đơn giản (Giả sử: Time, ID, Name, Dept)
-        char *time = strtok(line, ",");
-        char *id = strtok(NULL, ",");
-        char *name = strtok(NULL, ",");
-        char *dept = strtok(NULL, "\n\r");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, json_buf);
+    }
+    else
+    {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Loi doc the nho SD");
+    }
+    return ESP_OK;
+}
 
-        if (time && id && name && dept)
-        {
-            char json_item[512];
-            int len = snprintf(json_item, sizeof(json_item),
-                               "%s{\"time\":\"%s\",\"id\":\"%s\",\"name\":\"%s\",\"department\":\"%s\"}",
-                               is_first ? "" : ",", time, id, name, dept);
+static esp_err_t members_logs_download_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+    char query[64];
+    char filename[32] = {0};
 
-            httpd_resp_send_chunk(req, json_item, len);
-            is_first = false;
-        }
+    // 1. Cô tiếp tân kiểm tra URL (Bảo mật)
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK)
+    {
+        httpd_query_key_value(query, "file", filename, sizeof(filename));
     }
 
-    fclose(f);
-    SDcard_Unlock();
+    if (strlen(filename) == 0 || strchr(filename, '/') != NULL)
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Ten file khong hop le");
+        return ESP_FAIL;
+    }
 
-    httpd_resp_send_chunk(req, "]", 1);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    // 2. Cô tiếp tân nhờ Thủ Kho (Sheet.c) lấy file gửi đi
+    return Sheet_StreamFileToHTTP(req, filename);
+}
+
+// ========================================================
+// API 3: XEM DỮ LIỆU DẠNG BẢNG
+// ========================================================
+static esp_err_t members_logs_view_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+    char query[64];
+    char filename[32] = {0};
+
+    // 1. Kiểm tra bảo mật
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK)
+    {
+        httpd_query_key_value(query, "file", filename, sizeof(filename));
+    }
+
+    if (strlen(filename) == 0 || strchr(filename, '/') != NULL)
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Ten file khong hop le");
+        return ESP_FAIL;
+    }
+
+    // 2. Nhờ Thủ kho  đọcvà parse JSON
+    return Sheet_ViewLogAsJSON(req, filename);
 }
 
 static esp_err_t ping_handler(httpd_req_t *req)
@@ -1224,7 +1226,8 @@ esp_err_t start_webserver(void)
         {"/wifi_manager", HTTP_GET, wifi_manager_handler, NULL},
         {"/settings", HTTP_GET, settings_handler, NULL},
         {"/wifi_manager/getSsid", HTTP_GET, get_ssid_handler, NULL},
-        {"/wifi_manager/scan", HTTP_GET, scan_handler, NULL},
+        {"/wifi_manager/scan", HTTP_GET, scan_trigger_handler, NULL},
+        {"/wifi_manager/scan_results", HTTP_GET, scan_results_handler, NULL},
         {"/list", HTTP_GET, members_list_handler, NULL},
         {"/wifi_manager/cfgwifi", HTTP_POST, cfgwifi_handler, NULL},
         {"/add", HTTP_POST, members_add_handler, NULL},
@@ -1241,8 +1244,9 @@ esp_err_t start_webserver(void)
         {"/debug/reboot", HTTP_POST, reboot_post_handler, NULL},
         {"/debug/sysinfo", HTTP_GET, sysinfo_get_handler, NULL},
         {"/common.js", HTTP_GET, common_js_get_handler, NULL},
-        {"/logs_data", HTTP_GET, members_logs_data_handler, NULL},
-        {"/download_log", HTTP_GET, members_download_log_handler, NULL}};
+        {"/logs_data", HTTP_GET, members_logs_list_handler, NULL},
+        {"/logs_view", HTTP_GET, members_logs_view_handler, NULL},
+        {"/download_logs", HTTP_GET, members_logs_download_handler, NULL}};
 
     int num_uris = sizeof(uris) / sizeof(uris[0]);
     for (int i = 0; i < num_uris; i++)
