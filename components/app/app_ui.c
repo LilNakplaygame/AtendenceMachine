@@ -20,11 +20,12 @@ static const char *TAG = "UI_MODULE";
 #define CLOCK_UPDATE_MS 10000  // Update phút đồng hồ mỗi 10s
 
 // BẢNG MÀU THIẾT KẾ (Mã màu chuẩn RGB565)
-#define COLOR_BG_MAIN 0x0825   // Xanh Navy (Màn hình chính)
-#define COLOR_TOP_BAR 0x4A69   // Xám xanh
-#define COLOR_BOT_BAR 0x01CF   // Xanh dương sáng
-#define COLOR_BG_ENROLL 0x2104 // Xám đen (Màn hình cài đặt)
-#define COLOR_BG_WEB 0xCE79    // Xanh dương nhạt (Màn hình Web)
+#define COLOR_BG_MAIN TFT_WHITE // Xanh Sky Blue (Nhẹ nhàng, thanh lịch)
+#define COLOR_TOP_BAR 0x001F    // Trắng (Tạo điểm nhấn mạnh ở trên)
+#define COLOR_BOT_BAR 0x5D1C    // Xanh Cornflower (Đậm hơn nền một chút để cân bằng)
+#define COLOR_BG_ENROLL 0x2104  // Xám đen (Màn hình cài đặt)
+#define COLOR_BG_WEB 0xCE79     // Xanh dương nhạt (Màn hình Web)
+#define COLOR_NAVY 0x000F       // Màu Navy (Dùng cho text trên nền sáng)
 #define COLOR_TEXT_CLOCK TFT_CYAN
 
 static QueueHandle_t QueuetoTFT = NULL;
@@ -81,6 +82,7 @@ static void ui_draw_booting(void)
     TFT_FillScreen(TFT_BLACK);
     TFT_PrintCentered(100, "SYSTEM BOOTING...", Font_16x26, TFT_WHITE, TFT_BLACK);
     TFT_PrintCentered(140, "Please wait", Font_11x18, TFT_DARKGREY, TFT_BLACK);
+    TFT_DrawLogo(0);
 }
 
 // Màn hình chờ (IDLE) - Phong cách Dark Mode sang trọng
@@ -88,11 +90,12 @@ static void ui_draw_idle_screen(void)
 {
     TFT_FillScreen(COLOR_BG_MAIN);
     // Thanh tiêu đề UIT
-    TFT_FillRectangle(0, 0, 320, 30, COLOR_TOP_BAR);
+    TFT_FillRectangle(0, 0, 320, 40, COLOR_TOP_BAR);
     TFT_PrintCentered(6, "UIT ATTENDANCE SYSTEM", Font_11x18, TFT_WHITE, COLOR_TOP_BAR);
     // Thanh hướng dẫn
     TFT_FillRectangle(0, 210, 320, 30, COLOR_BOT_BAR);
-    TFT_PrintCentered(216, "VUI LONG QUET THE / VAN TAY", Font_11x18, TFT_YELLOW, COLOR_BOT_BAR);
+    TFT_PrintCentered(216, "PLEASE SCAN YOUR CARD/FINGERPRINT", Font_11x18, TFT_WHITE, COLOR_BOT_BAR);
+    TFT_DrawLogo(0);
 }
 
 // Cập nhật Đồng hồ (Chỉ vẽ đè phần giữa)
@@ -107,13 +110,14 @@ static void ui_update_clock(void)
     strftime(date_str, sizeof(date_str), "%d/%m/%Y", &timeinfo);
 
     TFT_FillRectangle(0, 60, 320, 140, COLOR_BG_MAIN);
-    TFT_PrintCentered(90, time_str, Font_16x26, COLOR_TEXT_CLOCK, COLOR_BG_MAIN);
-    TFT_PrintCentered(140, date_str, Font_11x18, TFT_WHITE, COLOR_BG_MAIN);
+    TFT_PrintCentered(90, time_str, Font_16x26, COLOR_NAVY, COLOR_BG_MAIN);
+    TFT_PrintCentered(140, date_str, Font_11x18, COLOR_NAVY, COLOR_BG_MAIN);
 
     if (!sync_service_is_time_valid())
     {
-        TFT_PrintCentered(170, "(!) Chua dong bo time", Font_11x18, TFT_RED, COLOR_BG_MAIN);
+        TFT_PrintCentered(170, "(!)Time Unsynced", Font_11x18, TFT_RED, COLOR_BG_MAIN);
     }
+    TFT_DrawLogo(0);
 }
 
 static void ui_draw_popup(const char *id, const char *name, const char *msg, bool is_success)
@@ -134,6 +138,7 @@ static void ui_draw_popup(const char *id, const char *name, const char *msg, boo
         TFT_WriteString(60, 150, "ID:", Font_11x18, TFT_DARKGREY, BG_COLOR);
         TFT_WriteString(100, 150, id, Font_11x18, TFT_BLACK, BG_COLOR);
     }
+    TFT_DrawLogo(0);
 }
 
 // Màn hình Cài đặt / Thêm nhân viên
@@ -141,7 +146,8 @@ static void ui_draw_enroll_layout(void)
 {
     TFT_FillScreen(COLOR_BG_ENROLL);
     TFT_FillRectangle(0, 0, 320, 40, TFT_ORANGE);
-    TFT_PrintCentered(10, "DANG KY NHAN VIEN", Font_11x18, TFT_BLACK, TFT_ORANGE);
+    TFT_PrintCentered(10, "ENROLL", Font_11x18, TFT_BLACK, TFT_ORANGE);
+    TFT_DrawLogo(0);
 }
 
 // Hiệu ứng chuyển bước cài đặt siêu mượt
@@ -149,6 +155,7 @@ static void ui_update_enroll_step(const char *step_msg, uint16_t text_color)
 {
     TFT_FillRectangle(0, 100, 320, 50, COLOR_BG_ENROLL); // Xoá đúng vùng chữ
     TFT_PrintCentered(110, step_msg, Font_16x26, text_color, COLOR_BG_ENROLL);
+    TFT_DrawLogo(0);
 }
 
 // Màn hình Quản trị Web Server
@@ -156,16 +163,17 @@ static void ui_draw_web_screen(const char *ip_addr)
 {
     TFT_FillScreen(COLOR_BG_WEB);
     TFT_FillRectangle(0, 0, 320, 40, TFT_BLUE);
-    TFT_PrintCentered(10, "CHE DO QUAN TRI WEB", Font_11x18, TFT_WHITE, TFT_BLUE);
+    TFT_PrintCentered(10, "WEB ADMIN MODE", Font_11x18, TFT_WHITE, TFT_BLUE);
 
-    TFT_PrintCentered(80, "Truy cap trinh duyet:", Font_11x18, TFT_BLACK, COLOR_BG_WEB);
+    TFT_PrintCentered(80, "Access the browser:", Font_11x18, TFT_BLACK, COLOR_BG_WEB);
     TFT_PrintCentered(110, "http://maychamcong.local", Font_11x18, TFT_RED, COLOR_BG_WEB);
 
-    TFT_PrintCentered(160, "Hoac IP du phong:", Font_11x18, TFT_BLACK, COLOR_BG_WEB);
+    TFT_PrintCentered(160, "Or the backup IP:", Font_11x18, TFT_BLACK, COLOR_BG_WEB);
     if (strlen(ip_addr) > 0)
     {
         TFT_PrintCentered(190, ip_addr, Font_16x26, TFT_BLUE, COLOR_BG_WEB);
     }
+    TFT_DrawLogo(0);
 }
 
 // ==========================================
@@ -203,28 +211,28 @@ static void TFT_task(void *pvParameters)
             {
             // ---- ĐIỂM DANH ----
             case UI_EVT_ACCESS_GRANTED:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/xin_cam_on.wav", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/audio/AC.wav", 0);
                 ui_draw_popup(cmd.user_id, cmd.user_name, "THANH CONG", true);
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS);
                 break;
 
             case UI_EVT_ACCESS_DENIED:
                 xQueueSend(QueuetoSpeaker, "/sdcard/audio/tu_choi.wav", 0);
-                ui_draw_popup(NULL, NULL, "TU CHOI", false);
-                if (strlen(cmd.msg) > 0)
-                    TFT_PrintCentered(120, cmd.msg, Font_11x18, TFT_RED, TFT_WHITE);
+                ui_draw_popup(NULL, NULL, "ACCESS DENIED", false);
+                // if (strlen(cmd.msg) > 0)
+                //     TFT_PrintCentered(120, cmd.msg, Font_11x18, TFT_RED, TFT_WHITE);
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS);
                 break;
 
             // ---- QUẢN TRỊ WEB ----
             case UI_EVT_WEB_ON:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/bat_web.wav", 0);
+                // xQueueSend(QueuetoSpeaker, "/sdcard/audio/bat_web.wav", 0);
                 ui_draw_web_screen(cmd.msg); // cmd.msg đang chứa IP
                 wait_time = portMAX_DELAY;   // Sáng vô hạn để nhìn IP
                 break;
 
             case UI_EVT_WEB_OFF:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/tat_web.wav", 0);
+                // xQueueSend(QueuetoSpeaker, "/sdcard/audio/tat_web.wav", 0);
                 current_state = UI_EVT_IDLE;
                 ui_draw_idle_screen();
                 ui_update_clock();
@@ -233,7 +241,7 @@ static void TFT_task(void *pvParameters)
 
             // ---- ĐĂNG KÝ (ENROLL) ----
             case UI_EVT_ENROLL_START:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/dang_ky.wav", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/audio/DK.WAV", 0);
                 ui_draw_enroll_layout();
                 wait_time = portMAX_DELAY;
                 break;
@@ -241,6 +249,7 @@ static void TFT_task(void *pvParameters)
             case UI_EVT_ENROLL_STEP_1:
             case UI_EVT_ENROLL_STEP_2:
             case UI_EVT_ENROLL_CARD:
+                xQueueSend(QueuetoSpeaker, "/sdcard/audio/CARD.WAV", 0);
                 ui_update_enroll_step(cmd.msg, TFT_WHITE);
                 wait_time = portMAX_DELAY;
                 break;
@@ -251,18 +260,19 @@ static void TFT_task(void *pvParameters)
                 break;
 
             case UI_EVT_ENROLL_PROCESSING:
-                ui_update_enroll_step("Dang xu ly...", TFT_ORANGE);
+                xQueueSend(QueuetoSpeaker, "/sdcard/audio/PROCESS.WAV", 0);
+                ui_update_enroll_step("Processing...", TFT_ORANGE);
                 wait_time = portMAX_DELAY;
                 break;
 
             case UI_EVT_ENROLL_SUCCESS:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/dang_ky_tc.wav", 0);
-                ui_update_enroll_step("THANH CONG", TFT_GREEN);
+                xQueueSend(QueuetoSpeaker, "/sdcard/audio/SUCCESS.WAV", 0);
+                ui_update_enroll_step("SUCCESS", TFT_GREEN);
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS); // Thành công rồi, cho xem 3s rồi đuổi về
                 break;
 
             case UI_EVT_ENROLL_FAIL:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/loi.wav", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/audio/FAIL.WAV", 0);
                 ui_update_enroll_step(cmd.msg, TFT_RED);
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS); // Báo lỗi 3s rồi về
                 break;

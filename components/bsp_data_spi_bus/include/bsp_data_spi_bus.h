@@ -29,15 +29,22 @@ typedef enum
 {
     ACCESS,
     DENY,
+    IMAGE_NUM
+} IMAGE;
+
+typedef enum
+{
     REGISTER,
     FINGERPRINT,
     CARD,
     SUCCESS,
     DATASYNCH,
-    IMAGE_NUM,
+    EVENT_NUM,
     SCREENOFF,
-    SHOWINFO = -1,
-} IMAGE;
+    SHOWINFO = -1
+} EVENT_NAME;
+
+extern const char *EVENT_NAME_MESSAGE[EVENT_NUM];
 
 extern const IMAGE_infor image_path_array[IMAGE_NUM];
 

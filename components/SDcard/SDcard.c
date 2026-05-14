@@ -112,14 +112,19 @@ esp_err_t SDcard_Read(const char *path, uint8_t *chunk_buffer, uint32_t offset, 
 
 esp_err_t SDcard_Delete(const char *path)
 {
+    if (path == NULL)
+        return ESP_ERR_INVALID_ARG;
+
     SDCard_Lock();
     int res = remove(path);
     if (res != 0)
     {
-        ESP_LOGE(TAG, "Xoa file %s khong thanh cong, ma loi: %d - %s", path, errno, strerror(errno));
+        ESP_LOGE(TAG, "Xoa file %s THAT BAI. Ma loi: %d - %s", path, errno, strerror(errno));
         SDcard_Unlock();
         return ESP_FAIL;
     }
+
+    ESP_LOGI(TAG, "Da xoa file: %s", path);
     SDcard_Unlock();
     return ESP_OK;
 }
@@ -221,4 +226,24 @@ long SDcard_GetOffsetOfLastLines(const char *path, int line_count)
     fclose(f);
     SDcard_Unlock();
     return pos;
+}
+
+esp_err_t SDcard_Rename(const char *old_path, const char *new_path)
+{
+    if (old_path == NULL || new_path == NULL)
+        return ESP_ERR_INVALID_ARG;
+
+    SDCard_Lock();
+    int res = rename(old_path, new_path);
+    if (res != 0)
+    {
+        ESP_LOGE(TAG, "Doi ten tu %s sang %s THAT BAI. Ma loi: %d - %s",
+                 old_path, new_path, errno, strerror(errno));
+        SDcard_Unlock();
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "Doi ten thanh cong: %s -> %s", old_path, new_path);
+    SDcard_Unlock();
+    return ESP_OK;
 }

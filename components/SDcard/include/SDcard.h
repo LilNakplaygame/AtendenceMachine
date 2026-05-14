@@ -68,3 +68,5 @@ esp_err_t SDcard_list(const char *base_path);
 esp_err_t SDcard_RotateLogIfNeeded(const char *file_path, const char *backup_path, long max_size);
 
 long SDcard_GetOffsetOfLastLines(const char *path, int line_count);
+
+esp_err_t SDcard_Rename(const char *old_path, const char *new_path);

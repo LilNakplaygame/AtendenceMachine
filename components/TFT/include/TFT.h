@@ -99,6 +99,10 @@ void TFT_FillScreen(uint16_t color);
 
 void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);
 
+static void swap_image_bytes(uint8_t *data, size_t size);
+
+static void TFT_DrawImageNoSwap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data);
+
 void TFT_DrawImage_Queue(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data);
 
 void TFT_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data);
@@ -129,4 +133,11 @@ void TFT_ShutDown();
  * @param[in] student: con trỏ tới thông tin thành viên cần in.
  * @param[in] event_content: con trỏ tới vùng nhớ chứa nội dung của việc in (Enroll, Update,...)
  */
+
+void TFT_ShowEventMessage(char *message);
+
+void TFT_DrawImageTransparent(int16_t x_start, int16_t y_start, int16_t w, int16_t h, const uint16_t *data, uint16_t background_color1, uint16_t background_color2);
+
+void TFT_DrawLogo(int16_t y_start);
+
 #endif

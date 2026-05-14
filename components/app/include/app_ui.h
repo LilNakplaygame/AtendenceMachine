@@ -7,21 +7,31 @@
 
 typedef enum
 {
-    UI_EVT_BOOTING,            // Màn hình khởi động hệ thống
-    UI_EVT_IDLE,               // Trạng thái chờ: Hiện đồng hồ
-    UI_EVT_SLEEP,              // Trạng thái ngủ: Tắt màn hình
-    UI_EVT_ACCESS_GRANTED,     // Điểm danh đúng
-    UI_EVT_ACCESS_DENIED,      // Điểm danh sai/Lạ
-    UI_EVT_ENROLL_START,       // Bắt đầu thêm người
-    UI_EVT_ENROLL_STEP_1,      // Hướng dẫn đặt tay 1
+    UI_EVT_BOOTING,        // Màn hình khởi động hệ thống
+    UI_EVT_IDLE,           // Trạng thái chờ: Hiện đồng hồ
+    UI_EVT_SLEEP,          // Trạng thái ngủ: Tắt màn hình
+    UI_EVT_ACCESS_GRANTED, // Điểm danh đúng
+    // AC.WAV
+    UI_EVT_ACCESS_DENIED, // Điểm danh sai/Lạ
+    // TU_CHOI.WAV
+    UI_EVT_ENROLL_START, // Bắt đầu thêm người
+    // DK.WAV
+    UI_EVT_ENROLL_STEP_1, // Hướng dẫn đặt tay 1
+    // F_1.WAV
     UI_EVT_ENROLL_STEP_REMOVE, // Hướng dẫn nhấc tay
-    UI_EVT_ENROLL_STEP_2,      // Hướng dẫn đặt tay 2
-    UI_EVT_ENROLL_CARD,        // Hướng dẫn quẹt thẻ
-    UI_EVT_ENROLL_PROCESSING,  // Đang xử lý (Chờ AS608 ghép vân tay)
-    UI_EVT_ENROLL_SUCCESS,     // Thêm thành công
-    UI_EVT_ENROLL_FAIL,        // Thêm thất bại
-    UI_EVT_WEB_ON,             // Bật Web Server
-    UI_EVT_WEB_OFF             // Tắt Web Server
+    // F_OUT.WAV
+    UI_EVT_ENROLL_STEP_2, // Hướng dẫn đặt tay 2
+    // F_2.WAV
+    UI_EVT_ENROLL_CARD, // Hướng dẫn quẹt thẻ
+    // CARD.WAV
+    UI_EVT_ENROLL_PROCESSING, // Đang xử lý (Chờ AS608 ghép vân tay)
+    // PROCESS.WAV
+    UI_EVT_ENROLL_SUCCESS, // Thêm thành công
+    // SUCCESS.WAV
+    UI_EVT_ENROLL_FAIL, // Thêm thất bại
+    // FAIL.WAV
+    UI_EVT_WEB_ON, // Bật Web Server
+    UI_EVT_WEB_OFF // Tắt Web Server
 } ui_event_t;
 typedef struct
 {

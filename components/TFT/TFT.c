@@ -1,12 +1,17 @@
 #include <stdio.h>
 #include "TFT.h"
 #include "string.h"
+#include "ceec.h"
+#include "uit_20.h"
 
 #define CHUNK_SIZE MAX_SPI_CHUNK_SIZE / 2 // Đảm bảo phù hơp vói dung lượng bus
 #define CHUNK_WIDTH 320
 #define CHUNK_HEIGHT (uint16_t)(CHUNK_SIZE / CHUNK_WIDTH / 2)
 #define WIDTH 320
 #define HEIGHT 240
+
+#define LOGO_WIDTH 40
+#define LOGO_HEIGHT 40
 
 #define IMAGE_ADDR_OFFSET 0x026000
 
@@ -259,6 +264,7 @@ esp_err_t TFT_Init()
         uint8_t data[] = {TFT_ROTATION};
         TFT_WriteData(data, sizeof(data));
     }
+    swap_image_bytes((uint8_t *)uit, sizeof(uit));
     return err;
 }
 
@@ -266,10 +272,11 @@ static void TFT_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_
 {
     uint32_t i, b, j;
     uint32_t pixel_count = font.width * font.height;
-    
+
     // Tạo 1 mảng buffer trong RAM (Dùng DMA để truyền SPI tốc độ cao)
     uint8_t *char_buf = (uint8_t *)heap_caps_malloc(pixel_count * 2, MALLOC_CAP_DMA);
-    if (char_buf == NULL) return; // Hết RAM thì nghỉ vẽ
+    if (char_buf == NULL)
+        return; // Hết RAM thì nghỉ vẽ
 
     uint32_t idx = 0;
     for (i = 0; i < font.height; i++)
@@ -277,10 +284,13 @@ static void TFT_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_
         b = font.data[(ch - 32) * font.height + i];
         for (j = 0; j < font.width; j++)
         {
-            if ((b << j) & 0x8000) {
+            if ((b << j) & 0x8000)
+            {
                 char_buf[idx++] = color >> 8;
                 char_buf[idx++] = color & 0xFF;
-            } else {
+            }
+            else
+            {
                 char_buf[idx++] = bgcolor >> 8;
                 char_buf[idx++] = bgcolor & 0xFF;
             }
@@ -290,10 +300,47 @@ static void TFT_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_
     // Set khung và bắn nguyên 1 cục data qua SPI trong 1 nhịp duy nhất
     TFT_SetAddressWindow(x, y, x + font.width - 1, y + font.height - 1);
     TFT_WriteData(char_buf, idx);
-    
+
     // Nhớ giải phóng RAM
     free(char_buf);
 }
+
+static void drawPixel(int16_t x, int16_t y, uint16_t color)
+{
+    if (x < 0 || x >= TFT_SCREEN_WIDTH || y < 0 || y >= TFT_SCREEN_HEIGHT)
+    {
+        return;
+    }
+    TFT_SetAddressWindow(x, y, x, y);
+    uint8_t data[] = {color >> 8, color & 0xFF};
+    TFT_WriteData(data, sizeof(data));
+}
+
+/**
+ * @brief Vẽ ảnh lên màn hình và bỏ qua màu nền chỉ định
+ *
+ * @param x_start        Tọa độ X bắt đầu vẽ
+ * @param y_start        Tọa độ Y bắt đầu vẽ
+ * @param w              Chiều rộng ảnh
+ * @param h              Chiều cao ảnh
+ * @param data           Mảng dữ liệu ảnh (pointer tới uint16_t)
+ * @param background_color Giá trị màu cần xóa (ví dụ 0x0000 cho màu đen)
+ */
+void TFT_DrawImageTransparent(int16_t x_start, int16_t y_start, int16_t w, int16_t h, const uint16_t *data, uint16_t background_color1, uint16_t background_color2)
+{
+    for (int16_t y = 0; y < h; y++)
+    {
+        for (int16_t x = 0; x < w; x++)
+        {
+            uint16_t pixelColor = data[y * w + x];
+            if (pixelColor != background_color1 && pixelColor != background_color2)
+            {
+                drawPixel(x_start + x, y_start + y, pixelColor);
+            }
+        }
+    }
+}
+
 void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor)
 {
     while (*str)
@@ -307,9 +354,9 @@ void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint
                 break;
             }
 
-           if (*str == ' ')
+            if (*str == ' ')
             {
-                x += font.width; // CHỈNH SỬA Ở ĐÂY: Phải nhích con trỏ x lên
+                x += font.width;
                 str++;
                 continue;
             }
@@ -377,6 +424,28 @@ void TFT_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *dat
     {
         data[i] = (data[i] << 8) | (data[i] >> 8);
     }
+    TFT_SetAddressWindow(x, y, x + w - 1, y + h - 1);
+    TFT_WriteData((uint8_t *)data, sizeof(uint16_t) * w * h);
+}
+
+static void swap_image_bytes(uint8_t *data, size_t size)
+{
+    for (size_t i = 0; i < size; i += 2)
+    {
+        uint8_t temp = data[i];
+        data[i] = data[i + 1];
+        data[i + 1] = temp;
+    }
+}
+
+static void TFT_DrawImageNoSwap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data)
+{
+    if ((x >= TFT_WIDTH) || (y >= TFT_HEIGHT))
+        return;
+    if ((x + w - 1) >= TFT_WIDTH)
+        return;
+    if ((y + h - 1) >= TFT_HEIGHT)
+        return;
     TFT_SetAddressWindow(x, y, x + w - 1, y + h - 1);
     TFT_WriteData((uint8_t *)data, sizeof(uint16_t) * w * h);
 }
@@ -477,4 +546,27 @@ void TFT_ShutDown()
     vTaskDelay(pdMS_TO_TICKS(100));
     TFT_Sleep();
     vTaskDelay(pdMS_TO_TICKS(100));
+}
+
+static void TFT_PrintCenterScreen(const char *text, FontDef font, uint16_t color, uint16_t bgcolor)
+{
+    uint16_t text_width = strlen(text) * font.width;
+    uint16_t text_height = font.height;
+
+    uint16_t x = (text_width < 320) ? (320 - text_width) / 2 : 0;
+    uint16_t y = (text_height < 240) ? (240 - text_height) / 2 : 0;
+
+    TFT_WriteString(x, y, text, font, color, bgcolor);
+}
+
+void TFT_ShowEventMessage(char *message)
+{
+    TFT_FillScreen(TFT_WHITE);
+    TFT_PrintCentered(100, message, Font_16x26, TFT_BLACK, TFT_WHITE);
+}
+
+void TFT_DrawLogo(int16_t y_start)
+{
+    TFT_DrawImageNoSwap(TFT_WIDTH - LOGO_WIDTH, y_start, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)uit);
+    TFT_DrawImageTransparent(TFT_WIDTH - LOGO_WIDTH, y_start + LOGO_HEIGHT, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)ceec, 0x0000, 0xFFFF);
 }

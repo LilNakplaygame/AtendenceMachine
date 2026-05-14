@@ -19,11 +19,15 @@ const GIF_infor GIF_infor_array[GIF_NUM] = {
 const IMAGE_infor image_path_array[IMAGE_NUM] = {
     {.image_path = "/sdcard/image/access.bin", .audio_path = "/sdcard/AC.WAV"},
     {.image_path = "/sdcard/image/deny.bin", .audio_path = "/sdcard/DN.WAV"},
-    {.image_path = "/sdcard/image/register.bin", .audio_path = ""},
-    {.image_path = "/sdcard/image/finger.bin", .audio_path = ""},
-    {.image_path = "/sdcard/image/card.bin", .audio_path = ""},
-    {.image_path = "/sdcard/image/success.bin", .audio_path = ""},
-    {.image_path = "/sdcard/image/sync.bin", .audio_path = ""}};
+};
+
+const char *EVENT_NAME_MESSAGE[EVENT_NUM] = {
+    [REGISTER] = "Enrolling Fingerprint",
+    [FINGERPRINT] = "Authenticating Fingerprint",
+    [CARD] = "Authenticating Card",
+    [SUCCESS] = "Login Successful",
+    [DATASYNCH] = "Synchronizing Data",
+};
 
 esp_err_t data_spi_bus_init(void)
 {

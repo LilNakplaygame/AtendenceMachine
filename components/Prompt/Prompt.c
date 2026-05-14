@@ -18,7 +18,7 @@ static const char *TAG = "PROMPT";
 //     {.path = "/sdcard/AC.WAV", .prompt_text = "Cho tôi một lời chào ngày mới(dưới 10 từ, nội dung trả vể chỉ có lời chào)"}};
 
 static prompt_format_t type_of_content[] = {
-    {.path = "/sdcard/AC.WAV", .prompt_text = "Cho tôi một lời chúc ngày mới (dưới 10 từ, nội dung trả vể chỉ có lời chúc)"}};
+    {.path = "/sdcard/xin_cam_on.WAV", .prompt_text = "Cho tôi một lời chúc ngày mới (dưới 10 từ, nội dung trả vể chỉ có lời chúc)"}};
 
 #define NUM_TYPE_OF_CONTENT (sizeof(type_of_content) / sizeof(type_of_content[0]))
 
@@ -104,4 +104,9 @@ esp_err_t prompt_content()
     free(response_buffer);
     free(content_buffer);
     return ESP_OK;
+}
+
+esp_err_t save_audio_content(const char *content, const char *file_path)
+{
+    return http_client_secure_download(content, file_path);
 }
