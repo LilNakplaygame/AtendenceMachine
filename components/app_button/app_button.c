@@ -23,7 +23,8 @@ static TaskHandle_t s_task_handle = NULL;
 static btn_callback_t s_cb_short = NULL;
 static btn_callback_t s_cb_long = NULL;
 
-static bool s_is_long_detected = false; // Cờ đánh dấu đã xử lý long press chưa
+static bool s_is_long_detected = false;
+static bool s_is_pressed = false; // Cờ đánh dấu đã xử lý long press chưa
 
 // --- Helper: Đọc trạng thái nút ---
 static bool is_button_active(void)
@@ -80,29 +81,37 @@ static void button_task(void *arg)
             if (is_button_active())
             {
                 // --- NHẤN XUỐNG (PRESS) ---
-                ESP_LOGD(TAG, "Pressed");
-                s_is_long_detected = false;
+                if (!s_is_pressed) // Chỉ kích hoạt khi TRƯỚC ĐÓ chưa nhấn
+                {
+                    ESP_LOGD(TAG, "Pressed");
+                    s_is_pressed = true; // Khóa lại, không cho rung tay kích hoạt lần nữa
+                    s_is_long_detected = false;
 
-                // Bắt đầu đếm giờ Long Press
-                esp_timer_stop(s_long_timer);
-                esp_timer_start_once(s_long_timer, s_config.long_press_ms * 1000);
+                    // Bắt đầu đếm giờ Long Press 1 lần duy nhất
+                    esp_timer_stop(s_long_timer);
+                    esp_timer_start_once(s_long_timer, s_config.long_press_ms * 1000);
+                }
             }
             else
             {
                 // --- NHẢ RA (RELEASE) ---
-#if DEBUG_BUTTON
-                ESP_LOGD(TAG, "Released");
-#endif
-                esp_timer_stop(s_long_timer); // Hủy đếm long press
-
-                // Nếu chưa từng long press thì đây là short press
-                if (!s_is_long_detected)
+                if (s_is_pressed) // Đang nhấn mà nhả ra thì mới tính
                 {
 #if DEBUG_BUTTON
-                    ESP_LOGI(TAG, "Event: SHORT PRESS");
+                    ESP_LOGD(TAG, "Released");
 #endif
-                    if (s_cb_short)
-                        s_cb_short();
+                    s_is_pressed = false;         // Mở khóa cho lần bấm tiếp theo
+                    esp_timer_stop(s_long_timer); // Hủy đếm long press
+
+                    // Nếu chưa từng long press thì đây là short press
+                    if (!s_is_long_detected)
+                    {
+#if DEBUG_BUTTON
+                        ESP_LOGI(TAG, "Event: SHORT PRESS");
+#endif
+                        if (s_cb_short)
+                            s_cb_short();
+                    }
                 }
             }
         }

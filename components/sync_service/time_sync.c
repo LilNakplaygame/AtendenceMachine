@@ -19,15 +19,8 @@ void time_sync_notification_cb(struct timeval *tv)
 {
     ESP_LOGI(TAG, "SNTP Callback: Đã lấy được giờ chuẩn quốc tế!");
 
-    // ========================================================
-    // BƯỚC 1: BÁO CHO QUẢN LÝ ĐỒNG BỘ (sync_service.c)
-    // ========================================================
-    // Gọi hàm này để lưu giờ vào NVS và "Nhả" Semaphore đánh thức sync_worker_task
     sync_service_mark_reliable(tv->tv_sec);
 
-    // ========================================================
-    // BƯỚC 2: RA LỆNH CHO THỦ KHO (task_logging) ĐỒNG BỘ THẺ NHỚ
-    // ========================================================
     if (q_logging != NULL)
     {
         log_msg_t cmd_msg;

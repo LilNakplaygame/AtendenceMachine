@@ -33,6 +33,7 @@ typedef enum
     UI_EVT_WEB_ON, // Bật Web Server
     UI_EVT_WEB_OFF // Tắt Web Server
 } ui_event_t;
+
 typedef struct
 {
     ui_event_t event;

@@ -166,7 +166,7 @@ static void ui_draw_web_screen(const char *ip_addr)
     TFT_PrintCentered(10, "WEB ADMIN MODE", Font_11x18, TFT_WHITE, TFT_BLUE);
 
     TFT_PrintCentered(80, "Access the browser:", Font_11x18, TFT_BLACK, COLOR_BG_WEB);
-    TFT_PrintCentered(110, "http://maychamcong.local", Font_11x18, TFT_RED, COLOR_BG_WEB);
+    TFT_PrintCentered(110, "attendance-device.local", Font_11x18, TFT_RED, COLOR_BG_WEB);
 
     TFT_PrintCentered(160, "Or the backup IP:", Font_11x18, TFT_BLACK, COLOR_BG_WEB);
     if (strlen(ip_addr) > 0)
@@ -211,13 +211,14 @@ static void TFT_task(void *pvParameters)
             {
             // ---- ĐIỂM DANH ----
             case UI_EVT_ACCESS_GRANTED:
+                ESP_LOGI(TAG, "Diem danh");
                 xQueueSend(QueuetoSpeaker, "/sdcard/audio/AC.wav", 0);
-                ui_draw_popup(cmd.user_id, cmd.user_name, "THANH CONG", true);
+                ui_draw_popup(cmd.user_id, cmd.user_name, "SUCCESS", true);
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS);
                 break;
 
             case UI_EVT_ACCESS_DENIED:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/tu_choi.wav", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/audio/TU_CHOI.WAV", 0);
                 ui_draw_popup(NULL, NULL, "ACCESS DENIED", false);
                 // if (strlen(cmd.msg) > 0)
                 //     TFT_PrintCentered(120, cmd.msg, Font_11x18, TFT_RED, TFT_WHITE);
@@ -352,7 +353,7 @@ void app_ui_init(void)
 
     // Bật 2 Task lên để bắt đầu lắng nghe
     xTaskCreatePinnedToCore(TFT_task, "TFT_task", 4096, NULL, 12, &TFT_task_handle, 1);
-    // xTaskCreatePinnedToCore(audio_task, "audio_task", 4096, NULL, 11, &audio_task_handle, 1);
+    xTaskCreatePinnedToCore(audio_task, "audio_task", 4096, NULL, 11, &audio_task_handle, 1);
 
     app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
 }

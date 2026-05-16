@@ -111,19 +111,25 @@ static void sync_worker_task(void *arg)
 
     bool sync_success = false;
 
-    // 1. Chờ WiFi kết nối
     if (wifi_manager_wait_connected(WIFI_CONNECT_TIMEOUT_MS) == ESP_OK)
     {
         ESP_LOGI(TAG, "WiFi connected. Waiting for SNTP auto-sync callback...");
 
-        // Reset (làm sạch) Semaphore trước khi chờ, phòng trường hợp bị rác
-        xSemaphoreTake(s_sync_sem, 0);
-
-        // 2. NGỦ ĐÔNG chờ Callback đánh thức (Tối đa 15 giây)
-        if (xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(NTP_SYNC_TIMEOUT_MS)) == pdTRUE)
+        // BẮT BUỘC PHẢI CHECK NULL Ở ĐÂY
+        if (s_sync_sem != NULL)
         {
-            // Nếu lấy được Semaphore -> SNTP đã gọi Callback thành công
-            sync_success = true;
+            // Reset (làm sạch) Semaphore trước khi chờ
+            xSemaphoreTake(s_sync_sem, 0);
+
+            // 2. NGỦ ĐÔNG chờ Callback đánh thức (Tối đa 15 giây)
+            if (xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(NTP_SYNC_TIMEOUT_MS)) == pdTRUE)
+            {
+                sync_success = true;
+            }
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Loi: Semaphore chua duoc khoi tao!");
         }
     }
 
@@ -191,23 +197,33 @@ esp_err_t sync_service_start(void)
     return ESP_OK;
 }
 
-// Hàm này để gọi khi vừa nhấn nút trên Web
 esp_err_t sync_service_trigger_from_web(void)
 {
     if (s_is_sync_running)
         return ESP_FAIL;
-    xTaskCreate(sync_worker_task, "web_sync", DAILY_TASK_STACK_SIZE, (void *)REASON_WEB, 5, NULL);
+
+    s_is_sync_running = true; // Dựng cờ ngay lập tức
+    if (xTaskCreate(sync_worker_task, "web_sync", DAILY_TASK_STACK_SIZE, (void *)REASON_WEB, 5, NULL) != pdPASS)
+    {
+        s_is_sync_running = false; // Tạo task lỗi thì hạ cờ
+        return ESP_FAIL;
+    }
     return ESP_OK;
 }
 
-// Hàm này CỰC KỲ QUAN TRỌNG: Gọi ngay khi WiFi có IP để "đá đít" hệ thống lấy giờ ngay
+// Sửa hàm gọi từ WiFi
 esp_err_t sync_service_trigger_now(void)
 {
     if (s_is_sync_running || s_is_time_reliable)
-        return ESP_OK; // Đang chạy hoặc giờ đã đúng rồi thì không cần gọi lại
+        return ESP_OK;
 
-    BaseType_t ret = xTaskCreate(sync_worker_task, "wifi_trigger_sync", DAILY_TASK_STACK_SIZE, (void *)REASON_RETRY, 5, NULL);
-    return (ret == pdPASS) ? ESP_OK : ESP_FAIL;
+    s_is_sync_running = true; // Dựng cờ ngay lập tức
+    if (xTaskCreate(sync_worker_task, "wifi_trigger_sync", DAILY_TASK_STACK_SIZE, (void *)REASON_RETRY, 5, NULL) != pdPASS)
+    {
+        s_is_sync_running = false;
+        return ESP_FAIL;
+    }
+    return ESP_OK;
 }
 
 bool sync_service_is_time_valid(void)

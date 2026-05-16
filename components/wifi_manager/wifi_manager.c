@@ -94,18 +94,34 @@ static void event_handler(void *arg, esp_event_base_t event_base,
     }
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED)
     {
-        if (s_retry_num < MAX_RETRY)
+        // Xóa cờ báo kết nối vì đã rớt mạng
+        xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+
+        // <--- BẮT ĐẦU FIX TẠI ĐÂY --->
+        // Kiểm tra xem máy có đang trong quá trình CỐ TÌNH ngắt mạng để cài mạng mới không
+        if (s_conn_status == WIFI_CONN_CONNECTING)
         {
-            esp_wifi_connect();
-            s_retry_num++;
-            WIFI_LOGW("Retry connect to AP (%d/%d)", s_retry_num, MAX_RETRY);
+            WIFI_LOGI("Đang chuyển mạng mới, chặn auto-reconnect vào mạng cũ.");
+            // KHÔNG gọi esp_wifi_connect() ở đây.
+            // Nếu mạng mới nhập sai pass, kết nối sẽ không thành công,
+            // Task ở bên kia sẽ đợi hết 30s (timeout) và báo THẤT BẠI. Rất an toàn!
         }
         else
         {
-            xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
-            WIFI_LOGE("Connect to AP failed after max retries");
+            // Logic Auto-reconnect bình thường (Dành cho trường hợp đang dùng mà rớt mạng)
+            if (s_retry_num < MAX_RETRY)
+            {
+                esp_wifi_connect();
+                s_retry_num++;
+                WIFI_LOGW("Retry connect to AP (%d/%d)", s_retry_num, MAX_RETRY);
+            }
+            else
+            {
+                xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
+                WIFI_LOGE("Connect to AP failed after max retries");
+            }
         }
-        xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+        // <--- KẾT THÚC FIX --->
     }
     else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP)
     {
@@ -114,6 +130,8 @@ static void event_handler(void *arg, esp_event_base_t event_base,
         esp_netif_set_default_netif(s_netif_sta);
         WIFI_LOGI("Set Default Netif to STA");
         app_mdns_refresh();
+
+        // Reset lại bộ đếm retry khi đã kết nối thành công
         s_retry_num = 0;
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
     }
@@ -139,7 +157,6 @@ static void event_handler(void *arg, esp_event_base_t event_base,
     }
 }
 
-/* --- Internal Helper --- */
 static void wifi_init_softap(void)
 {
     esp_netif_create_default_wifi_ap();

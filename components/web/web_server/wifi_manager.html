@@ -186,16 +186,16 @@
             // 2. Thay đổi giao diện thành trang chờ (Chống người dùng bấm bậy)
             document.querySelector('.card-wifi').innerHTML = `
         <div style="text-align: center; padding: 20px;">
-            <h2 style="color: #28a745;">🚀 Đang hòa mạng nhà bạn...</h2>
+            <h2 style="color: #28a745;">Đang hòa mạng nhà bạn...</h2>
             <p>Vui lòng kết nối điện thoại vào Wi-Fi <b>${ssid}</b></p>
             <p>Trình duyệt sẽ tự động chuyển hướng sau vài giây.</p>
-            <p>Nếu không tự chuyển, hãy truy cập: <br><a href="http://maychamcong.local" style="font-size: 20px; font-weight: bold;">http://maychamcong.local</a></p>
+            <p>Nếu không tự chuyển, hãy truy cập: <br><a href="http://attendance-device.local" style="font-size: 20px; font-weight: bold;">http://attendance-device.local</a></p>
         </div>
     `;
 
             // 3. Delay 8 giây để ESP32 kịp lấy IP và điện thoại kịp đổi mạng, sau đó mới đá sang mDNS
             setTimeout(() => {
-                window.location.href = "http://maychamcong.local";
+                window.location.href = "http://attendance-device.local";
             }, 8000);
         }
 

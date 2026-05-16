@@ -49,8 +49,7 @@ typedef enum
 QueueHandle_t q_attendance = NULL;
 QueueHandle_t q_logging = NULL;
 
-static TaskHandle_t s_web_task_handle = NULL;
-
+static volatile bool s_is_web_task_running = false;
 // Struct bảo vệ dữ liệu giữa Web Task và hệ thống (thay thế extern)
 typedef struct
 {
@@ -377,6 +376,19 @@ static void task_logging(void *arg)
     {
         if (xQueueReceive(q_logging, &log_entry, portMAX_DELAY) == pdPASS)
         {
+            // --- THÊM ĐOẠN NÀY ĐỂ CHẶN LỆNH TỪ SNTP ---
+            if (log_entry.is_cmd_sync_offline)
+            {
+                ESP_LOGI("LOG_TASK", "Nhan lenh dong bo tu SNTP! Bat dau xu ly ban ghi Offline...");
+
+                // GỌI HÀM XỬ LÝ ĐỒNG BỘ OFFLINE Ở ĐÂY (NẾU CÓ)
+                // Ví dụ: Sheet_SyncOfflineData();
+
+                continue; // Xong việc thì quay vòng lặp, bỏ qua phần dưới
+            }
+            // ------------------------------------------
+
+            // NẾU LÀ DATA QUẸT THẺ BÌNH THƯỜNG THÌ CHẠY XUỐNG ĐÂY
             if (log_entry.is_time_synced)
             {
                 // ---- ĐÃ CÓ MẠNG / NTP ----
@@ -384,8 +396,7 @@ static void task_logging(void *arg)
                 struct tm timeinfo;
                 localtime_r(&real_time, &timeinfo);
 
-                // 1. Tạo tên file theo chuẩn DOS 8.3 (Tối đa 8 ký tự trước dấu chấm)
-                // Ví dụ: Năm 2026, tháng 05 -> "L_2605.csv" (File name 6 ký tự)
+                // 1. Tạo tên file theo chuẩn DOS 8.3
                 char file_path[32];
                 snprintf(file_path, sizeof(file_path), "L_%02d%02d.csv",
                          (timeinfo.tm_year % 100), timeinfo.tm_mon + 1);
@@ -412,48 +423,75 @@ static void task_logging(void *arg)
 
 static void open_web_task(void *pvParameters)
 {
+    ESP_LOGI("WEB_TASK", ">>> Task bắt đầu chạy...");
+
     if (web_portal_is_open())
     {
-        // ĐANG BẬT -> RA LỆNH TẮT
+        ESP_LOGI("WEB_TASK", "Đang gọi web_portal_close()...");
         web_portal_close();
-        app_ui_send_event(UI_EVT_WEB_OFF, NULL, NULL, NULL);
+        ESP_LOGI("WEB_TASK", "Đã đóng Portal, gửi event UI...");
+        app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
     }
     else
     {
-        // ĐANG TẮT -> RA LỆNH BẬT
+        ESP_LOGI("WEB_TASK", "Đang gọi web_portal_open()...");
         web_portal_open();
+        ESP_LOGI("WEB_TASK", "Portal mở xong, đang check IP...");
 
-        // 1. LẤY ĐỊA CHỈ IP THẬT CỦA ESP32
-        char ip_str[32] = "192.168.4.1"; // Mặc định là IP lúc phát Wi-Fi (AP mode)
+        char ip_str[32] = "192.168.4.1";
 
-        esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"); // Lấy card mạng kết nối Wi-Fi nhà
+        esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
         if (netif)
         {
+            ESP_LOGI("WEB_TASK", "Đã lấy được Netif handle.");
             esp_netif_ip_info_t ip_info;
             if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK && ip_info.ip.addr != 0)
             {
-                // Nếu đã nối mạng nhà thành công -> Lấy IP mạng nhà
                 esp_ip4addr_ntoa(&ip_info.ip, ip_str, sizeof(ip_str));
+                ESP_LOGI("WEB_TASK", "IP lấy được: %s", ip_str);
             }
         }
+        else
+        {
+            ESP_LOGW("WEB_TASK", "Không lấy được Netif handle (Có thể STA chưa init)");
+        }
 
-        // 2. Bắn sự kiện hiển thị màn hình Web kèm theo cái IP vừa lấy được
+        ESP_LOGI("WEB_TASK", "Gửi event UI_EVT_WEB_ON...");
         app_ui_send_event(UI_EVT_WEB_ON, NULL, NULL, ip_str);
     }
 
-    s_web_task_handle = NULL;
+    ESP_LOGI("WEB_TASK", "<<< Task kết thúc, nhả cờ.");
+    s_is_web_task_running = false;
     vTaskDelete(NULL);
 }
 
 static void cb_btn_long(void)
 {
-    // Nếu Task web đang chạy rồi thì bỏ qua, không tạo thêm nữa
-    if (s_web_task_handle != NULL)
+    static uint32_t last_press_time = 0;
+    uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+
+    if (s_is_web_task_running)
     {
-        ESP_LOGW(TAG, "Web task is already running! Ignore button.");
-        return;
+        if (now - last_press_time > 10000)
+        { // Nếu kẹt hơn 10s
+            ESP_LOGE("BUTTON", "Task bị treo quá lâu! Ép nhả cờ để chạy lại.");
+            s_is_web_task_running = false;
+        }
+        else
+        {
+            ESP_LOGW("BUTTON", "Web task is already running! Ignore button.");
+            return;
+        }
     }
-    xTaskCreate(open_web_task, "open_web_task", 8192, NULL, 5, &s_web_task_handle);
+
+    last_press_time = now;
+    s_is_web_task_running = true;
+    xTaskCreate(open_web_task, "open_web_task", 8192, NULL, 5, NULL);
+}
+
+static void cb_btn_short(void)
+{
+    app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
 }
 
 void app_reset_enroll_status()
@@ -466,6 +504,8 @@ void app_reset_enroll_status()
     }
 }
 
+// #define CONFIG_PM_ENABLE 1
+
 esp_err_t app_init(void)
 {
     ESP_LOGI(TAG, "Booting System...");
@@ -473,13 +513,13 @@ esp_err_t app_init(void)
     // ========================================================
     // 1. CẤU HÌNH CƠ BẢN (Nguồn & NVS)
     // ========================================================
-#if CONFIG_PM_ENABLE
-    esp_pm_config_t pm_config = {
-        .max_freq_mhz = 240,
-        .min_freq_mhz = 80,
-        .light_sleep_enable = true};
-    ESP_ERROR_CHECK(esp_pm_configure(&pm_config));
-#endif
+    // #if CONFIG_PM_ENABLE
+    //     esp_pm_config_t pm_config = {
+    //         .max_freq_mhz = 240,
+    //         .min_freq_mhz = 80,
+    //         .light_sleep_enable = false};
+    //     ESP_ERROR_CHECK(esp_pm_configure(&pm_config));
+    // #endif
 
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
@@ -521,6 +561,7 @@ esp_err_t app_init(void)
         .long_press_ms = BUTTON_LONG_PRESS_MS}; // Giữ 2 giây theo chuẩn UI/UX của bạn
     app_button_init(&button_config);
     app_button_set_long_press_cb(cb_btn_long);
+    app_button_set_short_press_cb(cb_btn_short);
 
     wifi_manager_init();
     app_mdns_init("Attendance-Device", "attendance-device");

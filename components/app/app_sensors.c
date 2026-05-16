@@ -301,14 +301,17 @@ esp_err_t app_sensors_wait_for_finger(uint16_t *out_id)
 
     if (xQueueReceive(s_fp_enroll_queue, &received_id, pdMS_TO_TICKS(FP_ENROLL_TIMEOUT_MS)) == pdTRUE)
     {
-        if (received_id != 0xFFFF)
+
+        if (received_id < 0xFF00)
         {
             *out_id = received_id;
-            ret = ESP_OK;
+            ret = ESP_OK; // Đăng ký thành công thực sự
         }
         else
         {
-            ret = ESP_FAIL;
+            // Rơi vào các trường hợp lỗi: Trùng vân tay, đầy bộ nhớ, timeout...
+            ESP_LOGW(TAG, "Enroll Failed with error code: 0x%04X", received_id);
+            ret = ESP_FAIL; // Báo thất bại
         }
     }
 
@@ -342,13 +345,6 @@ void app_sensors_init(QueueHandle_t main_attendance_queue)
     {
         ESP_LOGE(TAG, "Loi khoi tao cam bien van tay AS608!");
     }
-
-    // ==========================================
-    // 2. CẤU HÌNH VÀ KHỞI TẠO ĐẦU ĐỌC THẺ (NFC/PN532/RC522)
-    // ==========================================
-    // LƯU Ý: Ở code cũ bạn nối chân I2C cứng (7, 15).
-    // Tôi đã đồng bộ lại bằng Macro trong app_defs.h của bạn cho chuẩn.
-    // Nếu board thực tế của bạn dùng chân 15 cho SCL, hãy sửa lại trong app_defs.h!
     nfc_driver_config_t nfc_config = {
         .sda_io_num = PN532_SDA_GPIO_NUM,
         .scl_io_num = PN532_SCL_GPIO_NUM,

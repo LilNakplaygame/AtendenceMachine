@@ -1,6 +1,6 @@
 {
-    "idf.currentSetup": "c:\\Espressif\\frameworks\\esp-idf-v5.5.1",
-    "idf.portWin": "COM15",
+    "idf.currentSetup": "d:\\IDF\\esp\\v5.4.1\\esp-idf",
+    "idf.portWin": "COM10",
     "idf.flashType": "UART",
     "idf.customExtraVars": {
         "IDF_TARGET": "esp32s3"
