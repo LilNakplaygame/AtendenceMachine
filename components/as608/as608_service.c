@@ -1,0 +1,194 @@
+/**
+ * @file as608_service.c
+ * @brief Implementation of AS608 Service Workflows (Optimized & Logged)
+ */
+
+#include "as608_service.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "SVC";
+
+static SemaphoreHandle_t s_mutex = NULL;
+
+#define AS608_LOCK()                                         \
+    do                                                       \
+    {                                                        \
+        if (s_mutex)                                         \
+            xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY); \
+    } while (0)
+
+#define AS608_UNLOCK()                        \
+    do                                        \
+    {                                         \
+        if (s_mutex)                          \
+            xSemaphoreGiveRecursive(s_mutex); \
+    } while (0)
+
+esp_err_t as608_service_init(as608_config_t *config)
+{
+    if (config == NULL)
+    {
+        ESP_LOGE(TAG, "Config NULL");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_mutex)
+        s_mutex = xSemaphoreCreateRecursiveMutex();
+    return as608_driver_init(config);
+}
+
+void as608_service_deinit(void)
+{
+    AS608_LOCK();
+    as608_driver_deinit();
+    AS608_UNLOCK();
+    if (s_mutex)
+    {
+        vSemaphoreDelete(s_mutex);
+        s_mutex = NULL;
+    }
+}
+
+esp_err_t as608_service_scan(uint8_t buffer_id, uint32_t timeout_ms)
+{
+    esp_err_t ret;
+    ret = as608_wait_for_touch(timeout_ms);
+    AS608_LOCK();
+    if (ret != ESP_OK)
+    {
+        AS608_UNLOCK();
+        return ret;
+    }
+
+    ESP_LOGI(TAG, "Finger detected! Processing...");
+
+    ret = cmd_get_image();
+    if (ret != ESP_OK)
+    {
+        AS608_UNLOCK();
+        ESP_LOGE(TAG, "Get Img Fail: %d", ret);
+        return ret;
+    }
+
+    ret = cmd_img_to_tz(buffer_id);
+    if (ret != ESP_OK)
+    {
+        AS608_UNLOCK();
+        ESP_LOGE(TAG, "Img2Tz Fail: %d", ret);
+        return ret;
+    }
+    AS608_UNLOCK();
+    return ESP_OK;
+}
+
+esp_err_t as608_service_enroll(uint16_t *target_id)
+{
+    esp_err_t ret;
+    AS608_LOCK();
+    ESP_LOGI(TAG, "Enroll Step 2: Place finger again...");
+    ret = cmd_reg_model();
+    if (ret != ESP_OK)
+    {
+        AS608_UNLOCK();
+        ESP_LOGW(TAG, "Merge Fail (Finger mismatch/bad quality)");
+        return ret;
+    }
+    ret = cmd_store(AS608_CHAR_BUFFER_1, *target_id);
+    if (ret != ESP_OK)
+    {
+        AS608_UNLOCK();
+        ESP_LOGE(TAG, "Store Fail: %d", ret);
+        return ret;
+    }
+    AS608_UNLOCK();
+    ESP_LOGI(TAG, "Enroll Success ID: %d", *target_id);
+    return ESP_OK;
+}
+
+esp_err_t as608_service_search(as608_finger_data_t *result, uint8_t buffer_id, uint16_t limit)
+{
+    esp_err_t ret;
+    if (limit == 0)
+        limit = 1000;
+    AS608_LOCK();
+    ret = cmd_search(buffer_id, 0, limit, &result->id, &result->score);
+
+    if (ret == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Match ID: %d (Score: %d)", result->id, result->score);
+    }
+    else if (ret != ESP_ERR_NOT_FOUND)
+    {
+        ESP_LOGE(TAG, "Search Err: %d", ret);
+    }
+    AS608_UNLOCK();
+    return ret;
+}
+
+esp_err_t as608_service_delete_id(uint16_t finger_id, uint16_t count)
+{
+    AS608_LOCK();
+    ESP_LOGI(TAG, "Del ID: %d (Cnt: %d)", finger_id, count);
+    esp_err_t ret = cmd_delete(finger_id, count);
+    AS608_UNLOCK();
+    return ret;
+}
+
+esp_err_t as608_service_delete_all(void)
+{
+    AS608_LOCK();
+    ESP_LOGW(TAG, "Deleting ALL...");
+    esp_err_t ret = cmd_empty();
+    AS608_UNLOCK();
+    return ret;
+}
+
+esp_err_t as608_get_next_free_id(uint16_t *out_id)
+{
+    esp_err_t ret;
+    uint8_t table[32];
+    int total_pages = (AS608_CAPACITY + 255) / 256;
+
+    AS608_LOCK(); // Khóa toàn bộ quá trình duyệt bảng
+
+    for (int page = 0; page < total_pages; page++)
+    {
+        ret = cmd_read_index_table(page, table);
+        if (ret != ESP_OK)
+        {
+            AS608_UNLOCK(); // Lỗi đọc bảng, phải unlock
+            return ret;
+        }
+
+        for (int i = 0; i < 32; i++)
+        {
+            if (table[i] != 0xFF)
+            {
+                for (int bit = 0; bit < 8; bit++)
+                {
+                    if (!((table[i] >> bit) & 0x01))
+                    {
+                        uint16_t found_id = (page * 256) + (i * 8) + bit;
+                        if (found_id < AS608_CAPACITY)
+                        {
+                            *out_id = found_id;
+                            ESP_LOGI(TAG, "Found Free ID: %d", found_id);
+                            AS608_UNLOCK();
+                            return ESP_OK;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ESP_LOGW(TAG, "Library Full!");
+    AS608_UNLOCK();
+    return ESP_FAIL;
+}
+
+void as608_service_resume(void)
+{
+    as608_resume_irq();
+}

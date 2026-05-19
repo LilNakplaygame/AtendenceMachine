@@ -1,25 +1,11 @@
 {
-  "C_Cpp.intelliSenseEngine": "default",
-  "idf.portWin": "COM9",
-  "idf.flashType": "UART",
-  "files.associations": {
-    "wifi_station.h": "c",
-    "as608.h": "c",
-    "stdbool.h": "c",
-    "http_client.h": "c",
-    "stdint.h": "c",
-    "text_encoding": "c",
-    "thread": "c",
-    "esp_log.h": "c",
-    "format": "c",
-    "nvs_flash.h": "c",
-    "nvs.h": "c",
-    "freertos.h": "c",
-    "gpio.h": "c",
-    "mdns_helper.h": "c",
-    "inttypes.h": "c",
-    "i2c_master.h": "c",
-    "pn532.h": "c",
-    "string.h": "c"
-  }
+    "idf.currentSetup": "c:\\Espressif\\frameworks\\esp-idf-v5.5.1",
+    "idf.portWin": "COM10",
+    "idf.flashType": "UART",
+    "idf.customExtraVars": {
+        "IDF_TARGET": "esp32s3"
+    },
+    "idf.openOcdConfigs": [
+        "board/esp32s3-builtin.cfg"
+    ]
 }

@@ -1,0 +1,42 @@
+GIF Happy birthday: 0x000000
+    frame1: 0x000000
+    frame2: 0x026000
+    frame3: 0x04C000
+    frame4: 0x072000
+    frame5: 0x098000
+    frame6: 0x0BE000
+    frame7: 0x0E4000
+    frame8: 0x10A000
+    frame9: 0x130000
+    frame10: 0x156000
+    frame11: 0x17C000
+
+GIF 20/11: 0x1A2000
+    frame1: 0x1A2000
+    frame2: 0x1C8000
+    frame3: 0x1EE000
+
+GIF 20/10: 0x214000
+    frame1: 0x214000
+    frame2: 0x23A000 
+    frame3: 0x260000
+    frame4: 0x286000
+    frame5: 0x2AC000
+    frame6: 0x2D2000
+    frame7: 0x2F8000
+    frame8: 0x31E000
+
+GIF 8/3: 0x344000
+    frame1: 0x344000
+    frame2: 0x36A000
+    frame3: 0x390000
+    frame4: 0x3B6000
+    frame5: 0x3DC000
+
+IMAGE ACCESS: 0x402000
+IMAGE deny: 0x428000
+IMAGE REGISTER: 0x44E000 - Đang thực hiện đăng kí
+IMAGE FINGERPRINT: 0x474000 - vui vòng quét vân tay
+IMAGE CARD: 0x49A000 - Vui lòng quét thẻ
+IMAGE SUCCESS: 0x4C0000
+IMAGE DATASYNCH: 0x4E6000 

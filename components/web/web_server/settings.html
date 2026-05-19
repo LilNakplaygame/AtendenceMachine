@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <title>Settings</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
+    <link rel="stylesheet" href="/style.css" />
+    <style>
+        input[type="password"],
+        input[type="text"] {
+            width: 100%;
+            padding: 12px;
+            margin: 8px 0;
+            display: inline-block;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            box-sizing: border-box;
+            font-size: 14px;
+        }
+
+        input[type="submit"] {
+            width: 100%;
+            background-color: #004a80;
+            color: white;
+            padding: 12px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: normal;
+        }
+
+        input[type="submit"]:hover {
+            background-color: #003359;
+        }
+
+        .btn-deep-sleep {
+            background-color: #c62828;
+            color: white;
+            padding: 10px 24px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: normal;
+            transition: background 0.3s;
+        }
+
+        .btn-deep-sleep:hover {
+            background-color: #8e0000;
+        }
+
+        .deep-sleep-wrap {
+            text-align: center;
+            margin-top: 30px;
+            margin-bottom: 20px;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="loader">
+        <div class="loading"></div>
+    </div>
+
+    <section class="topnav">
+        <div class="tabs-container">
+            <a class="tab" href="/wifi_manager">Wifi Config</a>
+            <a class="tab" href="/">Members</a>
+            <a class="tab" href="/settings">Settings</a>
+            <span class="tab-slider slider-settings"></span>
+        </div>
+    </section>
+
+    <section class="wifi-config">
+        <div class="content">
+
+            <div class="card-grid">
+                <div class="card-wifi">
+                    <form id="changePassForm" class="form-wifi form-settings">
+                        <label for="oldPass">Current Password</label>
+                        <input type="password" id="oldPass" placeholder="Enter current password" required />
+
+                        <label for="newPass">New Password</label>
+                        <input type="password" id="newPass" placeholder="Enter new password" required />
+
+                        <label for="newPass2">Confirm New Password</label>
+                        <input type="password" id="newPass2" placeholder="Confirm new password" required />
+
+                        <input type="submit" value="Change Password" />
+                    </form>
+                    <div id="change-pass-result" class="value"></div>
+                </div>
+            </div>
+
+            <div class="deep-sleep-wrap">
+                <button id="btn-deep-sleep" type="button" class="btn-deep-sleep">
+                    Enter Deep Sleep
+                </button>
+            </div>
+
+        </div>
+    </section>
+
+    <script>
+        function showLoader(show) {
+            const loader = document.getElementById('loader');
+            if (loader) loader.style.display = show ? 'flex' : 'none';
+        }
+
+        // Handle Change Password
+        document.getElementById('changePassForm')?.addEventListener('submit', function (e) {
+            e.preventDefault();
+            const oldPass = document.getElementById('oldPass').value;
+            const newPass = document.getElementById('newPass').value;
+            const newPass2 = document.getElementById('newPass2').value;
+
+            if (newPass !== newPass2) {
+                alert("Passwords do not match!");
+                return;
+            }
+
+            showLoader(true);
+            const req = new XMLHttpRequest();
+            req.onreadystatechange = function () {
+                if (req.readyState === 4) {
+                    showLoader(false);
+                    let resp = JSON.parse(req.responseText || "{}");
+                    document.getElementById('change-pass-result').textContent = (req.status === 200 && resp.status === "success") ? "Updated successfully!" : "Update failed!";
+                }
+            };
+            req.open("POST", "/settings/change_password", true);
+            req.setRequestHeader("Content-Type", "application/json");
+            req.send(JSON.stringify({ old: oldPass, new: newPass }));
+        });
+
+        // Handle Deep Sleep
+        document.getElementById('btn-deep-sleep')?.addEventListener('click', function () {
+            if (confirm("Shut down device to Deep Sleep?")) {
+                const req = new XMLHttpRequest();
+                req.open("POST", "/settings/deep_sleep", true);
+                req.send("{}");
+            }
+        });
+    </script>
+    <script src="/common.js"></script>
+</body>
+
+</html>
