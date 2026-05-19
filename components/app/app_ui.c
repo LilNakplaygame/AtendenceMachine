@@ -9,6 +9,7 @@
 #include "audio.h"
 #include "sync_service.h"
 #include <time.h>
+#include "Battery.h"
 
 static const char *TAG = "UI_MODULE";
 
@@ -82,7 +83,6 @@ static void ui_draw_booting(void)
     TFT_FillScreen(TFT_BLACK);
     TFT_PrintCentered(100, "SYSTEM BOOTING...", Font_16x26, TFT_WHITE, TFT_BLACK);
     TFT_PrintCentered(140, "Please wait", Font_11x18, TFT_DARKGREY, TFT_BLACK);
-    TFT_DrawLogo(0);
 }
 
 // Màn hình chờ (IDLE) - Phong cách Dark Mode sang trọng
@@ -95,7 +95,6 @@ static void ui_draw_idle_screen(void)
     // Thanh hướng dẫn
     TFT_FillRectangle(0, 210, 320, 30, COLOR_BOT_BAR);
     TFT_PrintCentered(216, "PLEASE SCAN YOUR CARD/FINGERPRINT", Font_11x18, TFT_WHITE, COLOR_BOT_BAR);
-    TFT_DrawLogo(0);
 }
 
 // Cập nhật Đồng hồ (Chỉ vẽ đè phần giữa)
@@ -117,7 +116,6 @@ static void ui_update_clock(void)
     {
         TFT_PrintCentered(170, "(!)Time Unsynced", Font_11x18, TFT_RED, COLOR_BG_MAIN);
     }
-    TFT_DrawLogo(0);
 }
 
 static void ui_draw_popup(const char *id, const char *name, const char *msg, bool is_success)
@@ -138,7 +136,6 @@ static void ui_draw_popup(const char *id, const char *name, const char *msg, boo
         TFT_WriteString(60, 150, "ID:", Font_11x18, TFT_DARKGREY, BG_COLOR);
         TFT_WriteString(100, 150, id, Font_11x18, TFT_BLACK, BG_COLOR);
     }
-    TFT_DrawLogo(0);
 }
 
 // Màn hình Cài đặt / Thêm nhân viên
@@ -147,7 +144,6 @@ static void ui_draw_enroll_layout(void)
     TFT_FillScreen(COLOR_BG_ENROLL);
     TFT_FillRectangle(0, 0, 320, 40, TFT_ORANGE);
     TFT_PrintCentered(10, "ENROLL", Font_11x18, TFT_BLACK, TFT_ORANGE);
-    TFT_DrawLogo(0);
 }
 
 // Hiệu ứng chuyển bước cài đặt siêu mượt
@@ -155,7 +151,6 @@ static void ui_update_enroll_step(const char *step_msg, uint16_t text_color)
 {
     TFT_FillRectangle(0, 100, 320, 50, COLOR_BG_ENROLL); // Xoá đúng vùng chữ
     TFT_PrintCentered(110, step_msg, Font_16x26, text_color, COLOR_BG_ENROLL);
-    TFT_DrawLogo(0);
 }
 
 // Màn hình Quản trị Web Server
@@ -173,7 +168,6 @@ static void ui_draw_web_screen(const char *ip_addr)
     {
         TFT_PrintCentered(190, ip_addr, Font_16x26, TFT_BLUE, COLOR_BG_WEB);
     }
-    TFT_DrawLogo(0);
 }
 
 // ==========================================
@@ -188,6 +182,18 @@ static void TFT_task(void *pvParameters)
 
     // Mặc định ngủ mãi chờ sự kiện
     TickType_t wait_time = portMAX_DELAY;
+
+    adc_voltage_dev_t battery_adc;
+
+    // BƯỚC 1: KHỞI TẠO (Chỉ gọi DUẬT NHẤT 1 LẦN trước vòng lặp)
+    // Ví dụ: Đo ở ADC_UNIT_1, Kênh 0 (GPIO36 trên ESP32 thường), Dải đo tối đa 12dB
+    esp_err_t ret = adc_voltage_init(&battery_adc, ADC_UNIT_1, ADC_CHANNEL_1, ADC_ATTEN_DB_12);
+
+    if (ret != ESP_OK)
+    {
+        printf("Khởi tạo bộ ADC thất bại!\n");
+        return;
+    }
 
     // Lúc vừa cấp điện -> Hiện Booting
     ui_draw_booting();
@@ -212,13 +218,13 @@ static void TFT_task(void *pvParameters)
             // ---- ĐIỂM DANH ----
             case UI_EVT_ACCESS_GRANTED:
                 ESP_LOGI(TAG, "Diem danh");
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/AC.wav", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/AC.wav", 0);
                 ui_draw_popup(cmd.user_id, cmd.user_name, "SUCCESS", true);
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS);
                 break;
 
             case UI_EVT_ACCESS_DENIED:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/TU_CHOI.WAV", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/DN.WAV", 0);
                 ui_draw_popup(NULL, NULL, "ACCESS DENIED", false);
                 // if (strlen(cmd.msg) > 0)
                 //     TFT_PrintCentered(120, cmd.msg, Font_11x18, TFT_RED, TFT_WHITE);
@@ -227,13 +233,13 @@ static void TFT_task(void *pvParameters)
 
             // ---- QUẢN TRỊ WEB ----
             case UI_EVT_WEB_ON:
-                // xQueueSend(QueuetoSpeaker, "/sdcard/audio/bat_web.wav", 0);
+                // xQueueSend(QueuetoSpeaker, "/sdcard/bat_web.wav", 0);
                 ui_draw_web_screen(cmd.msg); // cmd.msg đang chứa IP
                 wait_time = portMAX_DELAY;   // Sáng vô hạn để nhìn IP
                 break;
 
             case UI_EVT_WEB_OFF:
-                // xQueueSend(QueuetoSpeaker, "/sdcard/audio/tat_web.wav", 0);
+                // xQueueSend(QueuetoSpeaker, "/sdcard/tat_web.wav", 0);
                 current_state = UI_EVT_IDLE;
                 ui_draw_idle_screen();
                 ui_update_clock();
@@ -242,7 +248,7 @@ static void TFT_task(void *pvParameters)
 
             // ---- ĐĂNG KÝ (ENROLL) ----
             case UI_EVT_ENROLL_START:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/DK.WAV", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/DK.WAV", 0);
                 ui_draw_enroll_layout();
                 wait_time = portMAX_DELAY;
                 break;
@@ -250,7 +256,7 @@ static void TFT_task(void *pvParameters)
             case UI_EVT_ENROLL_STEP_1:
             case UI_EVT_ENROLL_STEP_2:
             case UI_EVT_ENROLL_CARD:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/CARD.WAV", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/CARD.WAV", 0);
                 ui_update_enroll_step(cmd.msg, TFT_WHITE);
                 wait_time = portMAX_DELAY;
                 break;
@@ -261,19 +267,19 @@ static void TFT_task(void *pvParameters)
                 break;
 
             case UI_EVT_ENROLL_PROCESSING:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/PROCESS.WAV", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/PROCESS.WAV", 0);
                 ui_update_enroll_step("Processing...", TFT_ORANGE);
                 wait_time = portMAX_DELAY;
                 break;
 
             case UI_EVT_ENROLL_SUCCESS:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/SUCCESS.WAV", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/SUCCESS.WAV", 0);
                 ui_update_enroll_step("SUCCESS", TFT_GREEN);
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS); // Thành công rồi, cho xem 3s rồi đuổi về
                 break;
 
             case UI_EVT_ENROLL_FAIL:
-                xQueueSend(QueuetoSpeaker, "/sdcard/audio/FAIL.WAV", 0);
+                xQueueSend(QueuetoSpeaker, "/sdcard/FAIL.WAV", 0);
                 ui_update_enroll_step(cmd.msg, TFT_RED);
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS); // Báo lỗi 3s rồi về
                 break;
@@ -299,6 +305,9 @@ static void TFT_task(void *pvParameters)
             default:
                 break;
             }
+            int battery_level = adc_voltage_read_mv(&battery_adc);
+            TFT_DrawBattery(battery_level / 1000.0f);
+            TFT_DrawLogo(0);
         }
         else
         {

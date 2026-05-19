@@ -140,4 +140,6 @@ void TFT_DrawImageTransparent(int16_t x_start, int16_t y_start, int16_t w, int16
 
 void TFT_DrawLogo(int16_t y_start);
 
+void TFT_DrawBattery(float v_adc_measured);
+
 #endif

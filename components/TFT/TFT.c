@@ -570,3 +570,57 @@ void TFT_DrawLogo(int16_t y_start)
     TFT_DrawImageNoSwap(TFT_WIDTH - LOGO_WIDTH, y_start, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)uit);
     TFT_DrawImageTransparent(TFT_WIDTH - LOGO_WIDTH, y_start + LOGO_HEIGHT, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)ceec, 0x0000, 0xFFFF);
 }
+
+void TFT_DrawBattery(float v_adc_measured)
+{
+    float v_battery = v_adc_measured * 2.0f;
+    const uint16_t x = 2;
+    const uint16_t y = 2;
+    const uint16_t bat_w = 20;
+    const uint16_t bat_h = 7;
+    // Màu nền pin
+    const uint16_t bg_color = TFT_WHITE;
+
+    float percentage = (v_battery - 3.4f) / (4.15f - 3.4f);
+    if (percentage > 1.0f)
+        percentage = 1.0f;
+    if (percentage < 0.0f)
+        percentage = 0.0f;
+
+    uint16_t bar_color = TFT_GREEN;
+    if (percentage <= 0.15f)
+    {
+        bar_color = TFT_RED;
+    }
+    else if (percentage <= 0.40f)
+    {
+        bar_color = TFT_ORANGE;
+    }
+
+    uint16_t filled_w = (uint16_t)(percentage * bat_w);
+    uint16_t empty_w = bat_w - filled_w;
+
+    if (filled_w > 0)
+    {
+        TFT_FillRectangle(x, y, filled_w, bat_h, bar_color);
+    }
+
+    if (empty_w > 0)
+    {
+        TFT_FillRectangle(x + filled_w, y, empty_w, bat_h, bg_color);
+    }
+
+    uint16_t tip_w = 2;
+    uint16_t tip_h = 4;
+    uint16_t tip_x = x + bat_w;
+    uint16_t tip_y = y + (bat_h - tip_h) / 2;
+
+    if (percentage > 0.95f)
+    {
+        TFT_FillRectangle(tip_x, tip_y, tip_w, tip_h, bar_color);
+    }
+    else
+    {
+        TFT_FillRectangle(tip_x, tip_y, tip_w, tip_h, bg_color);
+    }
+}
