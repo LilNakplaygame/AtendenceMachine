@@ -200,6 +200,7 @@ static void TFT_task(void *pvParameters)
 
     while (1)
     {
+        int battery_level = adc_voltage_read_mv(&battery_adc);
         if (xQueueReceive(QueuetoTFT, &cmd, wait_time) == pdPASS)
         {
             idle_time_counter = 0; // Đánh thức đồng hồ đếm lùi giấc ngủ
@@ -305,7 +306,6 @@ static void TFT_task(void *pvParameters)
             default:
                 break;
             }
-            int battery_level = adc_voltage_read_mv(&battery_adc);
             TFT_DrawBattery(battery_level / 1000.0f);
             TFT_DrawLogo(0);
         }
@@ -321,12 +321,16 @@ static void TFT_task(void *pvParameters)
                 current_state = UI_EVT_IDLE;
                 ui_draw_idle_screen();
                 ui_update_clock();
+                TFT_DrawBattery(battery_level / 1000.0f);
+                TFT_DrawLogo(0);
                 wait_time = pdMS_TO_TICKS(CLOCK_UPDATE_MS);
             }
             else if (current_state == UI_EVT_IDLE)
             {
                 // Nếu đang ở màn hình Đồng hồ -> Nhích phút lên
                 ui_update_clock();
+                TFT_DrawBattery(battery_level / 1000.0f);
+                TFT_DrawLogo(0);
                 idle_time_counter += CLOCK_UPDATE_MS;
 
                 // Trực chờ 30s không ai xài thì cúp cầu dao màn hình
