@@ -5,7 +5,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/semphr.h" // Thêm thư viện Mutex
+#include "freertos/semphr.h"
 #include "esp_pm.h"
 #include "cJSON.h"
 #include "nvs_flash.h"
@@ -14,11 +14,11 @@
 #include <sys/time.h>
 #include "esp_netif.h"
 #include "lwip/inet.h"
+#include "esp_system.h"
 
-// Các file cấu hình và giao tiếp nội bộ
 #include "app_defs.h"
-#include "app_ui.h"      // Giao tiếp Màn hình & Loa
-#include "app_sensors.h" // Giao tiếp RFID & Vân tay
+#include "app_ui.h"
+#include "app_sensors.h"
 #include "app_button.h"
 #include "wifi_manager.h"
 #include "app_mdns.h"
@@ -33,27 +33,23 @@
 
 static const char *TAG = "APP_MANAGER";
 
-typedef enum
-{
-    STATE_IDLE,
-    STATE_PROCESSING,
-    STATE_SUCCESS,
-    STATE_DENIED,
-    STATE_SYSTEM_ERROR
-} attendance_state_t;
+static app_state_t s_current_state = SYS_STATE_BOOTING;
+static SemaphoreHandle_t s_state_mutex = NULL;
 
-// ========================================================
-// 1. QUẢN LÝ BIẾN TOÀN CỤC & BỘ NHỚ DÙNG CHUNG (CONTEXT)
-// ========================================================
+RTC_NOINIT_ATTR static int s_boot_count;
+RTC_NOINIT_ATTR static uint32_t s_rtc_magic;
+RTC_NOINIT_ATTR static char s_last_step[64];
+
+#define RTC_MAGIC_VALID 0x5AA5C33C
+
+static esp_reset_reason_t s_last_reset_reason = ESP_RST_UNKNOWN;
 
 QueueHandle_t q_attendance = NULL;
 QueueHandle_t q_logging = NULL;
 
-static volatile bool s_is_web_task_running = false;
-// Struct bảo vệ dữ liệu giữa Web Task và hệ thống (thay thế extern)
 typedef struct
 {
-    int status; // 0: Idle, 1: Processing, 2: Success, 3: Failed
+    int status;
     char user_id[16];
     char enroll_type[16];
     char message[64];
@@ -62,17 +58,100 @@ typedef struct
 static enroll_context_t s_enroll_ctx = {.status = 0};
 static SemaphoreHandle_t s_enroll_mutex = NULL;
 
-// Khai báo trước các hàm nội bộ
 static void task_attendance(void *arg);
 static void task_logging(void *arg);
 static void open_web_task(void *pvParameters);
 static void cb_btn_long(void);
 
-// ========================================================
-// 2. API CHO WEB SERVER (GET / SET TRẠNG THÁI ENROLL)
-// ========================================================
+esp_err_t app_init(void);
 
-// Hàm cho Web đọc trạng thái an toàn
+const char *get_reset_reason_str(esp_reset_reason_t reason)
+{
+    switch (reason)
+    {
+    case ESP_RST_POWERON:
+        return "Power On (Cam dien)";
+    case ESP_RST_EXT:
+        return "External Pin (Nut Reset)";
+    case ESP_RST_SW:
+        return "Software Reset (Lenh esp_restart)";
+    case ESP_RST_PANIC:
+        return "Exception/Panic (Crash Code/Loi RAM)";
+    case ESP_RST_INT_WDT:
+        return "Interrupt Watchdog (Treo ngat)";
+    case ESP_RST_TASK_WDT:
+        return "Task Watchdog (Treo Task)";
+    case ESP_RST_WDT:
+        return "Other Watchdog";
+    case ESP_RST_DEEPSLEEP:
+        return "Wakeup from Deep Sleep";
+    case ESP_RST_BROWNOUT:
+        return "Brownout (Sut ap nguon)";
+    default:
+        return "Unknown";
+    }
+}
+
+int app_get_boot_count()
+{
+    return s_boot_count;
+}
+const char *app_get_last_crash_reason()
+{
+    return get_reset_reason_str(s_last_reset_reason);
+}
+const char *app_get_last_step()
+{
+    return s_last_step;
+}
+
+void app_set_crash_breadcrumb(const char *step_name)
+{
+    strlcpy(s_last_step, step_name, sizeof(s_last_step));
+}
+
+static void clear_boot_count_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(15000));
+    if (s_boot_count > 0)
+    {
+        ESP_LOGI("SAFE_MODE", "He thong on dinh 15s. Reset boot_count ve 0.");
+        s_boot_count = 0;
+    }
+    vTaskDelete(NULL);
+}
+
+app_state_t app_get_state(void)
+{
+    app_state_t state;
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    state = s_current_state;
+    xSemaphoreGive(s_state_mutex);
+    return state;
+}
+
+bool app_set_state(app_state_t new_state)
+{
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+
+    if (s_current_state == SYS_STATE_SAFE_MODE)
+    {
+        xSemaphoreGive(s_state_mutex);
+        return false;
+    }
+
+    if (s_current_state == SYS_STATE_ENROLLING && new_state == SYS_STATE_WEB_ADMIN)
+    {
+        xSemaphoreGive(s_state_mutex);
+        return false;
+    }
+
+    ESP_LOGI("STATE_MACHINE", "Chuyen trang thai: %d -> %d", s_current_state, new_state);
+    s_current_state = new_state;
+    xSemaphoreGive(s_state_mutex);
+    return true;
+}
+
 int app_get_enroll_status(char *out_msg, size_t max_len)
 {
     int current_status = 0;
@@ -88,7 +167,6 @@ int app_get_enroll_status(char *out_msg, size_t max_len)
     return current_status;
 }
 
-// Hàm nội bộ để hệ thống ghi trạng thái
 static void set_enroll_status(int status, const char *msg)
 {
     if (xSemaphoreTake(s_enroll_mutex, portMAX_DELAY))
@@ -99,10 +177,6 @@ static void set_enroll_status(int status, const char *msg)
         xSemaphoreGive(s_enroll_mutex);
     }
 }
-
-// ========================================================
-// 3. LOGIC ĐĂNG KÝ USER (ENROLLMENT)
-// ========================================================
 
 esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
 {
@@ -152,12 +226,10 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
     }
     else if (strcmp(enroll_type, "finger") == 0)
     {
-        // App_sensors tự lo việc điều khiển màn hình hướng dẫn quét ngón tay (1/2, 2/2)
         esp_err_t err_finger = app_sensors_wait_for_finger(&fid);
 
         if (err_finger != ESP_OK)
         {
-            // 🚨 BẮT MÃ LỖI TRÙNG VÂN TAY TỪ SENSOR
             if (err_finger == ESP_ERR_INVALID_STATE)
             {
                 app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Van tay da ton tai!");
@@ -201,7 +273,6 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
 
 static void enroll_async_worker_task(void *arg)
 {
-    // Lấy thông tin từ Context ra để chạy
     char id[16], type[16];
     if (xSemaphoreTake(s_enroll_mutex, portMAX_DELAY))
     {
@@ -227,15 +298,22 @@ static void enroll_async_worker_task(void *arg)
     {
         set_enroll_status(3, "Thất bại hoặc quá thời gian!");
     }
+    app_set_state(SYS_STATE_IDLE);
 
     vTaskDelete(NULL);
 }
 
 void app_trigger_enroll_async(const char *id, const char *type)
 {
+    if (!app_set_state(SYS_STATE_ENROLLING))
+    {
+        ESP_LOGE(TAG, "Tu choi Enroll: He thong dang ban!");
+        return;
+    }
+
     if (xSemaphoreTake(s_enroll_mutex, portMAX_DELAY))
     {
-        s_enroll_ctx.status = 1; // Processing
+        s_enroll_ctx.status = 1;
         strlcpy(s_enroll_ctx.user_id, id, sizeof(s_enroll_ctx.user_id));
         strlcpy(s_enroll_ctx.enroll_type, type, sizeof(s_enroll_ctx.enroll_type));
         strlcpy(s_enroll_ctx.message, "Đang khởi động cảm biến...", sizeof(s_enroll_ctx.message));
@@ -243,10 +321,6 @@ void app_trigger_enroll_async(const char *id, const char *type)
     }
     xTaskCreate(enroll_async_worker_task, "enroll_worker", 4096, NULL, 5, NULL);
 }
-
-// ========================================================
-// 4. QUẢN LÝ DỮ LIỆU USER (EDIT / DELETE / TÌM KIẾM)
-// ========================================================
 
 esp_err_t app_user_delete(const char *user_id_to_delete)
 {
@@ -301,10 +375,6 @@ esp_err_t find_in_db(attendance_event_t *input_evt, User_Sheet_Object_t *out_use
     return Sheet_Search(out_user);
 }
 
-// ========================================================
-// 5. CÁC TASKS CHÍNH CỦA HỆ THỐNG CHẤM CÔNG
-// ========================================================
-
 static void task_attendance(void *arg)
 {
     ESP_LOGI("APP", "Attendance Brain Started (Core 1)");
@@ -313,22 +383,18 @@ static void task_attendance(void *arg)
 
     while (1)
     {
-        // Ngủ đông chờ cảm biến ném sự kiện vào Queue (Mất 0% CPU)
         if (xQueueReceive(q_attendance, &evt, portMAX_DELAY) == pdPASS)
         {
-            // Bảo vệ: Bỏ qua nếu Web đang bật chế độ thêm người mới
-            if (app_get_enroll_status(NULL, 0) == 1)
+            if (app_get_state() != SYS_STATE_IDLE)
+            {
+                ESP_LOGW("APP", "Dang ban (Web/Enroll), bo qua the/van tay nay!");
                 continue;
-
-            // BƯỚC 1: TRUY VẤN DATABASE (Tìm ID trong thẻ SD/Flash)
+            }
             esp_err_t ret = find_in_db(&evt, &user_info);
 
-            // BƯỚC 2: XỬ LÝ KẾT QUẢ VÀ GỌI UI LẬP TỨC
             if (ret == ESP_OK)
             {
-                // Truy cập hợp lệ: Quăng cục Data cho app_ui.c tự xử (Hiển thị Normal hay GIF là việc của UI)
                 app_ui_send_event(UI_EVT_ACCESS_GRANTED, user_info.name, user_info.user_id, "Welcome!");
-                // BƯỚC 3: ĐÓNG GÓI CHO KẾ TOÁN LƯU LOG
                 log_msg_t log_entry;
                 memset(&log_entry, 0, sizeof(log_msg_t));
                 log_entry.is_cmd_sync_offline = false;
@@ -336,30 +402,26 @@ static void task_attendance(void *arg)
                 log_entry.scan_uptime_us = evt.scan_uptime_us; // Giữ chặt thời gian vật lý
                 log_entry.is_time_synced = sync_service_is_time_valid();
 
-                // Ném cho Core 0 lưu thẻ nhớ (Không chờ đợi)
                 xQueueSend(q_logging, &log_entry, 0);
             }
             else if (ret == ESP_ERR_NOT_FOUND)
             {
-                // Thẻ/Vân tay không có trong hệ thống
                 app_ui_send_event(UI_EVT_ACCESS_DENIED, NULL, NULL, "Access Denied!");
             }
             else
             {
-                vTaskDelay(pdMS_TO_TICKS(2000)); // Delay 2s cảnh báo nhân viên không quẹt nữa
+                vTaskDelay(pdMS_TO_TICKS(2000));
             }
         }
     }
 }
 
-// Hàm tính giờ thực tế từ Uptime lúc quẹt thẻ
 static time_t calc_real_time_from_uptime(uint64_t event_uptime_us)
 {
     struct timeval tv_now;
     gettimeofday(&tv_now, NULL);
     uint64_t current_uptime_us = esp_timer_get_time();
 
-    // Nếu quẹt thẻ trước khi máy khởi động (lỗi logic), trả về giờ hiện tại
     if (current_uptime_us < event_uptime_us)
         return tv_now.tv_sec;
 
@@ -423,74 +485,64 @@ static void task_logging(void *arg)
 
 static void open_web_task(void *pvParameters)
 {
-    ESP_LOGI("WEB_TASK", ">>> Task bắt đầu chạy...");
+    app_state_t state = app_get_state();
 
-    if (web_portal_is_open())
+    if (state == SYS_STATE_IDLE)
     {
-        ESP_LOGI("WEB_TASK", "Đang gọi web_portal_close()...");
+        // Lệnh ĐÓNG Web
+        ESP_LOGI("WEB_TASK", "Đang đóng Portal...");
         web_portal_close();
-        ESP_LOGI("WEB_TASK", "Đã đóng Portal, gửi event UI...");
         app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
     }
-    else
+    else if (state == SYS_STATE_WEB_ADMIN)
     {
-        ESP_LOGI("WEB_TASK", "Đang gọi web_portal_open()...");
+        // Lệnh MỞ Web
+        ESP_LOGI("WEB_TASK", "Đang mở Portal...");
         web_portal_open();
-        ESP_LOGI("WEB_TASK", "Portal mở xong, đang check IP...");
 
         char ip_str[32] = "192.168.4.1";
-
         esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
         if (netif)
         {
-            ESP_LOGI("WEB_TASK", "Đã lấy được Netif handle.");
             esp_netif_ip_info_t ip_info;
             if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK && ip_info.ip.addr != 0)
             {
                 esp_ip4addr_ntoa(&ip_info.ip, ip_str, sizeof(ip_str));
-                ESP_LOGI("WEB_TASK", "IP lấy được: %s", ip_str);
             }
         }
-        else
-        {
-            ESP_LOGW("WEB_TASK", "Không lấy được Netif handle (Có thể STA chưa init)");
-        }
-
-        ESP_LOGI("WEB_TASK", "Gửi event UI_EVT_WEB_ON...");
         app_ui_send_event(UI_EVT_WEB_ON, NULL, NULL, ip_str);
     }
 
-    ESP_LOGI("WEB_TASK", "<<< Task kết thúc, nhả cờ.");
-    s_is_web_task_running = false;
-    vTaskDelete(NULL);
+    vTaskDelete(NULL); // Xong việc thì tự sát, không cần reset cờ nữa
 }
 
 static void cb_btn_long(void)
 {
-    static uint32_t last_press_time = 0;
-    uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    app_state_t current = app_get_state();
 
-    if (s_is_web_task_running)
+    if (current == SYS_STATE_WEB_ADMIN)
     {
-        if (now - last_press_time > 10000)
-        { // Nếu kẹt hơn 10s
-            ESP_LOGE("BUTTON", "Task bị treo quá lâu! Ép nhả cờ để chạy lại.");
-            s_is_web_task_running = false;
-        }
-        else
+        if (app_set_state(SYS_STATE_IDLE))
         {
-            ESP_LOGW("BUTTON", "Web task is already running! Ignore button.");
-            return;
+            xTaskCreate(open_web_task, "toggle_web", 8192, NULL, 5, NULL);
         }
     }
-
-    last_press_time = now;
-    s_is_web_task_running = true;
-    xTaskCreate(open_web_task, "open_web_task", 8192, NULL, 5, NULL);
+    else if (current == SYS_STATE_IDLE)
+    {
+        if (app_set_state(SYS_STATE_WEB_ADMIN))
+        {
+            xTaskCreate(open_web_task, "toggle_web", 8192, NULL, 5, NULL);
+        }
+    }
+    else
+    {
+        ESP_LOGW("BUTTON", "He thong dang ban (State: %d), khong the mo Web!", current);
+    }
 }
 
 static void cb_btn_short(void)
 {
+    ESP_LOGE("TEST_BUTTON", ">>> DA NHAN DUOC SHORT PRESS! <<<");
     app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
 }
 
@@ -510,6 +562,40 @@ esp_err_t app_init(void)
 {
     ESP_LOGI(TAG, "Booting System...");
 
+    s_state_mutex = xSemaphoreCreateMutex();
+
+    s_last_reset_reason = esp_reset_reason();
+    if (s_last_reset_reason == ESP_RST_POWERON || s_rtc_magic != RTC_MAGIC_VALID)
+    {
+        s_boot_count = 0;
+        s_rtc_magic = RTC_MAGIC_VALID;
+        strlcpy(s_last_step, "Vua cam dien", sizeof(s_last_step));
+    }
+    else
+    {
+        // Nếu không phải cắm điện, nghĩa là bị Crash hoặc Reset
+        s_boot_count++;
+        ESP_LOGW("SAFE_MODE", "Phat hien Reset bat thuong! Boot count: %d", s_boot_count);
+    }
+
+    if (s_boot_count >= 4)
+    {
+        ESP_LOGE("SAFE_MODE", "!!! BOOTLOOP DETECTED !!! ENTERING SAFE MODE.");
+
+        wifi_manager_init();
+        app_mdns_init("Attendance-Device", "attendance-device");
+        web_portal_init();
+        web_portal_open();
+        esp_log_set_vprintf(web_vprintf);
+        while (1)
+        {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+        return ESP_OK;
+    }
+
+    xTaskCreate(clear_boot_count_task, "clear_boot_task", 2048, NULL, 5, NULL);
+
     // ========================================================
     // 1. CẤU HÌNH CƠ BẢN (Nguồn & NVS)
     // ========================================================
@@ -520,7 +606,7 @@ esp_err_t app_init(void)
     //         .light_sleep_enable = false};
     //     ESP_ERROR_CHECK(esp_pm_configure(&pm_config));
     // #endif
-
+    app_set_crash_breadcrumb("Dang khoi tao NVS");
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
     {
@@ -528,12 +614,11 @@ esp_err_t app_init(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
-
-    // ========================================================
-    // 2. KHỞI TẠO BUS & BỘ NHỚ DÙNG CHUNG (Thay thế hoàn toàn hàm init cũ)
-    // ========================================================
+    app_set_crash_breadcrumb("Dang khoi tao SPI & W25Q");
     data_spi_bus_init();
     W25Q_init();
+
+    app_set_crash_breadcrumb("Dang khoi tao SD Card");
     SDcard_Init();
     Sheet_Init_Folders();
 
@@ -544,10 +629,7 @@ esp_err_t app_init(void)
     q_attendance = xQueueCreate(10, sizeof(attendance_event_t));
     q_logging = xQueueCreate(10, sizeof(log_msg_t));
 
-    // ========================================================
-    // 4. KHỞI TẠO MODULE GIAO DIỆN & CẢM BIẾN (Quan Trọng!)
-    // ========================================================
-    // Phải gọi app_ui_init() ở đây để QueueTFT và Màn hình sẵn sàng 100%
+    app_set_crash_breadcrumb("Dang khoi tao UI & Sensor");
     app_ui_init();
     app_sensors_init(q_attendance);
 
@@ -558,11 +640,12 @@ esp_err_t app_init(void)
         .gpio_num = BUTTON_GPIO_NUM,
         .active_level = BUTTON_ACTIVE_LEVEL,
         .debounce_ms = BUTTON_DEBOUNCE_MS,
-        .long_press_ms = BUTTON_LONG_PRESS_MS}; // Giữ 2 giây theo chuẩn UI/UX của bạn
+        .long_press_ms = BUTTON_LONG_PRESS_MS};
     app_button_init(&button_config);
     app_button_set_long_press_cb(cb_btn_long);
     app_button_set_short_press_cb(cb_btn_short);
 
+    app_set_crash_breadcrumb("Dang khoi tao Mang & Web");
     wifi_manager_init();
     app_mdns_init("Attendance-Device", "attendance-device");
     _http_client_init();
@@ -591,12 +674,12 @@ esp_err_t app_init(void)
         xTaskCreate(open_web_task, "open_web_task", 8192, NULL, 5, NULL);
     }
 
-    // ========================================================
-    // 7. CHẠY CÁC TASK QUẢN LÝ NGHIỆP VỤ (CORE)
-    // ========================================================
+    app_set_crash_breadcrumb("Dang tao Task Attendance & Logging");
     xTaskCreatePinnedToCore(task_attendance, "app_attendance", 4096, NULL, 15, NULL, 0);
     xTaskCreatePinnedToCore(task_logging, "app_logging", 4096, NULL, 5, NULL, 1);
 
     ESP_LOGI(TAG, "Application Ready!");
+    app_set_crash_breadcrumb("Khoi tao hoan tat. Dang chay Task...");
+    app_set_state(SYS_STATE_IDLE);
     return ESP_OK;
 }

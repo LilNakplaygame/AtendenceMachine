@@ -45,9 +45,8 @@ int web_vprintf(const char *fmt, va_list args)
 
     if (vlen > 0)
     {
-        if (strstr(buffer, "httpd") == NULL)
+        if (strstr(buffer, "httpd") == NULL && strstr(buffer, "HTTP_Client") == NULL)
         {
-
             httpd_ws_frame_t ws_pkt;
             memset(&ws_pkt, 0, sizeof(httpd_ws_frame_t));
             ws_pkt.payload = (uint8_t *)buffer;
@@ -56,7 +55,6 @@ int web_vprintf(const char *fmt, va_list args)
 
             send_to_all_ws_client(s_server, &ws_pkt);
         }
-        // --------------------------
     }
 
     is_logging = false; // Mở khóa

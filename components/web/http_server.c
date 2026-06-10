@@ -30,6 +30,10 @@
 static const char *TAG = "HTTP_SERVER";
 httpd_handle_t s_server = NULL;
 
+extern int app_get_boot_count();
+extern const char *app_get_last_crash_reason();
+extern const char *app_get_last_step();
+
 volatile bool s_is_debugging = false;
 
 extern const uint8_t wifi_manager_html_start[] asm("_binary_wifi_manager_html_start");
@@ -1158,10 +1162,6 @@ esp_err_t reboot_post_handler(httpd_req_t *req)
 
 esp_err_t sysinfo_get_handler(httpd_req_t *req)
 {
-    // 1. GỌI LÍNH GÁC: Chặn người lạ
-    // if (check_auth(req) != ESP_OK)
-    //     return ESP_OK;
-
     // 2. Lấy thông tin chip và bộ nhớ
     esp_chip_info_t chip_info;
     esp_chip_info(&chip_info);
@@ -1170,21 +1170,36 @@ esp_err_t sysinfo_get_handler(httpd_req_t *req)
     uint32_t min_free_heap = esp_get_minimum_free_heap_size();
 
     // 3. Tính toán thời gian đã chạy (Uptime)
-    uint64_t uptime_sec = esp_timer_get_time() / 1000000; // Đổi từ micro-giây sang giây
+    uint64_t uptime_sec = esp_timer_get_time() / 1000000;
     uint32_t up_h = uptime_sec / 3600;
     uint32_t up_m = (uptime_sec % 3600) / 60;
     uint32_t up_s = uptime_sec % 60;
 
+    // Lấy thông tin Safe Mode
+    int boot_count = app_get_boot_count();
+    const char *crash_reason = app_get_last_crash_reason();
+    const char *last_step = app_get_last_step();
+    bool is_safe_mode = (boot_count >= 4);
+
     // 4. Đóng gói vào chuỗi Text để gởi về Web
-    char buffer[300];
+    char buffer[600];
     snprintf(buffer, sizeof(buffer),
              "\n=== ESP32 SYSTEM HEALTH ===\n"
+             "System Status : %s\n"
+             "Boot Count    : %d / 4\n"
+             "Last Reset    : %s\n"
+             "Crash At Step : %s\n" // <--- HIỂN THỊ VỊ TRÍ CHẾT Ở ĐÂY
+             "---------------------------\n"
              "Chip Model    : ESP32-S3 (%d cores)\n"
              "IDF Version   : %s\n"
              "Free Heap     : %lu Bytes\n"
-             "Min Free Heap : %lu Bytes (Mức nguy hiểm thấp nhất)\n"
-             "System Uptime : %02lu:%02lu:%02lu (Giờ:Phút:Giây)\n"
+             "Min Free Heap : %lu Bytes\n"
+             "System Uptime : %02lu:%02lu:%02lu\n"
              "===========================\n",
+             is_safe_mode ? "⚠️ SAFE MODE (RECOVERY)" : "✅ NORMAL RUNNING",
+             boot_count,
+             crash_reason,
+             last_step, // <--- TRUYỀN BIẾN VÀO ĐÂY
              chip_info.cores,
              esp_get_idf_version(),
              free_heap,
