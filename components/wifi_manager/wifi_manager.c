@@ -13,12 +13,9 @@
 #include "ping/ping_sock.h"
 #include "cJSON.h"
 #include "app_mdns.h"
+#include "app_ui.h"
+#include "web_portal.h"
 
-/* ============================================================ */
-/* ================== DEBUG CONFIGURATION ===================== */
-/* ============================================================ */
-
-// Set 1 để BẬT log, 0 để TẮT toàn bộ log của module này
 #define DEBUG_WIFI_MANAGER 1
 
 static const char *TAG = "WIFI_MGR";
@@ -28,22 +25,18 @@ static const char *TAG = "WIFI_MGR";
 #define WIFI_LOGW(format, ...) ESP_LOGW(TAG, format, ##__VA_ARGS__)
 #define WIFI_LOGE(format, ...) ESP_LOGE(TAG, format, ##__VA_ARGS__)
 #else
-// Khi tắt debug, code log sẽ bị xóa khỏi chương trình, tiết kiệm bộ nhớ
 #define WIFI_LOGI(format, ...) ((void)0)
 #define WIFI_LOGW(format, ...) ((void)0)
-// Lưu ý: Thường thì LOG ERROR (Lỗi nghiêm trọng) vẫn nên giữ lại ngay cả khi tắt debug
-// Nhưng nếu bạn muốn tắt sạch sẽ thì dùng dòng dưới:
 #define WIFI_LOGE(format, ...) ((void)0)
 #endif
-
-/* ============================================================ */
 
 /* --- Config Defaults --- */
 #define DEFAULT_STA_SSID "câm"
 #define DEFAULT_STA_PASS "24042006"
 #define DEFAULT_AP_SSID "ATTENDENCE MACHINE"
 #define DEFAULT_AP_PASS ""
-#define MAX_RETRY 3
+#define MAX_RETRY 4
+
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT BIT1
 
@@ -57,7 +50,8 @@ typedef enum
 typedef enum
 {
     WIFI_CONN_IDLE,
-    WIFI_CONN_CONNECTING
+    WIFI_CONN_CONNECTING,
+    WIFI_CONN_SWITCHING
 } wifi_conn_status_t;
 
 static EventGroupHandle_t s_wifi_event_group;
@@ -68,9 +62,11 @@ static SemaphoreHandle_t s_wifi_mutex = NULL;
 static wifi_scan_status_t s_scan_status = WIFI_SCAN_IDLE;
 static wifi_conn_status_t s_conn_status = WIFI_CONN_IDLE;
 static char *s_scan_result_json = NULL;
-static wifi_config_t s_temp_wifi_config = {0};
 
-/* --- Ping Callback --- */
+static wifi_config_t s_temp_wifi_config = {0};
+static wifi_config_t s_old_wifi_config = {0};
+static TaskHandle_t s_watchdog_task_handle = NULL;
+
 static void test_on_ping_success(esp_ping_handle_t hdl, void *args)
 {
     bool *is_connected = (bool *)args;
@@ -83,9 +79,30 @@ static void test_on_ping_timeout(esp_ping_handle_t hdl, void *args)
     *is_connected = false;
 }
 
-/* --- Event Handler --- */
-static void event_handler(void *arg, esp_event_base_t event_base,
-                          int32_t event_id, void *event_data)
+static void wifi_watchdog_task(void *pvParameters)
+{
+    WIFI_LOGI("🚨 Watchdog mạng đã kích hoạt ngầm (30s/lần).");
+    while (1)
+    {
+        vTaskDelay(pdMS_TO_TICKS(30000));
+
+        EventBits_t bits = xEventGroupGetBits(s_wifi_event_group);
+        if ((bits & WIFI_CONNECTED_BIT) == 0)
+        {
+            WIFI_LOGW("Mất mạng xưởng! Watchdog đang thử kết nối lại tự động...");
+            s_retry_num = 0;
+            esp_wifi_connect();
+        }
+        else
+        {
+            WIFI_LOGI("✅ Đã thông mạng! Watchdog dừng tuần tra.");
+            s_watchdog_task_handle = NULL;
+            vTaskDelete(NULL);
+        }
+    }
+}
+
+static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START)
     {
@@ -94,21 +111,31 @@ static void event_handler(void *arg, esp_event_base_t event_base,
     }
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED)
     {
-        // Xóa cờ báo kết nối vì đã rớt mạng
         xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
 
-        // <--- BẮT ĐẦU FIX TẠI ĐÂY --->
-        // Kiểm tra xem máy có đang trong quá trình CỐ TÌNH ngắt mạng để cài mạng mới không
-        if (s_conn_status == WIFI_CONN_CONNECTING)
+        if (s_conn_status == WIFI_CONN_SWITCHING)
         {
-            WIFI_LOGI("Đang chuyển mạng mới, chặn auto-reconnect vào mạng cũ.");
-            // KHÔNG gọi esp_wifi_connect() ở đây.
-            // Nếu mạng mới nhập sai pass, kết nối sẽ không thành công,
-            // Task ở bên kia sẽ đợi hết 30s (timeout) và báo THẤT BẠI. Rất an toàn!
+            if (s_retry_num < MAX_RETRY)
+            {
+                esp_wifi_connect();
+                s_retry_num++;
+                WIFI_LOGW("Thử mạng MỚI lần %d/%d...", s_retry_num, MAX_RETRY);
+            }
+            else
+            {
+                WIFI_LOGE("Sai pass mạng mới! HOÀN TÁC (Rollback) về mạng cũ...");
+                s_conn_status = WIFI_CONN_IDLE;
+
+                esp_wifi_set_config(WIFI_IF_STA, &s_old_wifi_config);
+                s_retry_num = 0;
+                esp_wifi_connect();
+
+                // 🌟 CHÈN VÀO ĐÂY: Bắn tên mạng CŨ lên màn hình TFT khi kết nối mạng mới thất bại
+                app_ui_send_event(UI_EVT_WIFI_FAILED, NULL, NULL, (char *)s_old_wifi_config.sta.ssid);
+            }
         }
         else
         {
-            // Logic Auto-reconnect bình thường (Dành cho trường hợp đang dùng mà rớt mạng)
             if (s_retry_num < MAX_RETRY)
             {
                 esp_wifi_connect();
@@ -118,42 +145,39 @@ static void event_handler(void *arg, esp_event_base_t event_base,
             else
             {
                 xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
-                WIFI_LOGE("Connect to AP failed after max retries");
+                WIFI_LOGE("Connect to AP failed after max retries.");
+
+                if (s_watchdog_task_handle == NULL)
+                {
+                    xTaskCreatePinnedToCore(wifi_watchdog_task, "wifi_wd", 3072, NULL, 3, &s_watchdog_task_handle, 1);
+                }
             }
         }
-        // <--- KẾT THÚC FIX --->
     }
     else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP)
     {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
         WIFI_LOGI("Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
         esp_netif_set_default_netif(s_netif_sta);
-        WIFI_LOGI("Set Default Netif to STA");
         app_mdns_refresh();
 
-        // Reset lại bộ đếm retry khi đã kết nối thành công
         s_retry_num = 0;
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
-    }
-    else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STACONNECTED)
-    {
-        wifi_event_ap_staconnected_t *event = (wifi_event_ap_staconnected_t *)event_data;
-        WIFI_LOGI("Station " MACSTR " joined, AID=%d", MAC2STR(event->mac), event->aid);
-        app_mdns_refresh();
-    }
-    else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STADISCONNECTED)
-    {
-        wifi_event_ap_stadisconnected_t *event = (wifi_event_ap_stadisconnected_t *)event_data;
-        WIFI_LOGI("Station " MACSTR " left, AID=%d", MAC2STR(event->mac), event->aid);
-    }
-    else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_START)
-    {
-        WIFI_LOGI("SoftAP started. IP default: 192.168.4.1");
-        app_mdns_refresh();
-    }
-    else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STOP)
-    {
-        WIFI_LOGI("SoftAP stopped");
+
+        if (s_conn_status == WIFI_CONN_SWITCHING)
+        {
+            WIFI_LOGI("🎉 ĐỔI MẠNG THÀNH CÔNG! Đang ghi đè vĩnh viễn vào Flash.");
+            esp_wifi_set_config(WIFI_IF_STA, &s_temp_wifi_config);
+            s_conn_status = WIFI_CONN_IDLE;
+        }
+
+        // 🌟 CHÈN VÀO ĐÂY: Gửi IP thuần túy lên cho TFT vẽ mã QR Code
+        char ip_str[32];
+        snprintf(ip_str, sizeof(ip_str), "%d.%d.%d.%d", IP2STR(&event->ip_info.ip));
+        app_ui_send_event(UI_EVT_WIFI_CONNECTED, NULL, NULL, ip_str);
+
+        // Rút ngắn thời gian mở AP khẩn cấp xuống để đóng sóng SoftAP ngay khi thông mạng STA
+        web_portal_close();
     }
 }
 
@@ -178,7 +202,6 @@ static void wifi_init_softap(void)
 static void wifi_init_sta(void)
 {
     s_netif_sta = esp_netif_create_default_wifi_sta();
-
     wifi_config_t wifi_config;
     if (esp_wifi_get_config(WIFI_IF_STA, &wifi_config) == ESP_OK && strlen((char *)wifi_config.sta.ssid) > 0)
     {
@@ -194,8 +217,6 @@ static void wifi_init_sta(void)
     }
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
 }
-
-/* --- Public Functions --- */
 
 void wifi_manager_init(void)
 {
@@ -219,86 +240,55 @@ void wifi_manager_init(void)
 
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, NULL, NULL));
-
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+
     wifi_init_softap();
     wifi_init_sta();
 
-    // ESP_ERROR_CHECK(esp_wifi_start());
-    // WIFI_LOGI("WiFi Manager Started");
+    ESP_ERROR_CHECK(esp_wifi_start());
     WIFI_LOGI("WiFi Manager Initialized");
 }
 
 static void wifi_connect_task(void *pvParameters)
 {
-    // BƯỚC 1: ĐỢI 2 GIÂY ĐỂ WEB SERVER TRẢ LỜI 200 OK VỀ CHO ĐIỆN THOẠI
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
+    vTaskDelay(pdMS_TO_TICKS(1000));
     WIFI_LOGI("WiFi Connect Task: Bắt đầu chuyển mạng...");
 
-    // BƯỚC 2: BÂY GIỜ MỚI ĐƯỢC NGẮT MẠNG CŨ VÀ CÀI MẠNG MỚI
     esp_wifi_disconnect();
     xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
 
-    // Cài vào RAM trước để thử nghiệm
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    // 🌟 CHÈN VÀO ĐÂY: Báo màn hình chuyển sang giao diện xoay vòng chờ kết nối mạng mới
+    app_ui_send_event(UI_EVT_WIFI_CONNECTING, NULL, NULL, (char *)s_temp_wifi_config.sta.ssid);
+
     esp_wifi_set_config(WIFI_IF_STA, &s_temp_wifi_config);
     esp_wifi_connect();
 
-    // BƯỚC 3: Chờ 15s xem có IP không
-    EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
-                                           WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
-                                           pdFALSE, pdFALSE,
-                                           pdMS_TO_TICKS(15000));
-
-    if (bits & WIFI_CONNECTED_BIT)
-    {
-        WIFI_LOGI("Kết nối THÀNH CÔNG! Đang lưu vào Flash...");
-        esp_wifi_set_storage(WIFI_STORAGE_FLASH);
-        esp_wifi_set_config(WIFI_IF_STA, &s_temp_wifi_config);
-    }
-    else
-    {
-        WIFI_LOGE("Kết nối THẤT BẠI!");
-        // Tuyệt đối không gọi esp_wifi_connect() ở đây nữa để tránh infinite loop.
-        // Hãy để OS tự quyết định hoặc chờ người dùng cấu hình lại.
-    }
-
-    // BƯỚC 4: MỞ KHOÁ VÀ TỰ SÁT
-    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
-    s_conn_status = WIFI_CONN_IDLE;
-    xSemaphoreGive(s_wifi_mutex);
-
-    WIFI_LOGI("WiFi Connect Task: Xong nhiệm vụ.");
+    WIFI_LOGI("WiFi Connect Task: Xong lệnh nhảy mạng. Việc còn lại giao cho Event Handler lo.");
     vTaskDelete(NULL);
 }
 
-// 2. API NHẬN LỆNH TỪ WEB (Chỉ nhận lệnh rồi chuồn)
 esp_err_t wifi_manager_connect_new(const char *ssid, const char *password)
 {
     if (s_wifi_mutex == NULL)
         s_wifi_mutex = xSemaphoreCreateMutex();
 
     xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
-    if (s_conn_status == WIFI_CONN_CONNECTING)
+    if (s_conn_status == WIFI_CONN_SWITCHING)
     {
         xSemaphoreGive(s_wifi_mutex);
         return ESP_ERR_INVALID_STATE;
     }
-    s_conn_status = WIFI_CONN_CONNECTING;
+    s_conn_status = WIFI_CONN_SWITCHING;
     xSemaphoreGive(s_wifi_mutex);
 
-    // Lưu vào biến tạm
+    esp_wifi_get_config(WIFI_IF_STA, &s_old_wifi_config);
+
     memset(&s_temp_wifi_config, 0, sizeof(wifi_config_t));
     strlcpy((char *)s_temp_wifi_config.sta.ssid, ssid, sizeof(s_temp_wifi_config.sta.ssid));
     if (password)
-    {
         strlcpy((char *)s_temp_wifi_config.sta.password, password, sizeof(s_temp_wifi_config.sta.password));
-    }
     s_temp_wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
 
-    // QUAN TRỌNG: KHÔNG ĐƯỢC GỌI esp_wifi_disconnect() Ở ĐÂY NỮA!
-    // Ném hết việc nặng cho Task ngầm, hàm này trả về ESP_OK ngay lập tức.
     xTaskCreatePinnedToCore(wifi_connect_task, "wifi_conn", 4096, NULL, 4, NULL, 0);
 
     return ESP_OK;
@@ -312,13 +302,12 @@ static void wifi_scan_task(void *pvParameters)
         .show_hidden = true,
         .scan_type = WIFI_SCAN_TYPE_ACTIVE};
 
-    // 1. Bắt đầu quét (Hàm này block task này nhưng không block Web Server)
     esp_wifi_scan_start(&scan_config, true);
 
     uint16_t ap_count = 0;
     esp_wifi_scan_get_ap_num(&ap_count);
     if (ap_count > 15)
-        ap_count = 15; // Giới hạn số lượng để tiết kiệm RAM
+        ap_count = 15;
 
     wifi_ap_record_t *ap_list = (wifi_ap_record_t *)malloc(sizeof(wifi_ap_record_t) * ap_count);
     if (ap_list)
@@ -337,7 +326,6 @@ static void wifi_scan_task(void *pvParameters)
             }
         }
 
-        // 2. Cập nhật dữ liệu vào buffer dùng chung (có Mutex bảo vệ)
         xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
         if (s_scan_result_json)
             free(s_scan_result_json);
@@ -353,33 +341,31 @@ static void wifi_scan_task(void *pvParameters)
     vTaskDelete(NULL);
 }
 
-// Hàm kích hoạt quét (Dùng cho Handler /scan)
 esp_err_t wifi_manager_trigger_scan(void)
 {
     if (s_wifi_mutex == NULL)
         s_wifi_mutex = xSemaphoreCreateMutex();
 
-    // KHOÁ MUTEX LẠI TRƯỚC KHI KIỂM TRA
     xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
     if (s_scan_status == WIFI_SCAN_RUNNING)
     {
-        xSemaphoreGive(s_wifi_mutex); // Nhớ mở khoá trước khi return
+        xSemaphoreGive(s_wifi_mutex);
         return ESP_ERR_INVALID_STATE;
     }
     s_scan_status = WIFI_SCAN_RUNNING;
-    xSemaphoreGive(s_wifi_mutex); // Mở khoá ra
+    xSemaphoreGive(s_wifi_mutex);
 
     xTaskCreatePinnedToCore(wifi_scan_task, "wifi_scan", 4096, NULL, 3, NULL, 0);
     return ESP_OK;
 }
-// Hàm lấy kết quả (Dùng cho Handler /scan_results)
+
 char *wifi_manager_get_results(void)
 {
     char *out = NULL;
     xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
     if (s_scan_status == WIFI_SCAN_DONE && s_scan_result_json)
     {
-        out = strdup(s_scan_result_json); // Copy ra một bản để gửi
+        out = strdup(s_scan_result_json);
     }
     xSemaphoreGive(s_wifi_mutex);
     return out;
@@ -420,15 +406,13 @@ bool wifi_manager_is_internet_connected(void)
     bool is_connected = false;
     esp_ping_config_t ping_config = ESP_PING_DEFAULT_CONFIG();
 
-    // --- SỬA LẠI ĐOẠN NÀY ---
-    // Cách gán IP chuẩn cho ESP-IDF để tránh lỗi send error
     ip_addr_t target_addr;
     memset(&target_addr, 0, sizeof(target_addr));
-    ipaddr_aton("8.8.8.8", &target_addr); // Chuyển chuỗi sang struct IP chuẩn
+    ipaddr_aton("8.8.8.8", &target_addr);
     ping_config.target_addr = target_addr;
 
-    ping_config.count = 3;         // Ping 3 lần cho chắc ăn (tránh rớt gói lẻ)
-    ping_config.interval_ms = 100; // Giãn cách giữa các gói nhanh hơn chút
+    ping_config.count = 3;
+    ping_config.interval_ms = 100;
     ping_config.timeout_ms = 1000;
 
     esp_ping_callbacks_t cbs = {
@@ -473,7 +457,6 @@ void wifi_manager_stop(void)
     }
 
     esp_wifi_disconnect();
-
     esp_err_t err = esp_wifi_stop();
 
     if (err == ESP_OK)
@@ -491,7 +474,6 @@ void wifi_manager_start(void)
     esp_err_t err = esp_wifi_start();
     if (err == ESP_OK)
     {
-        // esp_wifi_set_ps(WIFI_PS_NONE);
         WIFI_LOGI("WiFi Started");
     }
     else
@@ -503,49 +485,51 @@ void wifi_manager_start(void)
 void wifi_manager_retain(void)
 {
     if (s_wifi_mutex == NULL)
-    {
-        WIFI_LOGE("Error: Mutex not initialized! Call init() first.");
         return;
-    }
+    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
 
-    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY); // Khóa lại để tránh tranh chấp
-
-    // Nếu biến đếm đang là 0, nghĩa là WiFi đang tắt, cần bật lên
     if (s_wifi_user_count == 0)
     {
-        WIFI_LOGI("[Power] First user detected. Starting WiFi...");
-        wifi_manager_start();
+        WIFI_LOGI("[Power] First user detected. Bật lại SoftAP...");
+        esp_wifi_set_mode(WIFI_MODE_APSTA);
     }
 
     s_wifi_user_count++;
-    WIFI_LOGI("[Power] Retain called. Users count: %d", s_wifi_user_count);
-
-    xSemaphoreGive(s_wifi_mutex); // Mở khóa
+    xSemaphoreGive(s_wifi_mutex);
 }
 
 void wifi_manager_release(void)
 {
     if (s_wifi_mutex == NULL)
         return;
-
     xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
 
     if (s_wifi_user_count > 0)
-    {
         s_wifi_user_count--;
-    }
 
     if (s_wifi_user_count == 0)
     {
-        // Nếu không còn ai dùng nữa -> Tắt WiFi và Đi ngủ
-        WIFI_LOGI("[Power] No users left (Count=0). Stopping Wifi.");
-
-        wifi_manager_stop(); // Tắt WiFi
+        WIFI_LOGI("[Power] Tắt Web Portal. Tắt sóng SoftAP cho mát chip.");
+        esp_wifi_set_mode(WIFI_MODE_STA);
     }
-    else
+
+    xSemaphoreGive(s_wifi_mutex);
+}
+
+bool wifi_manager_is_connected(void)
+{
+    if (s_wifi_event_group == NULL)
+        return false;
+    EventBits_t bits = xEventGroupGetBits(s_wifi_event_group);
+    return (bits & WIFI_CONNECTED_BIT) != 0;
+}
+
+void wifi_manager_connect_if_offline(void)
+{
+    if (!wifi_manager_is_connected())
     {
-        WIFI_LOGI("[Power] Release called. Users remaining: %d. Keeping WiFi ON.", s_wifi_user_count);
+        WIFI_LOGI("Đang rớt mạng -> Kích hoạt retry thủ công...");
+        s_retry_num = 0;
+        esp_wifi_connect();
     }
-
-    xSemaphoreGive(s_wifi_mutex); // Mở khóa
 }

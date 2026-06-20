@@ -10,39 +10,36 @@
 </head>
 
 <body>
-    <!-- Loader -->
     <div id="loader">
         <div class="loading"></div>
     </div>
 
-    <!-- Top nav -->
     <section class="topnav">
         <div class="tabs-container">
-            <a class="tab" href="/wifi_manager">Wifi Config</a>
+            <a class="tab" href="/wifi_manager"
+                style="color: #034078; background-color: #ffffff; font-weight: bold;">Wifi Config</a>
             <a class="tab" href="/">Members</a>
             <a class="tab" href="/settings">Settings</a>
-            <span class="tab-slider slide-wifi"></span>
+            <span class="tab-slider slider-wifi"></span>
         </div>
     </section>
 
-    <!-- Wi-Fi config -->
     <section class="wifi-config">
         <div class="content">
             <div class="card-grid">
-                <div class="card-wifi">
-                    <!-- BỎ ACTION và METHOD đi, ta dùng JS để bắt sự kiện -->
+                <div class="card-wifi" id="main-card">
                     <form class="form-wifi" id="wifiForm">
-                        <label for="ssid">SSID:</label>
+                        <label for="ssid">SSID (Network Name):</label>
                         <select id="ssid" name="ssid"></select>
-                        <p><a id="btn-scan" href="javascript:void(0)">Scan</a></p>
+                        <p><a id="btn-scan" href="javascript:void(0)">Scan Wi-Fi</a></p>
 
                         <label for="pass">Password:</label>
-                        <input type="text" id="pass" name="pass" autocomplete="current-password" />
+                        <input type="password" id="pass" name="pass" autocomplete="current-password" />
 
                         <label>Status:</label>
                         <label id="connected" style="font-weight: bold; color: #034078;">Checking...</label>
 
-                        <input type="submit" value="Connect" />
+                        <input type="submit" value="Connect" style="margin-top: 20px;" />
                     </form>
                 </div>
             </div>
@@ -50,7 +47,6 @@
     </section>
 
     <script>
-        // ------ Helpers ------
         const showLoader = (v = true) => {
             const el = document.getElementById('loader');
             if (el) el.style.display = v ? 'flex' : 'none';
@@ -59,40 +55,24 @@
             while (el.firstChild) el.removeChild(el.firstChild);
         };
 
-        // ------ Lấy SSID hiện tại ------
         async function getConnectedSSID() {
             try {
                 const response = await fetch('/wifi_manager/getSsid');
-                if (response.ok) {
-                    const text = await response.text();
-                    document.getElementById('connected').textContent = text;
-                }
-            } catch (error) {
-                console.error('Lỗi lấy SSID', error);
-            }
+                if (response.ok) document.getElementById('connected').textContent = await response.text();
+            } catch (error) { console.error('Error fetching SSID', error); }
         }
 
-        // ------ Quét mạng Wi-Fi ------
-        // ------ Quét mạng Wi-Fi (Đã nâng cấp dùng Polling) ------
         async function scan_handler() {
             showLoader(true);
             const sel = document.getElementById('ssid');
-
-            // Đổi text để người dùng biết máy đang rà sóng
             clearChildren(sel);
-            const phWait = document.createElement('option');
-            phWait.value = '';
-            phWait.textContent = 'Scanning... Please wait (~3s)';
-            sel.appendChild(phWait);
+            sel.appendChild(new Option('Scanning... (~3s)', ''));
 
             try {
-                // 1. Gửi lệnh kích hoạt quét ngầm
                 const response = await fetch('/wifi_manager/scan');
                 const statusData = await response.json();
 
                 if (statusData.status === "started" || statusData.status === "busy") {
-
-                    // 2. Bắt đầu vòng lặp hỏi thăm xem quét xong chưa (Polling)
                     let attempts = 0;
                     const scanInterval = setInterval(async () => {
                         attempts++;
@@ -100,106 +80,132 @@
                             const res = await fetch('/wifi_manager/scan_results');
                             const data = await res.json();
 
-                            // Nếu ESP32 trả về danh sách SSID -> Đã quét xong!
                             if (data.SSID) {
-                                clearInterval(scanInterval); // Dừng hỏi thăm
+                                clearInterval(scanInterval);
                                 clearChildren(sel);
+                                sel.appendChild(new Option('-- Select Wi-Fi --', ''));
 
-                                const ph = document.createElement('option');
-                                ph.value = '';
-                                ph.textContent = '-- Choose Wi-Fi --';
-                                sel.appendChild(ph);
-
-                                // Lọc trùng và sắp xếp
-                                const unique = Array.from(new Set((data.SSID || []).filter(s => !!s)));
-                                unique.sort((a, b) => a.localeCompare(b));
-
-                                unique.forEach(name => {
-                                    const opt = document.createElement('option');
-                                    opt.value = name;
-                                    opt.textContent = name;
-                                    sel.appendChild(opt);
-                                });
-
+                                const unique = Array.from(new Set((data.SSID || []).filter(s => !!s))).sort();
+                                unique.forEach(name => sel.appendChild(new Option(name, name)));
                                 showLoader(false);
                             }
-                        } catch (e) {
-                            console.log("Waiting for scan results...");
-                        }
+                        } catch (e) { console.log("Waiting for scan results..."); }
 
-                        // Timeout nếu quá 10 lần (20 giây) không thấy kết quả
                         if (attempts > 10) {
                             clearInterval(scanInterval);
                             alert("Scan timeout! Please try again.");
                             showLoader(false);
                         }
-                    }, 2000); // Mỗi 2 giây hỏi 1 lần
+                    }, 2000);
                 }
             } catch (error) {
-                alert("Cannot trigger scan! Check connection.");
+                alert("Device is busy, cannot scan!");
                 showLoader(false);
             }
         }
 
-        // ------ Gửi cấu hình và Chờ kết nối (Polling) ------
-        // ------ Gửi cấu hình và Chờ kết nối (Fire & Forget) ------
         document.getElementById('wifiForm').addEventListener('submit', async (e) => {
             e.preventDefault();
             const ssid = document.getElementById('ssid').value;
             const pass = document.getElementById('pass').value;
 
-            if (!ssid) {
-                alert("Vui lòng chọn mạng Wi-Fi!"); return;
-            }
+            if (!ssid) return alert("Please select a Wi-Fi network!");
 
             showLoader(true);
 
-            // Ép fetch chỉ được đợi 3 giây (tránh lỗi ngắt mạng đột ngột)
+            // Ép ngắt fetch sau 2s để nhả trình duyệt ngay, tránh bị đơ tab khi mạch đổi mạng
             const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 3000);
+            const timeoutId = setTimeout(() => controller.abort(), 2000);
 
             try {
-                const response = await fetch('/wifi_manager/cfgwifi', {
+                await fetch('/wifi_manager/cfgwifi', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                    body: `ssid=${encodeURIComponent(ssid)}&pass=${encodeURIComponent(pass)}`,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ssid: ssid, pass: pass }),
                     signal: controller.signal
                 });
-
                 clearTimeout(timeoutId);
-
-                if (response.ok) {
-                    handleRedirect(ssid);
-                }
+                showStaticInstruction(ssid);
             } catch (error) {
-                // Fetch bị đứt do ESP32 cắt cầu dao Wi-Fi
                 clearTimeout(timeoutId);
-                handleRedirect(ssid);
+                showStaticInstruction(ssid); // Bất kể đứt mạng vẫn hiện bảng hướng dẫn
             }
         });
 
-        function handleRedirect(ssid) {
+        // 📺 HÀM BIẾN WEB THÀNH BẢNG HƯỚNG DẪN TĨNH NHƯ BỒ MUỐN
+        function showStaticInstruction(ssid) {
             showLoader(false);
-            // 1. Thông báo cho người dùng
-            alert(`Đã nhận lệnh! ESP32 đang chuyển sang mạng: ${ssid}\n\nĐang chuyển hướng sang trang quản lý...`);
+            const card = document.getElementById('main-card');
 
-            // 2. Thay đổi giao diện thành trang chờ (Chống người dùng bấm bậy)
-            document.querySelector('.card-wifi').innerHTML = `
-        <div style="text-align: center; padding: 20px;">
-            <h2 style="color: #28a745;">Đang hòa mạng nhà bạn...</h2>
-            <p>Vui lòng kết nối điện thoại vào Wi-Fi <b>${ssid}</b></p>
-            <p>Trình duyệt sẽ tự động chuyển hướng sau vài giây.</p>
-            <p>Nếu không tự chuyển, hãy truy cập: <br><a href="http://attendance-device.local" style="font-size: 20px; font-weight: bold;">http://attendance-device.local</a></p>
+            card.innerHTML = `
+        <div style="text-align: center; padding: 25px 10px;">
+            <h2 style="color: #ff9800; margin-bottom: 5px;">📡 COMMAND SENT!</h2>
+            <p style="font-size: 15px; color:#666;">The machine is processing the network switch to: <b>${ssid}</b></p>
+            <br>
+            <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; border: 1px dashed #ccc; text-align: left;">
+                <b style="color: #d32f2f; font-size: 16px;">👉 NEXT STEPS FOR MANAGEMENT:</b>
+                <ol style="margin: 12px 0 0 20px; padding: 0; font-size: 14px; line-height: 1.7; color: #333;">
+                    <li>Please walk to the <b>Machine's TFT Screen</b> to check the result.</li>
+                    <li>If it displays <span style="color:#28a745; font-weight:bold;">CONNECTED</span>: Switch your phone to that new Wi-Fi and <b>Scan the QR Code</b> on the screen to re-login.</li>
+                    <li>If it displays <span style="color:#dc3545; font-weight:bold;">FAILED</span>: Change your phone Wi-Fi back to the original network shown on the screen and scan the QR to retry.</li>
+                </ol>
+            </div>
+            <br>
+            <a href="http://attendance-device.local/wifi_manager" style="background: #034078; color: white; padding: 10px 20px; border-radius: 4px; text-decoration: none; font-size: 14px; display:inline-block; margin-top:10px;">Reload Wifi Config</a>
         </div>
     `;
-
-            // 3. Delay 8 giây để ESP32 kịp lấy IP và điện thoại kịp đổi mạng, sau đó mới đá sang mDNS
-            setTimeout(() => {
-                window.location.href = "http://attendance-device.local";
-            }, 8000);
         }
 
-        // Bắt sự kiện lúc load
+        // SMART POLLING REDIRECT
+        function handleSmartRedirect(ssid) {
+            showLoader(false);
+            const card = document.getElementById('main-card');
+            let maxTimeout = 20;
+
+            card.innerHTML = `
+                <div style="text-align: center; padding: 30px 10px;">
+                    <div class="loading" style="margin: 0 auto 20px auto; border-top-color: #ff9800;"></div>
+                    <h2 style="color: #034078;">📡 SWITCHING NETWORK...</h2>
+                    <p style="font-size: 1.1rem;">Device is connecting to: <b style="color: #d32f2f;">${ssid}</b></p>
+                    <p style="color: #d32f2f; font-weight: bold;">⚠️ Please switch your device's Wi-Fi to "${ssid}" now!</p>
+                    <h3 id="timer" style="color: #ff9800; margin-top: 25px;">Checking signal... (Max ${maxTimeout}s)</h3>
+                </div>
+            `;
+
+            const pingInterval = setInterval(() => {
+                maxTimeout -= 2;
+                const timerEl = document.getElementById('timer');
+                if (timerEl) timerEl.innerText = `Trying to reconnect... (${maxTimeout}s left)`;
+
+                fetch('http://attendance-device.local/ping', { mode: 'no-cors', cache: 'no-store' })
+                    .then(() => {
+                        clearInterval(pingInterval);
+                        card.innerHTML = `
+                        <div style="text-align: center; padding: 40px 10px;">
+                            <h1 style="color: #28a745; font-size: 3rem; margin: 0;">✅</h1>
+                            <h2 style="color: #28a745;">CONNECTION SUCCESSFUL!</h2>
+                            <p>Redirecting automatically...</p>
+                        </div>
+                    `;
+                        setTimeout(() => { window.location.href = "http://attendance-device.local/index.html"; }, 1500);
+                    })
+                    .catch(err => {
+                        if (maxTimeout <= 0) {
+                            clearInterval(pingInterval);
+                            card.innerHTML = `
+                            <div style="text-align: center; padding: 30px 10px;">
+                                <h1 style="color: #c62828; font-size: 3rem; margin: 0;">❌</h1>
+                                <h2 style="color: #c62828;">Connection Timeout!</h2>
+                                <p>Please check the Wi-Fi password or the device screen.</p>
+                                <br>
+                                <a href="http://attendance-device.local/wifi_manager" style="background: #034078; color: white; padding: 10px 20px; border-radius: 5px; text-decoration: none;">Reload Page</a>
+                            </div>
+                        `;
+                        }
+                    });
+            }, 2000);
+        }
+
         document.getElementById('btn-scan').addEventListener('click', scan_handler);
         window.addEventListener('load', getConnectedSSID);
     </script>

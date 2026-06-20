@@ -20,7 +20,7 @@
 #include "web_auth.h"
 #include "sync_service.h"
 #include "web_portal.h"
-#include "http_client_.h"
+#include "http_client.h"
 #include "app_mdns.h"
 #include "Sheet.h"
 
