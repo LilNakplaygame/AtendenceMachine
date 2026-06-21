@@ -26,4 +26,5 @@ idf_component_register(
         esp_driver_dac
         bsp_data_spi_bus
         Battery
+        qrcode
 )

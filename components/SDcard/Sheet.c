@@ -453,3 +453,30 @@ esp_err_t Sheet_ViewLogAsJSON(httpd_req_t *req, const char *filename)
     httpd_resp_send_chunk(req, NULL, 0);
     return ESP_OK;
 }
+
+esp_err_t Sheet_DeleteAllUsers(void)
+{
+    SDCard_Lock(); // Khóa thẻ nhớ lại
+
+    // Thử xóa file usr.bin
+    if (unlink(USER_SHEET_PATH) == 0)
+    {
+        ESP_LOGI(TAG, ">>> FACTORY RESET: Đã xóa sạch toàn bộ Database người dùng! <<<");
+        SDcard_Unlock();
+        return ESP_OK;
+    }
+    else
+    {
+        // Nếu lỗi do file chưa từng tồn tại (chưa có ai đăng ký) thì vẫn coi như là sạch
+        if (errno == ENOENT)
+        {
+            ESP_LOGW(TAG, "Database đang trống sẵn rồi bồ ơi, không có gì để xóa.");
+            SDcard_Unlock();
+            return ESP_OK;
+        }
+
+        ESP_LOGE(TAG, "Lỗi không thể xóa file database! Mã lỗi errno: %d", errno);
+        SDcard_Unlock();
+        return ESP_FAIL;
+    }
+}

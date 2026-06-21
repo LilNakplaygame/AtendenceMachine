@@ -64,66 +64,54 @@ static void button_task(void *arg)
     uint32_t events;
     while (1)
     {
-        // Chờ sự kiện vô thời hạn
         xTaskNotifyWait(0, UINT32_MAX, &events, portMAX_DELAY);
 
-        // 1. Có thay đổi ở chân GPIO (ISR)
+        // 1. ƯU TIÊN XỬ LÝ NHIỄU TRƯỚC
         if (events & EVT_PIN_CHANGE)
         {
-            // Reset timer debounce mỗi khi tín hiệu rung
             esp_timer_stop(s_debounce_timer);
             esp_timer_start_once(s_debounce_timer, s_config.debounce_ms * 1000);
+
+            // BÍ THUẬT: Nếu đang có nhiễu, hủy bỏ lệnh đọc trạng thái của chu kỳ trước
+            events &= ~EVT_DEBOUNCE_DONE;
         }
 
-        // 2. Hết thời gian Debounce (Tín hiệu đã ổn định)
+        // 2. HẾT NHIỄU -> ĐỌC TRẠNG THÁI
         if (events & EVT_DEBOUNCE_DONE)
         {
-            if (is_button_active())
-            {
-                // --- NHẤN XUỐNG (PRESS) ---
-                if (!s_is_pressed) // Chỉ kích hoạt khi TRƯỚC ĐÓ chưa nhấn
-                {
-                    ESP_LOGD(TAG, "Pressed");
-                    s_is_pressed = true; // Khóa lại, không cho rung tay kích hoạt lần nữa
-                    s_is_long_detected = false;
+            bool active = is_button_active();
 
-                    // Bắt đầu đếm giờ Long Press 1 lần duy nhất
-                    esp_timer_stop(s_long_timer);
-                    esp_timer_start_once(s_long_timer, s_config.long_press_ms * 1000);
-                }
+            if (active && !s_is_pressed)
+            {
+                // --- BẮT ĐẦU NHẤN ---
+                s_is_pressed = true;
+                s_is_long_detected = false;
+                esp_timer_stop(s_long_timer);
+                esp_timer_start_once(s_long_timer, s_config.long_press_ms * 1000);
             }
-            else
+            else if (!active && s_is_pressed)
             {
-                // --- NHẢ RA (RELEASE) ---
-                if (s_is_pressed) // Đang nhấn mà nhả ra thì mới tính
-                {
-#if DEBUG_BUTTON
-                    ESP_LOGD(TAG, "Released");
-#endif
-                    s_is_pressed = false;         // Mở khóa cho lần bấm tiếp theo
-                    esp_timer_stop(s_long_timer); // Hủy đếm long press
+                // --- NHẢ NÚT ---
+                s_is_pressed = false;
+                esp_timer_stop(s_long_timer);
 
-                    // Nếu chưa từng long press thì đây là short press
-                    if (!s_is_long_detected)
-                    {
-#if DEBUG_BUTTON
-                        ESP_LOGI(TAG, "Event: SHORT PRESS");
-#endif
-                        if (s_cb_short)
-                            s_cb_short();
-                    }
+                if (!s_is_long_detected)
+                {
+                    ESP_LOGI(TAG, "Event: SHORT PRESS");
+                    if (s_cb_short)
+                        s_cb_short();
                 }
             }
         }
 
-        // 3. Hết thời gian Long Press
+        // 3. HẾT GIỜ NHẤN GIỮ
         if (events & EVT_LONG_TIMEOUT)
         {
-            // Kiểm tra chắc chắn nút vẫn đang giữ
-            if (is_button_active())
+            // Phải check thêm s_is_pressed để chắc chắn nút chưa bị nhả ra
+            if (is_button_active() && s_is_pressed)
             {
                 ESP_LOGI(TAG, "Event: LONG PRESS");
-                s_is_long_detected = true; // Đánh dấu để khi nhả ra không tính là short nữa
+                s_is_long_detected = true;
                 if (s_cb_long)
                     s_cb_long();
             }
@@ -131,11 +119,10 @@ static void button_task(void *arg)
     }
 }
 
-// --- Init Function ---
 esp_err_t app_button_init(app_button_config_t *config)
 {
     if (s_task_handle)
-        return ESP_OK; // Đã init rồi thì thôi
+        return ESP_OK;
     if (config == NULL)
         return ESP_ERR_INVALID_ARG;
     s_config = *config;

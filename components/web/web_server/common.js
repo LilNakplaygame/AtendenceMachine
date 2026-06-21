@@ -1,4 +1,5 @@
-// Ham tu dong chen giao dien trang thai
+let isHeartbeatPaused = false; // Pause flag
+
 function initHeartbeat() {
     var connHtml = '<div class="conn-status" id="connStatus"><span class="dot" id="connDot"></span><span id="connText">Connecting...</span></div>';
     document.body.insertAdjacentHTML('beforeend', connHtml);
@@ -6,8 +7,14 @@ function initHeartbeat() {
     setInterval(checkConnection, 3000);
 }
 
-// Ham gui request
+// Enable this flag from wifi_manager.html on Submit
+window.pauseHeartbeat = function () {
+    isHeartbeatPaused = true;
+};
+
 function checkConnection() {
+    if (isHeartbeatPaused) return; // Stop pinging while switching networks!
+
     fetch('/ping', { cache: 'no-store' })
         .then(function (response) {
             updateConnUI(response.ok);
@@ -17,7 +24,6 @@ function checkConnection() {
         });
 }
 
-// Ham cap nhat UI
 function updateConnUI(isOnline) {
     var dot = document.getElementById("connDot");
     var txt = document.getElementById("connText");
@@ -28,5 +34,5 @@ function updateConnUI(isOnline) {
     txt.style.color = isOnline ? "#28a745" : "#dc3545";
 }
 
-// Goi truc tiep
+// Initialize on load
 initHeartbeat();

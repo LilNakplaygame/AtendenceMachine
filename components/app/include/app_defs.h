@@ -51,7 +51,7 @@ typedef struct __attribute__((packed))
     char card_uid[16];
     char department[16];
     char name[64];
-
+    bool is_active;
 } User_Sheet_Object_t;
 
 typedef struct
