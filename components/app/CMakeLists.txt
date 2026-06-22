@@ -27,4 +27,5 @@ idf_component_register(
         bsp_data_spi_bus
         Battery
         qrcode
+        spiffs_mgr
 )

@@ -1,9 +1,22 @@
 #include <stdio.h>
+#include <stdlib.h>
+#include "esp_heap_caps.h"
 #include "TFT.h"
 #include "string.h"
 #include "ceec.h"
 #include "uit_20.h"
+#include "esp_log.h"
 
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+#include "AnimatedGIF.h"
+
+#ifdef __cplusplus
+}
+#endif
 #define CHUNK_SIZE MAX_SPI_CHUNK_SIZE / 2 // Đảm bảo phù hơp vói dung lượng bus
 #define CHUNK_WIDTH 320
 #define CHUNK_HEIGHT (uint16_t)(CHUNK_SIZE / CHUNK_WIDTH / 2)
@@ -15,9 +28,14 @@
 
 #define IMAGE_ADDR_OFFSET 0x026000
 
+static AnimatedGIF gif;
+static FILE *gif_file_handle = NULL;
+
 static const char *TAG = "TFT";
 
 static uint16_t *image[2] = {NULL, NULL};
+
+volatile bool bStopGIF = false;
 
 static void TFT_WriteCommand(uint8_t cmd)
 {
@@ -86,14 +104,14 @@ static void TFT_SetAddressWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t
     // column address set
     TFT_WriteCommand(0x2A); // CASET
     {
-        uint8_t data[] = {(x0 >> 8) & 0xFF, x0 & 0xFF, (x1 >> 8) & 0xFF, x1 & 0xFF};
+        uint8_t data[] = {(uint8_t)((x0 >> 8) & 0xFF), (uint8_t)(x0 & 0xFF), (uint8_t)((x1 >> 8) & 0xFF), (uint8_t)(x1 & 0xFF)};
         TFT_WriteData(data, sizeof(data));
     }
 
     // row address set
     TFT_WriteCommand(0x2B); // RASET
     {
-        uint8_t data[] = {(y0 >> 8) & 0xFF, y0 & 0xFF, (y1 >> 8) & 0xFF, y1 & 0xFF};
+        uint8_t data[] = {(uint8_t)((y0 >> 8) & 0xFF), (uint8_t)(y0 & 0xFF), (uint8_t)((y1 >> 8) & 0xFF), (uint8_t)(y1 & 0xFF)};
         TFT_WriteData(data, sizeof(data));
     }
 
@@ -312,7 +330,7 @@ static void drawPixel(int16_t x, int16_t y, uint16_t color)
         return;
     }
     TFT_SetAddressWindow(x, y, x, y);
-    uint8_t data[] = {color >> 8, color & 0xFF};
+    uint8_t data[] = {(uint8_t)(color >> 8), (uint8_t)(color & 0xFF)};
     TFT_WriteData(data, sizeof(data));
 }
 
@@ -387,7 +405,7 @@ void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t 
 
     TFT_SetAddressWindow(x, y, x + w - 1, y + h - 1);
 
-    uint8_t pixel[] = {color >> 8, color & 0xFF};
+    uint8_t pixel[] = {(uint8_t)(color >> 8), (uint8_t)(color & 0xFF)};
     uint16_t line_size_bytes = w * sizeof(pixel);
 
     uint8_t *line = (uint8_t *)heap_caps_malloc(line_size_bytes, MALLOC_CAP_DMA);
@@ -468,7 +486,7 @@ void TFT_DrawImage_Queue(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_
 
 esp_err_t TFT_ShowImageFromSD(IMAGE name)
 {
-    SDCard_Lock(pdMS_TO_TICKS(2000));
+    SDCard_Lock();
 
     int index = 0;
     const char *path = image_path_array[name].image_path;
@@ -623,4 +641,156 @@ void TFT_DrawBattery(float v_adc_measured)
     {
         TFT_FillRectangle(tip_x, tip_y, tip_w, tip_h, bg_color);
     }
+}
+
+static void *GIF_OpenFile(const char *fname, int32_t *pSize)
+{
+    gif_file_handle = fopen(fname, "rb");
+    if (gif_file_handle)
+    {
+        fseek(gif_file_handle, 0, SEEK_END);
+        *pSize = ftell(gif_file_handle);
+        fseek(gif_file_handle, 0, SEEK_SET);
+        return (void *)gif_file_handle;
+    }
+    return NULL;
+}
+
+static void GIF_CloseFile(void *pHandle)
+{
+    FILE *f = (FILE *)pHandle;
+    if (f)
+        fclose(f);
+}
+
+static int32_t GIF_ReadFile(GIFFILE *pFile, uint8_t *pBuf, int32_t iLen)
+{
+    FILE *f = (FILE *)pFile->fHandle;
+
+    size_t bytesRead = fread(pBuf, 1, iLen, f);
+
+    pFile->iPos += bytesRead;
+
+    return bytesRead;
+}
+
+static int32_t GIF_SeekFile(GIFFILE *pFile, int32_t iPosition)
+{
+    FILE *f = (FILE *)pFile->fHandle;
+    fseek(f, iPosition, SEEK_SET);
+
+    pFile->iPos = iPosition;
+
+    return iPosition;
+}
+
+static void GIF_DrawCallback(GIFDRAW *pDraw)
+{
+    uint8_t *pPixels = (uint8_t *)pDraw->pPixels;           // Mảng 8-bit index thô của 1 dòng
+    uint16_t *pPaletteRGB565 = (uint16_t *)pDraw->pPalette; // Bảng màu gốc hệ RGB565
+
+    int y = pDraw->y + pDraw->iY; // Tọa độ Y hiện tại trên màn hình
+    int width = pDraw->iWidth;    // Chiều rộng của phân đoạn dòng hiện tại
+
+    // Bộ đệm dòng cực nhẹ (Chỉ tốn 320 * 2 = 640 bytes RAM nội bộ)
+    static uint16_t line_buffer[320];
+
+    if (pDraw->ucHasTransparency)
+    {
+        uint8_t ucTransparentIndex = pDraw->ucTransparent;
+
+        for (int x = 0; x < width; x++)
+        {
+            uint8_t pixel_index = pPixels[x];
+            if (pixel_index != ucTransparentIndex)
+            {
+                // Tra bảng màu và đảo byte phần cứng cho pixel hợp lệ
+                uint16_t color = __builtin_bswap16(pPaletteRGB565[pixel_index]);
+                drawPixel(pDraw->iX + x, y, color);
+            }
+        }
+    }
+    else
+    {
+        // Nếu dòng opaque (không trong suốt), dịch toàn bộ dòng và đảo byte sang line_buffer
+        for (int x = 0; x < width; x++)
+        {
+            line_buffer[x] = __builtin_bswap16(pPaletteRGB565[pPixels[x]]);
+        }
+
+        // Bắn trực tiếp dòng này xuống driver màn hình qua bus SPI tốc độ cao
+        TFT_DrawImageNoSwap(pDraw->iX, y, width, 1, line_buffer);
+    }
+}
+
+static void *GIF_Alloc_Wrapper(uint32_t iSize)
+{
+    return heap_caps_malloc(iSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+static void GIF_Free_Wrapper(void *pPtr)
+{
+    heap_caps_free(pPtr);
+}
+
+esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
+{
+    gif.begin(GIF_PALETTE_RGB565_LE);
+
+    // CHỈ MỞ FILE MỘT LẦN DUY NHẤT Ở ĐÂY, TRƯỚC KHI VÀO VÒNG LẶP
+    if (!gif.open(file_path, GIF_OpenFile, GIF_CloseFile, GIF_ReadFile, GIF_SeekFile, GIF_DrawCallback))
+    {
+        ESP_LOGE(TAG, "Không thể mở file GIF: %s", file_path);
+        return ESP_FAIL;
+    }
+
+    gif.setDrawType(GIF_DRAW_RAW);
+    ESP_LOGI(TAG, "GIF Mapped thành công: %dx%d", gif.getCanvasWidth(), gif.getCanvasHeight());
+
+    int iDelay = 0;
+
+    while (1)
+    {
+        if (bStopGIF)
+        {
+            break;
+        }
+        int rc = gif.playFrame(false, &iDelay, NULL);
+
+        printf("[TFT_DEBUG] Delay: %d ms\n", iDelay);
+
+        iDelay = 0;
+
+        if (rc < 0)
+        {
+            ESP_LOGE(TAG, "Lỗi trong quá trình giải mã Frame! Mã lỗi: %d", gif.getLastError());
+            break;
+        }
+
+        // rc == 0 nghĩa là đã chạy hết sạch các frame của file GIF (Hết file)
+        if (rc == 0)
+        {
+            // printf("[TFT_DEBUG] Đã chạy hết các frame. Tiến hành reset con trỏ file về 0 để lặp lại GIF.\n");
+            gif.reset(); // Chỉ được phép reset đưa iPos về 0 KHI ĐÃ CHẠY HẾT FILE
+            continue;
+        }
+
+        // Delay đúng theo thời gian cấu hình của Frame hiện tại
+        if (iDelay > 0)
+        {
+            vTaskDelay(pdMS_TO_TICKS(iDelay));
+        }
+        else
+        {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+
+    gif.close();
+    return ESP_OK;
+}
+
+void TFT_StopGIF()
+{
+    bStopGIF = true;
 }

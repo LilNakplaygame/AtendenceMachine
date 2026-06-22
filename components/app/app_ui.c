@@ -12,6 +12,7 @@
 #include "Battery.h"
 #include "qrcode.h"
 #include "wifi_manager.h"
+#include "spiffs_mgr.h"
 
 static const char *TAG = "UI_MODULE";
 
@@ -228,6 +229,7 @@ static void TFT_task(void *pvParameters)
 
     TickType_t wait_time = portMAX_DELAY;
     adc_voltage_dev_t battery_adc;
+
     esp_err_t ret = adc_voltage_init(&battery_adc, ADC_UNIT_1, ADC_CHANNEL_1, ADC_ATTEN_DB_12);
 
     if (ret != ESP_OK)
@@ -430,11 +432,25 @@ void app_ui_init(void)
 {
     ESP_LOGI(TAG, "Khoi tao phan cung UI (Man hinh, Loa)...");
 
+    if (SPIFFS_Manager_Mount() != ESP_OK)
+    {
+        ESP_LOGE("MAIN", "Lỗi nạp phân vùng SPIFFS Flash!");
+    }
+
     TFT_Init();
     Speaker_Init();
 
     QueuetoTFT = xQueueCreate(10, sizeof(ui_cmd_t));
     QueuetoSpeaker = xQueueCreate(5, 64 * sizeof(char));
+
+    TFT_FillScreen(TFT_BLACK);
+    ESP_LOGI("CHECK_RAM", "RAM nội bộ trống: %d bytes | PSRAM trống: %d bytes",
+             heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    TFT_ShowGIFFromSPIFFS("/spiffs/HPBD.gif");
+    vTaskDelay(pdMS_TO_TICKS(7000));
+    TFT_FillScreen(TFT_BLACK);
+    return;
 
     xTaskCreatePinnedToCore(TFT_task, "TFT_task", 4096, NULL, 12, &TFT_task_handle, 1);
     xTaskCreatePinnedToCore(audio_task, "audio_task", 8192, NULL, 11, &audio_task_handle, 1);
