@@ -6,7 +6,6 @@
 #include "ceec.h"
 #include "uit_20.h"
 #include "esp_log.h"
-
 #ifdef __cplusplus
 extern "C"
 {
@@ -541,23 +540,6 @@ esp_err_t TFT_ShowImageFromSD(IMAGE name)
     return ESP_OK;
 }
 
-void TFT_ShowGIFfromEEPROM(GIF_name name)
-{
-    GIF_infor infor = GIF_infor_array[name];
-    uint32_t offset = 0;
-    for (int i = 0; i < infor.n_frame; i++)
-    {
-        for (int j = 0; j < HEIGHT / CHUNK_HEIGHT; j++)
-        {
-            W25Q_read(infor.addr + j * CHUNK_SIZE, (uint8_t *)image[0], CHUNK_SIZE);
-            TFT_DrawImage(0, j * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[0]);
-            offset += 2 * CHUNK_SIZE;
-        }
-        vTaskDelay(pdMS_TO_TICKS(70));
-        infor.addr += IMAGE_ADDR_OFFSET;
-    }
-}
-
 void TFT_ShutDown()
 {
     TFT_FillScreen(TFT_WHITE);
@@ -689,6 +671,8 @@ static int32_t GIF_SeekFile(GIFFILE *pFile, int32_t iPosition)
     return iPosition;
 }
 
+static int current_buffer_index = 0;
+static bool is_transmitting = false;
 static int current_chunk_lines = 0;
 static int chunk_start_y = 0;
 
@@ -704,6 +688,14 @@ static void GIF_DrawCallback(GIFDRAW *pDraw)
 
     if (pDraw->ucHasTransparency)
     {
+        // Nếu có ảnh trong suốt, chặn lại đợi DMA vẽ xong chunk trước đó
+        // để không làm rốiSPI  Queue do hàm vẽ này dùng lệnh Blocking
+        if (is_transmitting)
+        {
+            TFT_SPI_Wait_And_Cleanup();
+            is_transmitting = false;
+        }
+
         static uint16_t line_buffer[320];
         uint8_t ucTransparentIndex = pDraw->ucTransparent;
         int start_x = -1;
@@ -716,7 +708,7 @@ static void GIF_DrawCallback(GIFDRAW *pDraw)
             {
                 if (start_x == -1)
                     start_x = x;
-                line_buffer[count++] = __builtin_bswap16(pPaletteRGB565[pixel_index]);
+                line_buffer[count++] = pPaletteRGB565[pixel_index];
             }
             else
             {
@@ -735,7 +727,7 @@ static void GIF_DrawCallback(GIFDRAW *pDraw)
     }
     else
     {
-        if (image[0] != NULL)
+        if (image[current_buffer_index] != NULL)
         {
             if (current_chunk_lines == 0)
             {
@@ -744,32 +736,28 @@ static void GIF_DrawCallback(GIFDRAW *pDraw)
 
             for (int x = 0; x < width; x++)
             {
-                image[0][current_chunk_lines * width + x] = __builtin_bswap16(pPaletteRGB565[pPixels[x]]);
+                image[current_buffer_index][current_chunk_lines * width + x] = pPaletteRGB565[pPixels[x]];
             }
 
             current_chunk_lines++;
 
             if (current_chunk_lines == CHUNK_HEIGHT || pDraw->y == pDraw->iHeight - 1)
             {
-                TFT_DrawImageNoSwap(pDraw->iX, chunk_start_y, width, current_chunk_lines, image[0]);
+                if (is_transmitting)
+                {
+                    TFT_SPI_Wait_And_Cleanup();
+                }
+
+                TFT_DrawImage_Queue(pDraw->iX, chunk_start_y, width, current_chunk_lines, image[current_buffer_index]);
+                is_transmitting = true;
+
+                current_buffer_index = (current_buffer_index + 1) % 2;
                 current_chunk_lines = 0;
             }
         }
     }
 
     total_draw_time_us += (esp_timer_get_time() - t_start);
-}
-
-static void *GIF_Alloc_Wrapper(uint32_t iSize)
-{
-    printf("[TFT_DEBUG] Cấp phát bộ nhớ IRAM cho GIF: %ld bytes\n", iSize);
-    return heap_caps_malloc(iSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-}
-
-static void GIF_Free_Wrapper(void *pPtr)
-{
-    printf("[TFT_DEBUG] Giải phóng bộ nhớ SPIRAM cho GIF\n");
-    heap_caps_free(pPtr);
 }
 
 esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
@@ -785,6 +773,8 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
     gif.setDrawType(GIF_DRAW_RAW);
 
     current_chunk_lines = 0;
+    current_buffer_index = 0;
+    is_transmitting = false;
 
     ESP_LOGI(TAG, "GIF Mapped thành công: %dx%d", gif.getCanvasWidth(), gif.getCanvasHeight());
 
@@ -800,6 +790,13 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
 
         int64_t start_time = esp_timer_get_time();
         int rc = gif.playFrame(false, &iDelay, NULL);
+
+        if (is_transmitting)
+        {
+            TFT_SPI_Wait_And_Cleanup();
+            is_transmitting = false;
+        }
+
         int64_t end_time = esp_timer_get_time();
 
         int frame_process_time_ms = (end_time - start_time) / 1000;
@@ -821,7 +818,7 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
             continue;
         }
 
-        vTaskDelay(pdMS_TO_TICKS(1));
+        vTaskDelay(pdMS_TO_TICKS(iDelay > 10 ? 10 : iDelay));
     }
 
     gif.close();

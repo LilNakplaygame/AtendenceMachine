@@ -123,12 +123,6 @@ extern "C"
     esp_err_t TFT_ShowImageFromSD(IMAGE name);
 
     /**
-     * @brief Hiển thị GIF từ EEPROM lên màn hình.
-     * @param[in] name Tên của GIF, được ánh xạ cho index của một mảng chứa thông tin của GIF
-     */
-    void TFT_ShowGIFfromEEPROM(GIF_name name);
-
-    /**
      * @brief Phủ trắng màn hình rồi tắt.
      */
     void TFT_ShutDown();
