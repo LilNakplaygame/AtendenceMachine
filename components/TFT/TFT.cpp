@@ -648,6 +648,7 @@ static void *GIF_OpenFile(const char *fname, int32_t *pSize)
     gif_file_handle = fopen(fname, "rb");
     if (gif_file_handle)
     {
+        setvbuf(gif_file_handle, NULL, _IOFBF, 8192);
         fseek(gif_file_handle, 0, SEEK_END);
         *pSize = ftell(gif_file_handle);
         fseek(gif_file_handle, 0, SEEK_SET);
@@ -663,14 +664,18 @@ static void GIF_CloseFile(void *pHandle)
         fclose(f);
 }
 
+static int64_t total_read_time_us = 0;
+static int64_t total_draw_time_us = 0;
+
 static int32_t GIF_ReadFile(GIFFILE *pFile, uint8_t *pBuf, int32_t iLen)
 {
+    int64_t t_start = esp_timer_get_time();
+
     FILE *f = (FILE *)pFile->fHandle;
-
     size_t bytesRead = fread(pBuf, 1, iLen, f);
-
     pFile->iPos += bytesRead;
 
+    total_read_time_us += (esp_timer_get_time() - t_start);
     return bytesRead;
 }
 
@@ -684,52 +689,86 @@ static int32_t GIF_SeekFile(GIFFILE *pFile, int32_t iPosition)
     return iPosition;
 }
 
+static int current_chunk_lines = 0;
+static int chunk_start_y = 0;
+
 static void GIF_DrawCallback(GIFDRAW *pDraw)
 {
-    uint8_t *pPixels = (uint8_t *)pDraw->pPixels;           // Mảng 8-bit index thô của 1 dòng
-    uint16_t *pPaletteRGB565 = (uint16_t *)pDraw->pPalette; // Bảng màu gốc hệ RGB565
+    int64_t t_start = esp_timer_get_time();
 
-    int y = pDraw->y + pDraw->iY; // Tọa độ Y hiện tại trên màn hình
-    int width = pDraw->iWidth;    // Chiều rộng của phân đoạn dòng hiện tại
+    uint8_t *pPixels = (uint8_t *)pDraw->pPixels;
+    uint16_t *pPaletteRGB565 = (uint16_t *)pDraw->pPalette;
 
-    // Bộ đệm dòng cực nhẹ (Chỉ tốn 320 * 2 = 640 bytes RAM nội bộ)
-    static uint16_t line_buffer[320];
+    int y = pDraw->y + pDraw->iY;
+    int width = pDraw->iWidth;
 
     if (pDraw->ucHasTransparency)
     {
+        static uint16_t line_buffer[320];
         uint8_t ucTransparentIndex = pDraw->ucTransparent;
+        int start_x = -1;
+        int count = 0;
 
         for (int x = 0; x < width; x++)
         {
             uint8_t pixel_index = pPixels[x];
             if (pixel_index != ucTransparentIndex)
             {
-                // Tra bảng màu và đảo byte phần cứng cho pixel hợp lệ
-                uint16_t color = __builtin_bswap16(pPaletteRGB565[pixel_index]);
-                drawPixel(pDraw->iX + x, y, color);
+                if (start_x == -1)
+                    start_x = x;
+                line_buffer[count++] = __builtin_bswap16(pPaletteRGB565[pixel_index]);
             }
+            else
+            {
+                if (start_x != -1)
+                {
+                    TFT_DrawImageNoSwap(pDraw->iX + start_x, y, count, 1, line_buffer);
+                    start_x = -1;
+                    count = 0;
+                }
+            }
+        }
+        if (start_x != -1)
+        {
+            TFT_DrawImageNoSwap(pDraw->iX + start_x, y, count, 1, line_buffer);
         }
     }
     else
     {
-        // Nếu dòng opaque (không trong suốt), dịch toàn bộ dòng và đảo byte sang line_buffer
-        for (int x = 0; x < width; x++)
+        if (image[0] != NULL)
         {
-            line_buffer[x] = __builtin_bswap16(pPaletteRGB565[pPixels[x]]);
-        }
+            if (current_chunk_lines == 0)
+            {
+                chunk_start_y = y;
+            }
 
-        // Bắn trực tiếp dòng này xuống driver màn hình qua bus SPI tốc độ cao
-        TFT_DrawImageNoSwap(pDraw->iX, y, width, 1, line_buffer);
+            for (int x = 0; x < width; x++)
+            {
+                image[0][current_chunk_lines * width + x] = __builtin_bswap16(pPaletteRGB565[pPixels[x]]);
+            }
+
+            current_chunk_lines++;
+
+            if (current_chunk_lines == CHUNK_HEIGHT || pDraw->y == pDraw->iHeight - 1)
+            {
+                TFT_DrawImageNoSwap(pDraw->iX, chunk_start_y, width, current_chunk_lines, image[0]);
+                current_chunk_lines = 0;
+            }
+        }
     }
+
+    total_draw_time_us += (esp_timer_get_time() - t_start);
 }
 
 static void *GIF_Alloc_Wrapper(uint32_t iSize)
 {
-    return heap_caps_malloc(iSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    printf("[TFT_DEBUG] Cấp phát bộ nhớ IRAM cho GIF: %ld bytes\n", iSize);
+    return heap_caps_malloc(iSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 }
 
 static void GIF_Free_Wrapper(void *pPtr)
 {
+    printf("[TFT_DEBUG] Giải phóng bộ nhớ SPIRAM cho GIF\n");
     heap_caps_free(pPtr);
 }
 
@@ -737,7 +776,6 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
 {
     gif.begin(GIF_PALETTE_RGB565_LE);
 
-    // CHỈ MỞ FILE MỘT LẦN DUY NHẤT Ở ĐÂY, TRƯỚC KHI VÀO VÒNG LẶP
     if (!gif.open(file_path, GIF_OpenFile, GIF_CloseFile, GIF_ReadFile, GIF_SeekFile, GIF_DrawCallback))
     {
         ESP_LOGE(TAG, "Không thể mở file GIF: %s", file_path);
@@ -745,6 +783,9 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
     }
 
     gif.setDrawType(GIF_DRAW_RAW);
+
+    current_chunk_lines = 0;
+
     ESP_LOGI(TAG, "GIF Mapped thành công: %dx%d", gif.getCanvasWidth(), gif.getCanvasHeight());
 
     int iDelay = 0;
@@ -752,38 +793,35 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
     while (1)
     {
         if (bStopGIF)
-        {
             break;
-        }
+
+        total_read_time_us = 0;
+        total_draw_time_us = 0;
+
+        int64_t start_time = esp_timer_get_time();
         int rc = gif.playFrame(false, &iDelay, NULL);
+        int64_t end_time = esp_timer_get_time();
 
-        printf("[TFT_DEBUG] Delay: %d ms\n", iDelay);
+        int frame_process_time_ms = (end_time - start_time) / 1000;
+        int read_ms = total_read_time_us / 1000;
+        int draw_ms = total_draw_time_us / 1000;
+        int decode_ms = frame_process_time_ms - read_ms - draw_ms;
 
-        iDelay = 0;
+        printf("[PROFILE] TỔNG: %d ms | Đọc: %d ms | Vẽ SPI: %d ms | Decode: %d ms\n",
+               frame_process_time_ms, read_ms, draw_ms, decode_ms);
 
         if (rc < 0)
         {
-            ESP_LOGE(TAG, "Lỗi trong quá trình giải mã Frame! Mã lỗi: %d", gif.getLastError());
+            ESP_LOGE(TAG, "Lỗi giải mã: %d", gif.getLastError());
             break;
         }
-
-        // rc == 0 nghĩa là đã chạy hết sạch các frame của file GIF (Hết file)
         if (rc == 0)
         {
-            // printf("[TFT_DEBUG] Đã chạy hết các frame. Tiến hành reset con trỏ file về 0 để lặp lại GIF.\n");
-            gif.reset(); // Chỉ được phép reset đưa iPos về 0 KHI ĐÃ CHẠY HẾT FILE
+            gif.reset();
             continue;
         }
 
-        // Delay đúng theo thời gian cấu hình của Frame hiện tại
-        if (iDelay > 0)
-        {
-            vTaskDelay(pdMS_TO_TICKS(iDelay));
-        }
-        else
-        {
-            vTaskDelay(pdMS_TO_TICKS(10));
-        }
+        vTaskDelay(pdMS_TO_TICKS(1));
     }
 
     gif.close();
