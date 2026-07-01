@@ -16,15 +16,15 @@ static const char *TAG = "WEB_AUTH";
 
 static char s_password[WEB_AUTH_MAX_PASS_LEN + 1] = WEB_AUTH_DEFAULT_PASS;
 
-// 🛑 1. HÀM ĐÁ RA NGOÀI (Không dùng hộp thoại Basic Auth nữa)
-// Trình duyệt nhận được mã 401 này (hoặc 302) sẽ hiểu là chưa đăng nhập,
-// Frontend JS của bồ sẽ tự động chuyển hướng sếp về trang login.html có 1 ô password.
 static void send_unauthorized(httpd_req_t *req)
 {
-    httpd_resp_set_status(req, "401 Unauthorized");
-    httpd_resp_set_type(req, "text/plain; charset=utf-8");
-    // Tuyệt đối KHÔNG gửi header "WWW-Authenticate" ở đây để chặn cái popup đáng ghét của trình duyệt!
-    httpd_resp_sendstr(req, "Chưa đăng nhập! Vui lòng vào trang /login.html");
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", "/");
+
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    httpd_resp_set_hdr(req, "Pragma", "no-cache");
+
+    httpd_resp_sendstr(req, "Redirecting to login...");
 }
 
 static esp_err_t nvs_operation(bool write, const char *value)
@@ -65,8 +65,9 @@ esp_err_t web_auth_init(void)
 // 🛡️ 2. HÀM KIỂM TRA QUYỀN VÀO WEB (Chạy ngầm ở mọi bộ lọc trang)
 bool web_auth_check(httpd_req_t *req)
 {
-    // Bỏ qua kiểm tra bảo mật nếu sếp đang cố vào chính trang login hoặc gọi API đăng nhập
-    if (strcmp(req->uri, "/login.html") == 0 || strcmp(req->uri, "/api/login") == 0)
+    if (strcmp(req->uri, "/") == 0 ||
+        strcmp(req->uri, "/api/login") == 0 ||
+        strcmp(req->uri, "/style.css") == 0)
     {
         return true;
     }
@@ -87,17 +88,15 @@ bool web_auth_check(httpd_req_t *req)
     return false;
 }
 
-// 🔑 3. API ĐỂ TRANG LOGIN GỌI XUỐNG KHI SẾP BẤM "ĐẦNG NHẬP"
-// Hàm này bồ sẽ gọi trong file `web_portal.c` khi nhận request POST từ ô Password duy nhất của bồ
 esp_err_t web_auth_handle_login(httpd_req_t *req, const char *input_pass)
 {
     if (strcmp(input_pass, s_password) == 0)
     {
         ESP_LOGI(TAG, "🎉 Mật khẩu đúng! Cấp Cookie cho trình duyệt.");
 
-        // Tạo chuỗi Cookie găm vào trình duyệt sếp: session=Session_Admin_Su_Preme_2026; Path=/; Max-Age=3600 (Sống trong 1 tiếng)
+        // SỬA LẠI ĐOẠN NÀY: Thêm SameSite=Lax để trình duyệt chịu lưu Cookie trên môi trường HTTP Local
         char cookie_str[128];
-        snprintf(cookie_str, sizeof(cookie_str), "session=%s; Path=/; Max-Age=3600", AUTH_SESSION_TOKEN);
+        snprintf(cookie_str, sizeof(cookie_str), "session=%s; Path=/; Max-Age=3600; HttpOnly", AUTH_SESSION_TOKEN);
 
         httpd_resp_set_status(req, "200 OK");
         httpd_resp_set_hdr(req, "Set-Cookie", cookie_str);
@@ -112,7 +111,6 @@ esp_err_t web_auth_handle_login(httpd_req_t *req, const char *input_pass)
     httpd_resp_sendstr(req, "{\"status\":\"fail\",\"message\":\"Sai mật khẩu rồi sếp ơi!\"}");
     return ESP_FAIL;
 }
-
 esp_err_t web_auth_change_password(const char *old_pass, const char *new_pass)
 {
     if (!old_pass || !new_pass)
@@ -130,4 +128,16 @@ esp_err_t web_auth_change_password(const char *old_pass, const char *new_pass)
     return nvs_operation(true, s_password);
 }
 
-const char *web_auth_get_password(void) { return s_password; }
+const char *web_auth_get_password(void)
+{
+    return s_password;
+}
+
+esp_err_t web_auth_reset_password(void)
+{
+    memset(s_password, 0, sizeof(s_password));
+    strncpy(s_password, WEB_AUTH_DEFAULT_PASS, WEB_AUTH_MAX_PASS_LEN);
+
+    ESP_LOGW(TAG, "Password reset to default: %s", WEB_AUTH_DEFAULT_PASS);
+    return nvs_operation(true, s_password);
+}

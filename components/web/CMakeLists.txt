@@ -30,4 +30,5 @@ idf_component_register(
         "web_server/favicon.ico"
         "web_server/debug.html"
         "web_server/common.js"
+        "web_server/login.html"
 )

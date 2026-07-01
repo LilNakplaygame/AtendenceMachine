@@ -32,6 +32,7 @@
 #include "time_sync.h"
 #include "web_debug.h"
 #include <stdio.h>
+#include "web_auth.h"
 #include "W25Q.h"
 
 static const char *TAG = "APP_MANAGER";
@@ -271,6 +272,44 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
     return ESP_OK;
 }
 
+static void enroll_master_task(void *arg)
+{
+    app_ui_send_event(UI_EVT_ENROLL_START, "SYSTEM", "MASTER", "Please scan card...");
+
+    char uid[21] = {0};
+    if (app_sensors_wait_for_card(uid, sizeof(uid)) == ESP_OK)
+    {
+        nvs_handle_t h;
+        if (nvs_open("storage", NVS_READWRITE, &h) == ESP_OK)
+        {
+            nvs_set_str(h, "master_card", uid);
+            nvs_commit(h);
+            nvs_close(h);
+            ESP_LOGI(TAG, "Master Card saved to NVS: %s", uid);
+            app_ui_send_event(UI_EVT_ENROLL_SUCCESS, "SYSTEM", "MASTER", "Card Saved!");
+        }
+        else
+        {
+            app_ui_send_event(UI_EVT_ENROLL_FAIL, "SYSTEM", "MASTER", "NVS Error!");
+        }
+    }
+    else
+    {
+        app_ui_send_event(UI_EVT_ENROLL_FAIL, "SYSTEM", "MASTER", "Timeout / Error!");
+    }
+
+    app_set_state(SYS_STATE_IDLE);
+    vTaskDelete(NULL);
+}
+
+void app_trigger_enroll_master(void)
+{
+    if (app_set_state(SYS_STATE_ENROLLING))
+    {
+        xTaskCreate(enroll_master_task, "enroll_master", 4096, NULL, 5, NULL);
+    }
+}
+
 static void enroll_async_worker_task(void *pvParameters)
 {
     char id[16] = {0};
@@ -345,7 +384,6 @@ void app_trigger_enroll_async(const char *id, const char *type)
     xTaskCreate(enroll_async_worker_task, "enroll_worker", 8192, NULL, 5, NULL);
 }
 
-// ... CÁC HÀM app_user_delete, app_user_edit, find_in_db ... GIỮ NGUYÊN
 esp_err_t app_user_delete(const char *user_id_to_delete)
 {
     if (user_id_to_delete == NULL || strlen(user_id_to_delete) == 0)
@@ -653,40 +691,104 @@ static void cb_btn_long(void)
 
 static void cb_btn_short(void)
 {
+    static uint8_t s_click_count = 0;
+    static uint32_t s_last_click_tick = 0;
+
+    uint32_t current_tick = xTaskGetTickCount() * portTICK_PERIOD_MS;
+
+    if (current_tick - s_last_click_tick > 2000)
+    {
+        s_click_count = 0;
+    }
+
+    s_click_count++;
+    s_last_click_tick = current_tick;
+
+    if (s_click_count >= 5)
+    {
+        ESP_LOGW("BUTTON", ">>> MASTER CARD REQUIRED TO RESET WEB PASSWORD <<<");
+
+        // 1. Đọc thẻ Master từ NVS
+        char saved_master[21] = {0};
+        nvs_handle_t h;
+        bool has_master = false;
+        if (nvs_open("storage", NVS_READONLY, &h) == ESP_OK)
+        {
+            size_t len = sizeof(saved_master);
+            if (nvs_get_str(h, "master_card", saved_master, &len) == ESP_OK)
+            {
+                has_master = true;
+            }
+            nvs_close(h);
+        }
+
+        if (!has_master)
+        {
+            ESP_LOGW("BUTTON", "Chua co the Master -> Cho phep Reset truc tiep!");
+            web_auth_reset_password();
+            app_ui_send_event(UI_EVT_ACCESS_GRANTED, "SYSTEM", "RESET", "Pass Reset OK!");
+            s_click_count = 0;
+            return;
+        }
+
+        // =================================================================
+        // 2. CHUYỂN TRẠNG THÁI SANG ENROLLING ĐỂ CẢM BIẾN CHỊU NHẢ THẺ
+        // =================================================================
+        if (!app_set_state(SYS_STATE_ENROLLING))
+        {
+            ESP_LOGE("BUTTON", "May dang ban, khong the Reset luc nay!");
+            s_click_count = 0;
+            return;
+        }
+
+        // 3. Chờ quẹt thẻ
+        app_ui_send_event(UI_EVT_ENROLL_START, "SYSTEM", "ADMIN", "Scan Master Card!");
+        char scanned_uid[21] = {0};
+
+        if (app_sensors_wait_for_card(scanned_uid, sizeof(scanned_uid)) == ESP_OK)
+        {
+            // 4. So sánh thẻ
+            if (strcmp(scanned_uid, saved_master) == 0)
+            {
+                web_auth_reset_password();
+                app_ui_send_event(UI_EVT_ACCESS_GRANTED, "SYSTEM", "RESET", "Pass Reset OK!");
+            }
+            else
+            {
+                app_ui_send_event(UI_EVT_ACCESS_DENIED, "SYSTEM", "ERROR", "Wrong Card!");
+            }
+        }
+        else
+        {
+            app_ui_send_event(UI_EVT_ENROLL_FAIL, "SYSTEM", "TIMEOUT", "Timeout!");
+        }
+
+        app_set_state(SYS_STATE_IDLE);
+        s_click_count = 0;
+        return;
+    }
+
     app_state_t current = app_get_state();
 
     if (current == SYS_STATE_IDLE)
     {
-        ESP_LOGI("BUTTON", "Kiem tra mang nhanh...");
+        ESP_LOGI("BUTTON", "Checking network...");
 
-        // ĐỔI HÀM KIỂM TRA MẠNG ĐỂ KHÔNG BỊ TRỄ 1 GIÂY
         if (wifi_manager_is_connected() == false)
         {
-            ESP_LOGW("BUTTON", "Không có WiFi! Bấm nút để kết nối lại...");
-            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "Dang ket noi Mang...");
+            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "Connecting Wi-Fi...");
             wifi_manager_connect_if_offline();
         }
         else
         {
-            ESP_LOGI("BUTTON", ">>> WiFi OK! Hiển thị thông tin kết nối lên TFT.");
-
-            // Lấy IP hiện tại của máy
             char ip_str[32] = "0.0.0.0";
             wifi_manager_get_ip(ip_str, sizeof(ip_str));
-
-            // Bắn sự kiện hiện IP lên màn hình TFT cho sếp xem nhanh tại chỗ
             app_ui_send_event(UI_EVT_IDLE, NULL, NULL, ip_str);
         }
     }
-    // else if (current == SYS_STATE_ENROLLING)
-    // {
-    //     ESP_LOGW("BUTTON", "Nguoi dung bam nut -> Huy dang ky giua chung!");
-    //     app_ui_send_event(UI_EVT_ENROLL_FAIL, NULL, NULL, "Da huy dang ky!");
-    //     app_sensors_cancel_enroll();
-    // }
     else
     {
-        ESP_LOGW("BUTTON", "Máy đang bận xử lý (State: %d), bỏ qua lệnh bấm!", current);
+        ESP_LOGW("BUTTON", "System busy (State: %d), ignoring button!", current);
     }
 }
 
@@ -766,9 +868,6 @@ esp_err_t app_init(void)
     app_ui_init();
     app_sensors_init(q_attendance);
 
-    // Xóa việc cấu hình ISR lỗi đè (gpio_install_isr_service)
-    // Mình giả định app_button_init đã làm điều này, KHÔNG cần khai báo đè các pin cảm biến nữa
-
     app_button_config_t btn_cfg = {
         .gpio_num = BUTTON_GPIO_NUM,
         .active_level = BUTTON_ACTIVE_LEVEL,
@@ -783,7 +882,6 @@ esp_err_t app_init(void)
     http_client_init();
     http_client_update_url("https://hello-cd86c-default-rtdb.asia-southeast1.firebasedatabase.app");
 
-    // Khởi tạo và Bật Sync Time ngay
     sync_service_init();
     sync_service_start();
 

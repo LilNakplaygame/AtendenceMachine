@@ -22,8 +22,6 @@ static void _register_interface(const char *if_key)
     }
 }
 
-// --- Public API ---
-
 esp_err_t app_mdns_init(const char *hostname, const char *friendly_name)
 {
     if (s_is_inited)
@@ -60,7 +58,10 @@ esp_err_t app_mdns_advertise_web(uint16_t port)
         {"device", "attendance-machine"},
         {"version", "1.0.0"}};
 
-    mdns_service_remove("_http", "_tcp");
+    if (mdns_service_exists("_http", "_tcp", NULL))
+    {
+        mdns_service_remove("_http", "_tcp");
+    }
 
     esp_err_t err = mdns_service_add(NULL, "_http", "_tcp", port, txt_data, 2);
     if (err != ESP_OK)

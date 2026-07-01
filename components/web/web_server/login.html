@@ -1,29 +1,95 @@
-<div class="login-card">
-    <h2>MÁY CHẤM CÔNG LOCAL</h2>
-    <p>Vui lòng nhập mật khẩu quản trị</p>
+<!DOCTYPE html>
+<html lang="en">
 
-    <input type="password" id="input_pass" placeholder="Nhập mật khẩu tại đây...">
-    <button onclick="doLogin()">ĐĂNG NHẬP</button>
-</div>
+<head>
+    <meta charset="utf-8" />
+    <title>Login - Attendance System</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
+    <link rel="stylesheet" href="/style.css" />
+    <style>
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background-color: #f0f2f5;
+        }
 
-<script>
-    function doLogin() {
-        const pass = document.getElementById('input_pass').value;
+        .login-card {
+            background: white;
+            padding: 40px;
+            border-radius: 10px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
+            text-align: center;
+            width: 100%;
+            max-width: 400px;
+        }
 
-        // Gửi cái rẹt xuống API xử lý của ESP32
-        fetch('/api/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: 'password=' + encodeURIComponent(pass)
-        })
-            .then(res => res.json())
-            .then(data => {
-                if (data.status === 'success') {
-                    alert(data.message);
-                    window.location.href = '/index.html'; // Đăng nhập xong tự nhảy vào trang chủ cấu hình
-                } else {
-                    alert(data.message);
-                }
-            });
-    }
-</script>
+        .login-card h2 {
+            margin-top: 0;
+            color: #034078;
+        }
+
+        .login-card input {
+            width: 100%;
+            padding: 12px;
+            margin: 20px 0;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            box-sizing: border-box;
+            font-size: 16px;
+        }
+
+        .login-card button {
+            width: 100%;
+            background-color: #034078;
+            color: white;
+            padding: 12px;
+            border: none;
+            border-radius: 4px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: 0.3s;
+        }
+
+        .login-card button:hover {
+            background-color: #1282A2;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="login-card">
+        <h2>MÁY CHẤM CÔNG LOCAL</h2>
+        <p style="color: #666; font-size: 14px;">Vui lòng nhập mật khẩu quản trị</p>
+
+        <input type="password" id="input_pass" placeholder="Nhập mật khẩu tại đây..."
+            onkeypress="if(event.key === 'Enter') doLogin()">
+        <button onclick="doLogin()">ĐĂNG NHẬP</button>
+    </div>
+
+    <script>
+        function doLogin() {
+            const pass = document.getElementById('input_pass').value;
+            if (!pass) { alert("Vui lòng nhập mật khẩu!"); return; }
+
+            fetch('/api/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'password=' + encodeURIComponent(pass)
+            })
+                .then(res => res.json())
+                .then(data => {
+                    if (data.status === 'success') {
+                        window.location.href = '/index.html'; // Đăng nhập xong nhảy vào trang chủ
+                    } else {
+                        alert(data.message);
+                    }
+                })
+                .catch(err => alert("Lỗi kết nối đến thiết bị!"));
+        }
+    </script>
+</body>
+
+</html>

@@ -18,9 +18,13 @@
         <div class="tabs-container">
             <a class="tab" href="/wifi_manager"
                 style="color: #034078; background-color: #ffffff; font-weight: bold;">Wifi Config</a>
-            <a class="tab" href="/">Members</a>
+            <a class="tab" href="/index.html">Members</a>
             <a class="tab" href="/settings">Settings</a>
             <span class="tab-slider slider-wifi"></span>
+            <button onclick="fetch('/api/logout', {method:'POST'}).then(()=>window.location.href='/')"
+                style="position: absolute; right: 15px; top: 15px; background: #dc3545; color: white; border: none; padding: 8px 15px; border-radius: 4px; cursor: pointer; font-weight: bold;">
+                Logout
+            </button>
         </div>
     </section>
 
