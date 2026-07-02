@@ -67,6 +67,8 @@ typedef struct
     int64_t timestamp_ms;
 } firebase_log_ctx_t;
 
+extern bool app_ui_is_screen_on(void);
+
 static enroll_context_t s_enroll_ctx = {.status = 0};
 static SemaphoreHandle_t s_enroll_mutex = NULL;
 
@@ -731,9 +733,6 @@ static void cb_btn_short(void)
             return;
         }
 
-        // =================================================================
-        // 2. CHUYỂN TRẠNG THÁI SANG ENROLLING ĐỂ CẢM BIẾN CHỊU NHẢ THẺ
-        // =================================================================
         if (!app_set_state(SYS_STATE_ENROLLING))
         {
             ESP_LOGE("BUTTON", "May dang ban, khong the Reset luc nay!");
@@ -768,27 +767,36 @@ static void cb_btn_short(void)
         return;
     }
 
+    if (s_click_count > 1)
+    {
+        return;
+    }
+
+    if (!app_ui_is_screen_on())
+    {
+        ESP_LOGI("BUTTON", "Man hinh dang tat -> Chi bat sang man hinh!");
+        app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
+        return;
+    }
+
     app_state_t current = app_get_state();
 
     if (current == SYS_STATE_IDLE)
     {
-        ESP_LOGI("BUTTON", "Checking network...");
-
         if (wifi_manager_is_connected() == false)
         {
-            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "Connecting Wi-Fi...");
-            wifi_manager_connect_if_offline();
+            ESP_LOGW("BUTTON", "Khong co WiFi! Khong the tai du lieu dang ky.");
+            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "Loi: Khong co mang!");
         }
         else
         {
-            char ip_str[32] = "0.0.0.0";
-            wifi_manager_get_ip(ip_str, sizeof(ip_str));
-            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, ip_str);
+            ESP_LOGI("BUTTON", ">>> WiFi OK! Rút hàng đợi Firebase...");
+            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "Dang tai du lieu...");
         }
     }
     else
     {
-        ESP_LOGW("BUTTON", "System busy (State: %d), ignoring button!", current);
+        ESP_LOGW("BUTTON", "Máy đang bận xử lý (State: %d), bỏ qua lệnh bấm!", current);
     }
 }
 

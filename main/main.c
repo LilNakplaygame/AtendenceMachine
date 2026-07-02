@@ -1,12 +1,10 @@
 #include "app.h"
-#include "task_manager.h"
 #include "Prompt.h"
 #include "SDcard.h"
 
 void app_main(void)
 {
 
-    // task_manager();
     app_init();
     // // printf("abc\n");
     //     vTaskDelay(pdMS_TO_TICKS(10000)); // Đợi 1 giây để các task khác khởi động ổn định

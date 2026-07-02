@@ -6,7 +6,6 @@ idf_component_register(
         freertos
         nvs_flash
         json           
-        
         pn532
         as608
         app_button
@@ -18,7 +17,6 @@ idf_component_register(
         http_client  
         web
         TFT
-        wifi_station 
         SDcard
         PNG_converter 
         audio 

@@ -30,6 +30,8 @@ extern char g_mac_str[13];
 #define COLOR_NAVY 0x000F
 #define COLOR_TEXT_CLOCK TFT_CYAN
 
+static volatile bool s_is_screen_on = true;
+
 static QueueHandle_t QueuetoTFT = NULL;
 static QueueHandle_t QueuetoSpeaker = NULL;
 static TaskHandle_t TFT_task_handle = NULL;
@@ -42,6 +44,11 @@ static void send_audio_safe(const char *path)
     char buffer[64] = {0};
     strlcpy(buffer, path, sizeof(buffer));
     xQueueSend(QueuetoSpeaker, buffer, 0);
+}
+
+bool app_ui_is_screen_on(void)
+{
+    return s_is_screen_on;
 }
 
 void app_ui_send_event(ui_event_t event, const char *user_name, const char *user_id, const char *msg)
@@ -85,14 +92,10 @@ static void ui_internal_draw_qrcode(uint16_t start_x, uint16_t start_y, const ch
 
     uint8_t *qrcodeData = (uint8_t *)malloc(buffer_size);
     if (!qrcodeData)
-    {
-        ESP_LOGE(TAG, "Không đủ RAM cấp phát cho QR Code Data!");
         return;
-    }
 
     if (qrcode_initText(&qrcode, qrcodeData, version, ECC_MEDIUM, text) != 0)
     {
-        ESP_LOGE(TAG, "Lỗi khởi tạo cấu trúc QR Code!");
         free(qrcodeData);
         return;
     }
@@ -108,9 +111,7 @@ static void ui_internal_draw_qrcode(uint16_t start_x, uint16_t start_y, const ch
             TFT_FillRectangle(start_x + (x * scale), start_y + (y * scale), scale, scale, color);
         }
     }
-
     free(qrcodeData);
-    ESP_LOGI(TAG, "Đã render thành công QR Code cho text: %s", text);
 }
 
 static void ui_draw_booting(void)
@@ -180,6 +181,42 @@ static void ui_update_enroll_step(const char *step_msg, uint16_t text_color)
     TFT_PrintCentered(110, step_msg, Font_16x26, text_color, COLOR_BG_ENROLL);
 }
 
+static void ui_draw_master_card_prompt(void)
+{
+    TFT_FillScreen(COLOR_BG_ENROLL);
+    TFT_FillRectangle(0, 0, 320, 40, TFT_RED);
+    TFT_PrintCentered(10, "SYSTEM RECOVERY", Font_11x18, TFT_WHITE, TFT_RED);
+
+    TFT_PrintCentered(100, "Scan Master Card", Font_16x26, TFT_YELLOW, COLOR_BG_ENROLL);
+    TFT_PrintCentered(140, "to reset Web Password", Font_11x18, TFT_WHITE, COLOR_BG_ENROLL);
+}
+
+static void ui_draw_master_card_error(const char *error_msg)
+{
+    TFT_FillScreen(COLOR_BG_ENROLL);
+    TFT_FillRectangle(0, 0, 320, 40, TFT_RED);
+    TFT_PrintCentered(10, "SYSTEM RECOVERY", Font_11x18, TFT_WHITE, TFT_RED);
+
+    TFT_PrintCentered(100, "RECOVERY FAILED!", Font_16x26, TFT_RED, COLOR_BG_ENROLL);
+
+    if (error_msg)
+    {
+        TFT_PrintCentered(140, error_msg, Font_11x18, TFT_WHITE, COLOR_BG_ENROLL);
+    }
+}
+
+static void ui_draw_reset_success(void)
+{
+    TFT_FillScreen(TFT_WHITE);
+    TFT_FillRectangle(0, 0, 320, 40, TFT_GREEN);
+    TFT_PrintCentered(10, "RECOVERY SUCCESS", Font_11x18, TFT_WHITE, TFT_GREEN);
+
+    TFT_PrintCentered(80, "Web Password Reset!", Font_16x26, TFT_BLACK, TFT_WHITE);
+
+    TFT_PrintCentered(140, "New Pass: 24042006", Font_16x26, TFT_BLUE, TFT_WHITE);
+    TFT_PrintCentered(190, "Please login and change it.", Font_11x18, TFT_DARKGREY, TFT_WHITE);
+}
+
 static void ui_draw_web_screen(const char *ip_addr)
 {
     TFT_FillScreen(COLOR_BG_WEB);
@@ -204,27 +241,10 @@ static void ui_draw_web_screen(const char *ip_addr)
     TFT_PrintCentered(215, "Or use: http://attendance-device.local", Font_11x18, TFT_DARKGREY, COLOR_BG_WEB);
 }
 
-static void ui_draw_mac_screen(void)
-{
-    TFT_FillScreen(COLOR_BG_MAIN);
-    TFT_FillRectangle(0, 0, 320, 35, TFT_ORANGE);
-    TFT_PrintCentered(8, "DEVICE IDENTIFICATION", Font_11x18, TFT_BLACK, TFT_ORANGE);
-    TFT_PrintCentered(45, "Register to Cloud Database:", Font_11x18, TFT_BLACK, COLOR_BG_MAIN);
-
-    char qr_payload[32];
-    snprintf(qr_payload, sizeof(qr_payload), "%s", g_mac_str);
-    ui_internal_draw_qrcode(110, 75, qr_payload, 3);
-
-    char mac_text[32];
-    snprintf(mac_text, sizeof(mac_text), "MAC: %s", g_mac_str);
-    TFT_PrintCentered(185, mac_text, Font_16x26, COLOR_NAVY, COLOR_BG_MAIN);
-}
-
 static void TFT_task(void *pvParameters)
 {
     ui_cmd_t cmd;
     ui_event_t current_state = UI_EVT_BOOTING;
-    bool is_screen_on = true;
     uint32_t idle_time_counter = 0;
 
     TickType_t wait_time = portMAX_DELAY;
@@ -247,10 +267,10 @@ static void TFT_task(void *pvParameters)
         {
             idle_time_counter = 0;
 
-            if (!is_screen_on && cmd.event != UI_EVT_SLEEP)
+            if (!s_is_screen_on && cmd.event != UI_EVT_SLEEP)
             {
                 TFT_Unsleep();
-                is_screen_on = true;
+                s_is_screen_on = true;
             }
 
             current_state = cmd.event;
@@ -259,15 +279,31 @@ static void TFT_task(void *pvParameters)
             {
 
             case UI_EVT_ACCESS_GRANTED:
-                ESP_LOGI(TAG, "Diem danh");
                 send_audio_safe("/sdcard/AC.wav");
-                ui_draw_popup(cmd.user_id, cmd.user_name, "SUCCESS", true);
-                wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS);
+
+                if (strcmp(cmd.user_id, "RESET") == 0)
+                {
+                    ui_draw_reset_success();
+                    wait_time = pdMS_TO_TICKS(5000);
+                }
+                else
+                {
+                    ui_draw_popup(cmd.user_id, cmd.user_name, "SUCCESS", true);
+                    wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS);
+                }
                 break;
 
             case UI_EVT_ACCESS_DENIED:
                 send_audio_safe("/sdcard/DN.WAV");
-                ui_draw_popup(NULL, NULL, "ACCESS DENIED", false);
+
+                if (strcmp(cmd.user_name, "SYSTEM") == 0)
+                {
+                    ui_draw_master_card_error(cmd.msg);
+                }
+                else
+                {
+                    ui_draw_popup(NULL, NULL, "ACCESS DENIED", false);
+                }
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS);
                 break;
 
@@ -285,7 +321,15 @@ static void TFT_task(void *pvParameters)
 
             case UI_EVT_ENROLL_START:
                 send_audio_safe("/sdcard/DK.WAV");
-                ui_draw_enroll_layout();
+
+                if (strcmp(cmd.user_id, "ADMIN") == 0)
+                {
+                    ui_draw_master_card_prompt();
+                }
+                else
+                {
+                    ui_draw_enroll_layout();
+                }
                 wait_time = portMAX_DELAY;
                 break;
 
@@ -316,19 +360,36 @@ static void TFT_task(void *pvParameters)
 
             case UI_EVT_ENROLL_FAIL:
                 send_audio_safe("/sdcard/FAIL.WAV");
-                ui_update_enroll_step(cmd.msg, TFT_RED);
+
+                if (strcmp(cmd.user_name, "SYSTEM") == 0)
+                {
+                    ui_draw_master_card_error(cmd.msg);
+                }
+                else
+                {
+                    ui_update_enroll_step(cmd.msg, TFT_RED);
+                }
                 wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS);
                 break;
 
             case UI_EVT_IDLE:
-                ui_draw_idle_screen();
-                ui_update_clock();
-                wait_time = pdMS_TO_TICKS(CLOCK_UPDATE_MS);
+                if (strlen(cmd.msg) > 0)
+                {
+                    TFT_FillRectangle(0, 210, 320, 30, COLOR_BOT_BAR);
+                    TFT_PrintCentered(216, cmd.msg, Font_11x18, TFT_YELLOW, COLOR_BOT_BAR);
+                    wait_time = pdMS_TO_TICKS(5000); // Hiện IP trong 5 giây rồi trả về bình thường
+                }
+                else
+                {
+                    ui_draw_idle_screen();
+                    ui_update_clock();
+                    wait_time = pdMS_TO_TICKS(CLOCK_UPDATE_MS);
+                }
                 break;
 
             case UI_EVT_SLEEP:
                 TFT_ShutDown();
-                is_screen_on = false;
+                s_is_screen_on = false; // Cập nhật biến toàn cục
                 wait_time = portMAX_DELAY;
                 break;
 
@@ -365,7 +426,7 @@ static void TFT_task(void *pvParameters)
                 TFT_FillRectangle(0, 215, 320, 25, COLOR_BG_WEB);
                 TFT_PrintCentered(215, connected_ssid_txt, Font_11x18, TFT_GREEN, COLOR_BG_WEB);
 
-                wait_time = portMAX_DELAY; // Treo màn hình giữ QR
+                wait_time = portMAX_DELAY;
                 break;
 
             case UI_EVT_WIFI_FAILED:
@@ -416,7 +477,7 @@ static void TFT_task(void *pvParameters)
                 {
                     current_state = UI_EVT_SLEEP;
                     TFT_ShutDown();
-                    is_screen_on = false;
+                    s_is_screen_on = false;
                     wait_time = portMAX_DELAY;
                 }
                 else
@@ -442,15 +503,6 @@ void app_ui_init(void)
 
     QueuetoTFT = xQueueCreate(10, sizeof(ui_cmd_t));
     QueuetoSpeaker = xQueueCreate(5, 64 * sizeof(char));
-
-    TFT_FillScreen(TFT_BLACK);
-    ESP_LOGI("CHECK_RAM", "RAM nội bộ trống: %d bytes | PSRAM trống: %d bytes",
-             heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-    TFT_ShowGIFFromSPIFFS("/spiffs/HPBD.gif");
-    vTaskDelay(pdMS_TO_TICKS(7000));
-    TFT_FillScreen(TFT_BLACK);
-    return;
 
     xTaskCreatePinnedToCore(TFT_task, "TFT_task", 4096, NULL, 12, &TFT_task_handle, 1);
     xTaskCreatePinnedToCore(audio_task, "audio_task", 8192, NULL, 11, &audio_task_handle, 1);
