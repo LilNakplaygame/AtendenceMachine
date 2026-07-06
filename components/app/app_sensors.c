@@ -324,7 +324,10 @@ void app_sensors_init(QueueHandle_t main_attendance_queue)
         ESP_LOGE(TAG, "Loi khoi tao cam bien van tay AS608!");
     }
 
-    as608_service_delete_all();
+    if (as608_service_delete_all() != ESP_OK)
+    {
+        ESP_LOGE(TAG, "KO xoa d9c van tay");
+    }
 
     nfc_driver_config_t nfc_config = {
         .sda_io_num = PN532_SDA_GPIO_NUM,

@@ -292,6 +292,7 @@ esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len)
     DIR *dir = opendir(DIR_LOGS);
     if (!dir)
     {
+        ESP_LOGE(TAG, "Khong the mo thu muc: %s", DIR_LOGS);
         SDcard_Unlock();
         snprintf(json_buf, max_len, "[]");
         return ESP_FAIL;
@@ -301,16 +302,19 @@ esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len)
     bool is_first = true;
     struct dirent *entry;
 
+    ESP_LOGI(TAG, "--- DANG QUET THU MUC %s ---", DIR_LOGS);
+
     // Quét từng file trong thư mục
     while ((entry = readdir(dir)) != NULL)
     {
-        // Bộ lọc: Chỉ lấy file bắt đầu bằng L_ và kết thúc bằng .csv
-        if (strncmp(entry->d_name, "L_", 2) == 0 && strstr(entry->d_name, ".csv") != NULL)
+        ESP_LOGI(TAG, "Tim thay file trong the SD: '%s'", entry->d_name);
+
+        // BỘ LỌC NỚI LỎNG: Chỉ cần bắt đầu bằng 'L_' hoặc 'l_' là lấy ngay!
+        if ((entry->d_name[0] == 'L' || entry->d_name[0] == 'l') && entry->d_name[1] == '_')
         {
             int written = snprintf(json_buf + offset, max_len - offset,
                                    "%s\"%s\"", is_first ? "" : ",", entry->d_name);
 
-            // Chống tràn bộ đệm chuỗi
             if (written > 0 && offset + written < max_len)
             {
                 offset += written;
@@ -318,7 +322,7 @@ esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len)
             }
             else
             {
-                break; // Hết dung lượng chuỗi, ngưng quét
+                break; // Hết dung lượng chuỗi
             }
         }
     }
@@ -327,6 +331,9 @@ esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len)
     SDcard_Unlock();
 
     snprintf(json_buf + offset, max_len - offset, "]");
+
+    ESP_LOGI(TAG, "CHUI JSON GUI VE WEB: %s", json_buf);
+
     return ESP_OK;
 }
 
@@ -397,7 +404,6 @@ esp_err_t Sheet_StreamFileToHTTP(httpd_req_t *req, const char *filename)
     return ESP_OK;
 }
 
-// 2. Hàm cho phép xem dữ liệu 50 dòng cuối (View)
 esp_err_t Sheet_ViewLogAsJSON(httpd_req_t *req, const char *filename)
 {
     char filepath[64];

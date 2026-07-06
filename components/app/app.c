@@ -204,7 +204,7 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
     char uid[16] = {0};
     uint16_t fid = 0xFFFF;
 
-    if (strcmp(enroll_type, "rfid") == 0) // <--- Fix thành "rfid" thay vì "card" cho khớp với web
+    if (strcmp(enroll_type, "card") == 0) // <--- Fix thành "rfid" thay vì "card" cho khớp với web
     {
         app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Vui long quet the...");
         esp_err_t err_card = app_sensors_wait_for_card(uid, sizeof(uid));
@@ -230,6 +230,13 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
     }
     else if (strcmp(enroll_type, "finger") == 0)
     {
+        if (current_user.finger_uid != 0xFFFF)
+        {
+            ESP_LOGI(TAG, "ID %s da co van tay (%d), xoa cu de dang ky moi...", current_user.user_id, current_user.finger_uid);
+            app_sensors_rollback_finger(current_user.finger_uid);
+            current_user.finger_uid = 0xFFFF; // Reset tạm thời
+        }
+
         app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Vui long dat van tay...");
         esp_err_t err_finger = app_sensors_wait_for_finger(&fid);
 
@@ -407,7 +414,7 @@ esp_err_t app_user_delete(const char *user_id_to_delete)
     return Sheet_Delete(&target_user);
 }
 
-esp_err_t app_user_edit(User_Sheet_Object_t *updated_user)
+esp_err_t app_user_edit(User_Sheet_Object_t *updated_user, bool clear_finger, bool clear_card)
 {
     User_Sheet_Object_t current_user;
     memset(&current_user, 0, sizeof(User_Sheet_Object_t));
@@ -417,8 +424,28 @@ esp_err_t app_user_edit(User_Sheet_Object_t *updated_user)
     if (Sheet_Search(&current_user) != ESP_OK)
         return ESP_ERR_NOT_FOUND;
 
-    updated_user->finger_uid = current_user.finger_uid;
-    memcpy(updated_user->card_uid, current_user.card_uid, sizeof(updated_user->card_uid));
+    // 1. Xử lý Vân tay
+    if (clear_finger && current_user.finger_uid != 0xFFFF)
+    {
+        ESP_LOGI("APP", "Yeu cau xoa van tay ID: %d", current_user.finger_uid);
+        app_sensors_rollback_finger(current_user.finger_uid); // Xóa khỏi chip AS608
+        updated_user->finger_uid = 0xFFFF;                    // Cập nhật thẻ SD là chưa có vân tay
+    }
+    else
+    {
+        updated_user->finger_uid = current_user.finger_uid; // Giữ nguyên
+    }
+
+    // 2. Xử lý Thẻ RFID
+    if (clear_card)
+    {
+        ESP_LOGI("APP", "Yeu cau xoa the RFID");
+        memset(updated_user->card_uid, 0, sizeof(updated_user->card_uid)); // Xóa thẻ
+    }
+    else
+    {
+        memcpy(updated_user->card_uid, current_user.card_uid, sizeof(updated_user->card_uid)); // Giữ nguyên
+    }
 
     return Sheet_Update(updated_user);
 }

@@ -480,7 +480,7 @@ static esp_err_t members_add_handler(httpd_req_t *req)
     // Khởi tạo struct mới và xóa sạch dữ liệu rác
     User_Sheet_Object_t new_user;
     memset(&new_user, 0, sizeof(User_Sheet_Object_t));
-
+    new_user.is_active = true;
     cJSON *item;
 
     // 1. Map "id" -> user_id
@@ -520,31 +520,23 @@ static esp_err_t members_add_handler(httpd_req_t *req)
             new_user.is_male = false;
     }
 
-    // Xóa cJSON object để tránh rò rỉ bộ nhớ (Memory Leak)
     cJSON_Delete(root);
 
-    // Kiểm tra dữ liệu bắt buộc (User ID)
     if (new_user.user_id[0] == '\0')
     {
         return send_json_status(req, false, "missing_id");
     }
 
-    // =================================================================
-    // BƯỚC 5.5: KIỂM TRA TRÙNG LẶP ID TRƯỚC KHI LƯU VÀO THẺ NHỚ
-    // =================================================================
     User_Sheet_Object_t check_duplicate;
     memset(&check_duplicate, 0, sizeof(User_Sheet_Object_t));
 
-    // Copy ID cần kiểm tra vào struct tạm
     strlcpy(check_duplicate.user_id, new_user.user_id, sizeof(check_duplicate.user_id));
-    check_duplicate.finger_uid = 0xFFFF; // Đặt về mặc định để Sheet_Search không bị nhiễu vân tay
+    check_duplicate.finger_uid = 0xFFFF;
 
-    // Nếu Sheet_Search trả về ESP_OK -> Đã có người dùng này trong hệ thống
     if (Sheet_Search(&check_duplicate) == ESP_OK)
     {
         ESP_LOGW("HTTP_SERVER", "Tu choi tao moi: User ID %s da ton tai!", new_user.user_id);
 
-        // Trả về JSON báo lỗi "id_exists" cho Web xử lý hiển thị
         return send_json_status(req, false, "id_exists");
     }
     // =================================================================
@@ -553,7 +545,6 @@ static esp_err_t members_add_handler(httpd_req_t *req)
     new_user.finger_uid = 0xFFFF; // 0xFFFF thường mang ý nghĩa là chưa đăng ký vân tay
     memset(new_user.card_uid, 0, sizeof(new_user.card_uid));
 
-    // Lưu vào SD Card
     esp_err_t err = Sheet_Enroll(&new_user);
 
     if (err == ESP_OK)
@@ -613,7 +604,7 @@ static esp_err_t members_list_handler(httpd_req_t *req)
             localtime_r(&bday_time, &bd);
 
             int len = snprintf(chunk_buf, sizeof(chunk_buf),
-                               "%s{\"id\":\"%s\",\"name\":\"%s\",\"department\":\"%s\",\"dob\":\"%04d-%02d-%02d\",\"gender\":\"%s\",\"finger_uid\":%u,\"card_uid\":\"%s\"}",
+                               "%s{\"id\":\"%s\",\"name\":\"%s\",\"department\":\"%s\",\"dob\":\"%04d-%02d-%02d\",\"gender\":\"%s\",\"finger_uid\":%u,\"card_uid\":\"%s\",\"is_active\":%s}",
                                is_first ? "" : ",",
                                user_chunk[i].user_id,
                                user_chunk[i].name,
@@ -621,7 +612,8 @@ static esp_err_t members_list_handler(httpd_req_t *req)
                                bd.tm_year + 1900, bd.tm_mon + 1, bd.tm_mday,
                                user_chunk[i].is_male ? "Male" : "Female",
                                user_chunk[i].finger_uid,
-                               user_chunk[i].card_uid);
+                               user_chunk[i].card_uid,
+                               user_chunk[i].is_active ? "true" : "false");
 
             httpd_resp_send_chunk(req, chunk_buf, len);
             is_first = false;
@@ -728,13 +720,26 @@ static esp_err_t members_edit_handler(httpd_req_t *req)
         user_info.is_male = (strcmp(item->valuestring, "Male") == 0 || strcmp(item->valuestring, "1") == 0);
     }
 
-    // Xóa RAM cho JSON
+    if ((item = cJSON_GetObjectItem(root, "is_active")))
+    {
+        user_info.is_active = cJSON_IsTrue(item);
+    }
+    else
+    {
+        user_info.is_active = true;
+    }
+
+    bool req_clear_finger = false;
+    bool req_clear_card = false;
+    if ((item = cJSON_GetObjectItem(root, "clear_finger")) && cJSON_IsTrue(item))
+        req_clear_finger = true;
+    if ((item = cJSON_GetObjectItem(root, "clear_card")) && cJSON_IsTrue(item))
+        req_clear_card = true;
+
     cJSON_Delete(root);
 
-    // 6. GỌI TẦNG APP ĐỂ XỬ LÝ LOGIC
-    esp_err_t err = app_user_edit(&user_info);
+    esp_err_t err = app_user_edit(&user_info, req_clear_finger, req_clear_card);
 
-    // 7. Phản hồi lại Web
     if (err == ESP_OK)
     {
         return send_json_status(req, true, NULL);
