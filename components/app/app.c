@@ -913,7 +913,9 @@ esp_err_t app_init(void)
     app_button_set_short_press_cb(cb_btn_short);
 
     app_set_crash_breadcrumb("Dang khoi tao Dich vu Mang");
-    app_mdns_init("Attendance-Device", "attendance-device");
+    char mdns_hostname[32];
+    snprintf(mdns_hostname, sizeof(mdns_hostname), "attendance-%s", g_mac_str + 6);
+    app_mdns_init(mdns_hostname, mdns_hostname);
     http_client_init();
     http_client_update_url("https://hello-cd86c-default-rtdb.asia-southeast1.firebasedatabase.app");
 

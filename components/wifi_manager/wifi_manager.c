@@ -184,10 +184,18 @@ static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_
 static void wifi_init_softap(void)
 {
     esp_netif_create_default_wifi_ap();
+
+    // --- LẤY ĐỊA CHỈ MAC ĐỂ GHÉP VÀO TÊN WIFI ---
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+
+    char ap_ssid_mac[32];
+    // Tạo tên AP: ATTENDENCE_MACHINE_XXYYZZ
+    snprintf(ap_ssid_mac, sizeof(ap_ssid_mac), "%s_%02X%02X%02X",
+             DEFAULT_AP_SSID, mac[3], mac[4], mac[5]);
+
     wifi_config_t wifi_config = {
         .ap = {
-            .ssid = DEFAULT_AP_SSID,
-            .ssid_len = strlen(DEFAULT_AP_SSID),
             .channel = 1,
             .password = DEFAULT_AP_PASS,
             .max_connection = 4,
@@ -195,8 +203,13 @@ static void wifi_init_softap(void)
             .pmf_cfg = {.required = false},
         },
     };
+
+    // Gán tên SSID tự động vào Config
+    strlcpy((char *)wifi_config.ap.ssid, ap_ssid_mac, sizeof(wifi_config.ap.ssid));
+    wifi_config.ap.ssid_len = strlen(ap_ssid_mac);
+
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
-    WIFI_LOGI("SoftAP init finished. SSID:%s", DEFAULT_AP_SSID);
+    WIFI_LOGI("SoftAP init finished. SSID:%s", ap_ssid_mac);
 }
 
 static void wifi_init_sta(void)

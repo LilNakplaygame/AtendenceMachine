@@ -238,7 +238,10 @@ static void ui_draw_web_screen(const char *ip_addr)
 
     ui_internal_draw_qrcode(110, 75, qr_payload, 3);
     TFT_PrintCentered(185, qr_payload, Font_11x18, TFT_BLUE, COLOR_BG_WEB);
-    TFT_PrintCentered(215, "Or use: http://attendance-device.local", Font_11x18, TFT_DARKGREY, COLOR_BG_WEB);
+    char mdns_text[64];
+    snprintf(mdns_text, sizeof(mdns_text), "Or: http://attendance-%s.local", g_mac_str + 6);
+
+    TFT_PrintCentered(215, mdns_text, Font_11x18, TFT_DARKGREY, COLOR_BG_WEB);
 }
 
 static void TFT_task(void *pvParameters)
