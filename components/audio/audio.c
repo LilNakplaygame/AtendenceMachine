@@ -14,10 +14,13 @@
 #define READ_BUF_SIZE 4096
 #define RING_BUF_SIZE (16 * 1024)
 
-static const char *TAG = "SPEAKER";
 static i2s_chan_handle_t speaker_handle;
+static const char *TAG = "SPEAKER";
 static RingbufHandle_t audio_rb = NULL;
 static volatile bool is_eof = false;
+volatile bool audio_force_stop = false;
+
+static volatile bool s_i2s_is_enabled = false;
 
 static void i2s_writer_task(void *pvParameters)
 {
@@ -67,7 +70,12 @@ esp_err_t Speaker_Init()
 
 esp_err_t Speaker_Speak(const char *path)
 {
-    i2s_channel_disable(speaker_handle);
+    audio_force_stop = false;
+    if (s_i2s_is_enabled)
+    {
+        i2s_channel_disable(speaker_handle);
+        s_i2s_is_enabled = false;
+    }
 
     FILE *file = fopen(path, "rb");
     if (!file)
@@ -84,7 +92,11 @@ esp_err_t Speaker_Speak(const char *path)
     }
 
     is_eof = false;
+
+    // BẬT LOA LÊN VÀ ĐÁNH DẤU LÀ ĐANG BẬT
     i2s_channel_enable(speaker_handle);
+    s_i2s_is_enabled = true;
+
     gpio_set_level(SPEAKER_SD, 1);
 
     TaskHandle_t writer_task = NULL;
@@ -95,6 +107,10 @@ esp_err_t Speaker_Speak(const char *path)
 
     while (true)
     {
+        if (audio_force_stop)
+        {
+            break;
+        }
         size_t read_size = fread(read_buf, 1, READ_BUF_SIZE, file);
         if (read_size == 0)
             break;
@@ -129,7 +145,13 @@ esp_err_t Speaker_Speak(const char *path)
 
     gpio_set_level(SPEAKER_SD, 0);
     vTaskDelay(pdMS_TO_TICKS(50));
-    i2s_channel_disable(speaker_handle);
+
+    // HÁT XONG THÌ TẮT LOA VÀ ĐÁNH DẤU TẮT
+    if (s_i2s_is_enabled)
+    {
+        i2s_channel_disable(speaker_handle);
+        s_i2s_is_enabled = false;
+    }
 
     vRingbufferDelete(audio_rb);
     free(read_buf);
@@ -137,4 +159,16 @@ esp_err_t Speaker_Speak(const char *path)
 
     ESP_LOGI(TAG, "Da phat xong: %s", path);
     return ESP_OK;
+}
+
+void Speaker_Stop(void)
+{
+    audio_force_stop = true;
+
+    // HÀM NGẮT CHỈ CÓ TÁC DỤNG KHI LOA ĐANG BẬT
+    if (s_i2s_is_enabled)
+    {
+        i2s_channel_disable(speaker_handle);
+        s_i2s_is_enabled = false;
+    }
 }

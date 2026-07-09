@@ -8,7 +8,7 @@
     <link rel="icon shortcut" href="favicon.ico" type="image/x-icon" />
     <link rel="stylesheet" href="/style.css" />
 
-    <!-- CSS bổ sung riêng cho bảng Members mà không ảnh hưởng style.css -->
+    <!-- Additional CSS for Members table without affecting style.css -->
     <style>
         .table-responsive {
             width: 100%;
@@ -43,7 +43,7 @@
             background-color: #f1f7fd;
         }
 
-        /* Badges cho trạng thái Active / Inactive */
+        /* Badges for Active / Inactive status */
         .badge {
             padding: 5px 10px;
             border-radius: 12px;
@@ -60,7 +60,7 @@
             background-color: #6c757d;
         }
 
-        /* Nút nhỏ bên trong bảng */
+        /* Small buttons inside the table */
         .action-container {
             display: flex;
             justify-content: center;
@@ -110,7 +110,7 @@
             background-color: #c82333;
         }
 
-        /* Khung tìm kiếm */
+        /* Search wrapper */
         .search-wrapper {
             display: flex;
             gap: 10px;
@@ -128,7 +128,7 @@
             height: 45px;
         }
 
-        /* Phân trang */
+        /* Pagination */
         .pagination {
             display: flex;
             justify-content: center;
@@ -158,7 +158,7 @@
             cursor: not-allowed;
         }
 
-        /* Toast thông báo */
+        /* Toast notification */
         #toast {
             visibility: hidden;
             min-width: 200px;
@@ -181,6 +181,30 @@
             visibility: visible;
             opacity: 1;
             bottom: 50px;
+        }
+
+        .actions {
+            display: flex;
+            justify-content: center;
+            gap: 15px;
+            /* Tạo khoảng cách đều giữa các nút */
+            flex-wrap: wrap;
+            /* Tránh tràn màn hình trên điện thoại */
+        }
+
+        .actions p {
+            margin: 0;
+        }
+
+        .actions p a {
+            white-space: nowrap !important;
+            /* Ép chữ không bao giờ rớt dòng */
+            min-width: 130px;
+            /* Giúp 3 nút to đều đặn và cân đối nhau */
+            padding: 10px 15px;
+            /* Chỉnh lại độ phình của nút nếu cần */
+            display: inline-block;
+            box-sizing: border-box;
         }
     </style>
 </head>
@@ -261,7 +285,6 @@
     </section>
 
     <!-- MODAL ADD MEMBER -->
-    <!-- MODAL ADD MEMBER -->
     <div id="addMemberModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeAddModal()"></div>
         <div class="modal-dialog">
@@ -283,11 +306,11 @@
 
                 <label>Gender</label>
                 <select id="newGender">
-                    <option value="Male">Male (Nam)</option>
-                    <option value="Female">Female (Nữ)</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
                 </select>
 
-                <!-- Nút Save Member đã được chuyển xuống dưới cùng -->
+                <!-- Save Member button moved to the bottom -->
                 <input type="submit" value="Save Member" style="width: 100%; margin-top: 20px;" />
             </form>
         </div>
@@ -315,8 +338,8 @@
 
                 <label>Gender</label>
                 <select id="editGender">
-                    <option value="Male">Male (Nam)</option>
-                    <option value="Female">Female (Nữ)</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
                 </select>
 
                 <label>Account Status</label>
@@ -330,7 +353,7 @@
         </div>
     </div>
 
-    <!-- MODAL XEM LOGS THEO THÁNG -->
+    <!-- MODAL VIEW LOGS BY MONTH -->
     <div id="logModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeLogModal()"></div>
         <div class="modal-dialog" style="max-width: 850px;">
@@ -382,15 +405,15 @@
         </div>
     </div>
 
-    <!-- MODAL IMPORT CSV (VER TỐI ƯU GIAO DIỆN) -->
+    <!-- MODAL IMPORT CSV (OPTIMIZED UI VER) -->
     <div id="importModal" class="modal hidden">
         <div class="modal-backdrop" onclick="closeImportModal()"></div>
 
-        <!-- Giới hạn chiều cao 90vh, cho phép Flexbox để tạo thanh cuộn bên trong -->
+        <!-- Limit height to 90vh, allow Flexbox to create internal scrollbar -->
         <div class="modal-dialog"
             style="max-width: 550px; max-height: 90vh; display: flex; flex-direction: column; padding: 0;">
 
-            <!-- Phần Header (Cố định) -->
+            <!-- Header section (Fixed) -->
             <div class="modal-header"
                 style="border-bottom: 1px solid #ccc; padding: 15px 20px; margin: 0; background: #f8f9fa; border-radius: 10px 10px 0 0;">
                 <h2 style="margin: 0; color: #034078; font-size: 1.3rem;">Import CSV</h2>
@@ -398,17 +421,17 @@
                     style="font-size: 1.5rem; color: #dc3545; padding: 0;">&times;</button>
             </div>
 
-            <!-- Phần Nội dung (Sẽ cuộn nếu quá dài) -->
+            <!-- Content section (Scrollable if too long) -->
             <div style="padding: 20px; overflow-y: auto; flex: 1; text-align: left;">
 
-                <!-- HƯỚNG DẪN CHI TIẾT -->
+                <!-- DETAILED INSTRUCTIONS -->
                 <div
                     style="background-color: #f1f7fd; padding: 15px; border-radius: 8px; margin-bottom: 20px; border: 1px solid #cce5ff;">
                     <h3
                         style="margin: 0 0 10px 0; color: #0056b3; font-size: 1rem; display: flex; align-items: center; gap: 8px;">
                         📖 How to Import Data
                     </h3>
-                    <!-- Ép font size 14px và padding nhỏ lại để ghi đè style.css -->
+                    <!-- Force font size 14px and small padding to override style.css -->
                     <ol style="margin: 0; padding-left: 20px; line-height: 1.4; font-size: 14px; color: #333;">
                         <li style="padding: 4px 0;">Click <b>Download Template</b> below to get the standard format.
                         </li>
@@ -429,7 +452,7 @@
                     </ol>
                 </div>
 
-                <!-- Bước 1: Tải file mẫu -->
+                <!-- Step 1: Download template -->
                 <div style="margin-bottom: 15px; text-align: center;">
                     <label
                         style="font-weight: bold; color: #034078; font-size: 1rem; display: block; margin-bottom: 5px;">Step
@@ -440,7 +463,7 @@
                     </button>
                 </div>
 
-                <!-- Bước 2: Upload file -->
+                <!-- Step 2: Upload file -->
                 <div style="margin-bottom: 10px; text-align: center;">
                     <label
                         style="font-weight: bold; color: #034078; font-size: 1rem; display: block; margin-bottom: 5px;">Step
@@ -453,7 +476,7 @@
                     </button>
                 </div>
 
-                <!-- Thanh Tiến Trình -->
+                <!-- Progress Bar -->
                 <div id="uploadProgress"
                     style="width: 100%; background-color: #e9ecef; border-radius: 10px; margin-top: 15px; display: none; height: 16px; overflow: hidden; border: 1px solid #ced4da;">
                     <div id="progressBar"
@@ -488,7 +511,7 @@
                 const response = await fetch('/list');
                 allMembers = await response.json();
 
-                // Mặc định biến null/undefined thành true nếu backend bị lỗi thiếu is_active
+                // Default null/undefined to true if backend misses is_active
                 allMembers.forEach(m => { if (m.is_active === undefined) m.is_active = true; });
             } catch (error) {
                 showToast("Server error. Showing Demo Data.");
@@ -517,7 +540,7 @@
             if (pageData.length === 0) tbody.innerHTML = "<tr><td colspan='7'>No members found.</td></tr>";
 
             pageData.forEach(user => {
-                // LOGIC VÂN TAY VÀ THẺ
+                // FINGERPRINT AND CARD LOGIC
                 const hasFinger = (user.finger_uid !== undefined && user.finger_uid !== 65535);
                 const fingerUI = hasFinger
                     ? `<button class="btn-small btn-clear" onclick="clearCredential('${user.id}', 'finger')">✖ Clear</button>`
@@ -528,7 +551,7 @@
                     ? `<button class="btn-small btn-clear" onclick="clearCredential('${user.id}', 'card')">✖ Clear</button>`
                     : `<button class="btn-small btn-enroll" onclick="startEnroll('${user.id}', 'card')">➕ Enroll</button>`;
 
-                // LOGIC TRẠNG THÁI
+                // STATUS LOGIC
                 const statusUI = user.is_active
                     ? `<span class="badge badge-active">Active</span>`
                     : `<span class="badge badge-inactive">Inactive</span>`;
@@ -571,12 +594,31 @@
         }
         function changePage(d) { currentPage += d; renderTable(); }
 
-        // --- GỌI API CLEAR BẰNG API /edit ---
+        // --- CALL CLEAR API USING /edit API ---
+        // --- CALL CLEAR API USING /edit API (FIXED MISSING NAME BUG) ---
         async function clearCredential(id, type) {
             if (!confirm(`Are you sure you want to delete the ${type} data for ID: ${id}?`)) return;
+
+            // 1. FIND ALL INFO OF THIS USER IN WEB MEMORY
+            const user = allMembers.find(u => u.id === id);
+            if (!user) {
+                showToast("Error: User data not found!");
+                return;
+            }
+
             showLoader(true);
             try {
-                const payload = { id: id };
+                // 2. PACKAGE FULL INFO SO ESP32 DOES NOT OVERWRITE WITH BLANK
+                const payload = {
+                    id: user.id,
+                    name: user.name,
+                    department: user.department,
+                    dob: user.dob,
+                    gender: user.gender,
+                    is_active: user.is_active
+                };
+
+                // 3. ADD FLAG TO REQUEST FINGERPRINT/CARD DELETION
                 if (type === 'finger') payload.clear_finger = true;
                 if (type === 'card') payload.clear_card = true;
 
@@ -585,12 +627,20 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
+
                 const resData = await response.json();
+
                 if (resData.status === 'success') {
                     showToast(`${type.toUpperCase()} Cleared!`);
-                    loadMembersList();
-                } else { showToast("Failed to clear data."); }
-            } catch (err) { showToast("Connection Error!"); } finally { showLoader(false); }
+                    loadMembersList(); // Reload table
+                } else {
+                    showToast("Failed to clear data.");
+                }
+            } catch (err) {
+                showToast("Connection Error!");
+            } finally {
+                showLoader(false);
+            }
         }
 
         // --- ENROLL & DELETE ---
@@ -693,11 +743,11 @@
 
             try {
                 const res = await fetch('/logs_data');
-                // Ép kiểu text ra xem trước
+                // Cast to text to preview
                 const rawText = await res.text();
-                console.log("Dữ liệu nhận từ ESP32:", rawText);
+                console.log("Data received from ESP32:", rawText);
 
-                // Sau đó mới parse JSON
+                // Then parse JSON
                 let files = JSON.parse(rawText);
                 select.innerHTML = "";
 
@@ -711,7 +761,7 @@
 
                 files.forEach(file => {
                     let label = file;
-                    // Bỏ đi cặp ngoặc kép thừa (nếu có)
+                    // Remove extra quotes (if any)
                     let cleanFile = file.replace(/["']/g, "");
 
                     let match = cleanFile.match(/L_(\d{2})(\d{2})\.csv/);
@@ -720,7 +770,7 @@
                         let month = match[2];
                         label = `Month ${month} / ${year}`;
                     } else {
-                        // Nếu Regex không bắt được, cứ in thẳng cái tên file ra luôn
+                        // If Regex doesn't match, print the filename directly
                         label = cleanFile;
                     }
                     select.add(new Option(label, cleanFile));
@@ -729,7 +779,7 @@
                 fetchLogDataForSelectedMonth();
 
             } catch (e) {
-                console.error("Lỗi khi tải danh sách Log:", e);
+                console.error("Error loading Log list:", e);
                 select.innerHTML = "<option value=''>Failed to load months</option>";
             }
         }
@@ -794,10 +844,10 @@
             document.getElementById("csvFileInput").value = "";
         }
 
-        // 1. TẠO FILE MẪU CHUẨN UTF-8 CHO EXCEL
+        // 1. CREATE UTF-8 STANDARD TEMPLATE FOR EXCEL
         function downloadSampleCSV() {
             const csv = "User ID,Full Name,Department,Date of Birth,Gender\nNV001,Nguyen Van A,Ky Thuat,1995-05-15,Male\nNV002,Tran Thi B,Hanh Chinh,1998-10-20,Female";
-            // Kèm BOM (\uFEFF) để Excel tự động nhận diện Tiếng Việt có dấu
+            // Add BOM (\uFEFF) for Excel to automatically recognize accented characters
             const blob = new Blob(["\uFEFF" + csv], { type: 'text/csv;charset=utf-8;' });
             const link = document.createElement("a");
             link.href = URL.createObjectURL(blob);
@@ -807,17 +857,17 @@
             document.body.removeChild(link);
         }
 
-        // 2. THUẬT TOÁN ĐỌC CSV NÂNG CAO (Xử lý được cả dấu phẩy nằm trong ngoặc kép)
+        // 2. ADVANCED CSV READING ALGORITHM (Handles commas inside quotes)
         function parseCSVLine(text) {
             let ret = [];
             let inQuote = false;
             let value = '';
             for (let ch of text) {
                 if (inQuote) {
-                    if (ch === '"') inQuote = false; // Thoát khỏi ngoặc kép
+                    if (ch === '"') inQuote = false; // Exit quotes
                     else value += ch;
                 } else {
-                    if (ch === '"') inQuote = true; // Bắt đầu ngoặc kép
+                    if (ch === '"') inQuote = true; // Enter quotes
                     else if (ch === ',') {
                         ret.push(value.trim());
                         value = '';
@@ -829,36 +879,36 @@
             return ret;
         }
 
-        // 3. ĐỌC FILE VÀ KIỂM TRA DỮ LIỆU TRƯỚC KHI GỬI
+        // 3. READ FILE AND VALIDATE DATA BEFORE SENDING
         async function handleFileUpload(event) {
             const file = event.target.files[0];
             if (!file) return;
 
             const reader = new FileReader();
             reader.onload = async function (e) {
-                // Tách file thành các dòng
+                // Split file into rows
                 const rows = e.target.result.split('\n');
                 let newUsers = [];
                 let errorRows = [];
 
-                // Bỏ qua dòng Header (bắt đầu từ i = 1)
+                // Skip Header row (starts from i = 1)
                 for (let i = 1; i < rows.length; i++) {
-                    if (rows[i].trim() === "") continue; // Bỏ qua dòng trống
+                    if (rows[i].trim() === "") continue; // Skip empty rows
 
                     const cols = parseCSVLine(rows[i]);
 
-                    // Kiểm tra dữ liệu bắt buộc (Cột 0: ID, Cột 1: Tên)
+                    // Check required data (Column 0: ID, Column 1: Name)
                     if (cols.length >= 2 && cols[0] !== "" && cols[1] !== "") {
                         newUsers.push({
                             id: cols[0],
-                            name: removeAccents(cols[1]), // Lột dấu tiếng việt
+                            name: removeAccents(cols[1]), // Remove Vietnamese accents
                             department: cols[2] ? removeAccents(cols[2]) : "",
                             dob: cols[3] ? cols[3] : "",
                             gender: cols[4] ? cols[4] : "Male",
-                            is_active: true // Tự động active
+                            is_active: true // Auto active
                         });
                     } else {
-                        errorRows.push(i + 1); // Ghi nhận dòng bị lỗi cú pháp
+                        errorRows.push(i + 1); // Record rows with syntax errors
                     }
                 }
 
@@ -872,13 +922,13 @@
                     if (!confirmRun) return;
                 }
 
-                // Giao cho hàm Upload xử lý
+                // Pass to Upload function to handle
                 await uploadInChunks(newUsers);
             };
             reader.readAsText(file);
         }
 
-        // 4. GỬI TỪNG DÒNG XUỐNG ESP32 VÀ BÁO CÁO KẾT QUẢ
+        // 4. SEND EACH ROW TO ESP32 AND REPORT RESULTS
         async function uploadInChunks(users) {
             const total = users.length;
             const pBox = document.getElementById("uploadProgress");
@@ -888,7 +938,7 @@
             pBox.style.display = "block";
             pStatus.style.display = "block";
 
-            // Bộ đếm thống kê
+            // Statistics counters
             let countSuccess = 0;
             let countDuplicate = 0;
             let countFail = 0;
@@ -905,7 +955,7 @@
                     });
                     const resData = await response.json();
 
-                    // Phân loại kết quả từ ESP32 trả về
+                    // Categorize results returned from ESP32
                     if (resData.status === 'success') {
                         countSuccess++;
                     } else if (resData.message === 'id_exists') {
@@ -914,7 +964,7 @@
                         countFail++;
                     }
 
-                    // Cập nhật thanh %
+                    // Update % bar
                     let percent = Math.round(((i + 1) / total) * 100);
                     pBar.style.width = percent + "%";
                     pBar.innerText = percent + "%";
@@ -924,14 +974,14 @@
                 }
             }
 
-            // XUẤT BÁO CÁO CUỐI CÙNG
+            // OUTPUT FINAL REPORT
             pStatus.innerHTML = `<b>Completed!</b><br>
                 <span style="color: green;">✔ Added: ${countSuccess}</span> | 
                 <span style="color: orange;">⚠ Skipped (Duplicate): ${countDuplicate}</span> | 
                 <span style="color: red;">✖ Failed: ${countFail}</span>`;
 
-            // Không tự động đóng Modal để người dùng kịp đọc báo cáo
-            // Chỉ Load lại bảng ngầm ở dưới
+            // Do not auto-close Modal so users can read the report
+            // Only reload the table in the background
             loadMembersList();
         }
 

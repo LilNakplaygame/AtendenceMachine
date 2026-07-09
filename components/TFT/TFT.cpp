@@ -445,7 +445,7 @@ void TFT_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *dat
     TFT_WriteData((uint8_t *)data, sizeof(uint16_t) * w * h);
 }
 
-static void swap_image_bytes(uint8_t *data, size_t size)
+void swap_image_bytes(uint8_t *data, size_t size)
 {
     for (size_t i = 0; i < size; i += 2)
     {
@@ -455,7 +455,7 @@ static void swap_image_bytes(uint8_t *data, size_t size)
     }
 }
 
-static void TFT_DrawImageNoSwap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data)
+void TFT_DrawImageNoSwap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data)
 {
     if ((x >= TFT_WIDTH) || (y >= TFT_HEIGHT))
         return;
@@ -546,17 +546,6 @@ void TFT_ShutDown()
     vTaskDelay(pdMS_TO_TICKS(100));
     TFT_Sleep();
     vTaskDelay(pdMS_TO_TICKS(100));
-}
-
-static void TFT_PrintCenterScreen(const char *text, FontDef font, uint16_t color, uint16_t bgcolor)
-{
-    uint16_t text_width = strlen(text) * font.width;
-    uint16_t text_height = font.height;
-
-    uint16_t x = (text_width < 320) ? (320 - text_width) / 2 : 0;
-    uint16_t y = (text_height < 240) ? (240 - text_height) / 2 : 0;
-
-    TFT_WriteString(x, y, text, font, color, bgcolor);
 }
 
 void TFT_ShowEventMessage(char *message)
@@ -760,8 +749,11 @@ static void GIF_DrawCallback(GIFDRAW *pDraw)
     total_draw_time_us += (esp_timer_get_time() - t_start);
 }
 
-esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
+esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path, int num_loops)
 {
+    // 1. Reset cờ dừng ngay từ đầu
+    bStopGIF = false;
+
     gif.begin(GIF_PALETTE_RGB565_LE);
 
     if (!gif.open(file_path, GIF_OpenFile, GIF_CloseFile, GIF_ReadFile, GIF_SeekFile, GIF_DrawCallback))
@@ -779,16 +771,16 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
     ESP_LOGI(TAG, "GIF Mapped thành công: %dx%d", gif.getCanvasWidth(), gif.getCanvasHeight());
 
     int iDelay = 0;
+    int loops_played = 0; // Thêm bộ đếm số vòng đã lặp
 
     while (1)
     {
         if (bStopGIF)
+        {
+            ESP_LOGW(TAG, "GIF bi ngat ngang do co bStopGIF!");
             break;
+        }
 
-        total_read_time_us = 0;
-        total_draw_time_us = 0;
-
-        int64_t start_time = esp_timer_get_time();
         int rc = gif.playFrame(false, &iDelay, NULL);
 
         if (is_transmitting)
@@ -797,28 +789,24 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path)
             is_transmitting = false;
         }
 
-        int64_t end_time = esp_timer_get_time();
-
-        int frame_process_time_ms = (end_time - start_time) / 1000;
-        int read_ms = total_read_time_us / 1000;
-        int draw_ms = total_draw_time_us / 1000;
-        int decode_ms = frame_process_time_ms - read_ms - draw_ms;
-
-        printf("[PROFILE] TỔNG: %d ms | Đọc: %d ms | Vẽ SPI: %d ms | Decode: %d ms\n",
-               frame_process_time_ms, read_ms, draw_ms, decode_ms);
-
         if (rc < 0)
         {
             ESP_LOGE(TAG, "Lỗi giải mã: %d", gif.getLastError());
             break;
         }
-        if (rc == 0)
+        if (rc == 0) // Hết 1 vòng của ảnh GIF
         {
-            gif.reset();
+            loops_played++;
+            if (num_loops > 0 && loops_played >= num_loops)
+            {
+                break; // Đã chạy đủ số vòng (ví dụ 3 vòng) -> Thoát tự động
+            }
+            gif.reset(); // Nếu chưa đủ, quay lại frame đầu tiên
             continue;
         }
 
-        vTaskDelay(pdMS_TO_TICKS(iDelay > 10 ? 10 : iDelay));
+        // Đợi theo delay của chính frame GIF đó
+        vTaskDelay(pdMS_TO_TICKS(iDelay > 0 ? iDelay : 50));
     }
 
     gif.close();

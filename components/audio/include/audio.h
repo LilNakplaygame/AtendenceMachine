@@ -15,5 +15,6 @@
 
 esp_err_t Speaker_Init();
 esp_err_t Speaker_Speak(const char *path);
+void Speaker_Stop(void);
 
 #endif

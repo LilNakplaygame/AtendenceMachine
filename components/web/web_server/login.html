@@ -61,18 +61,18 @@
 
 <body>
     <div class="login-card">
-        <h2>MÁY CHẤM CÔNG LOCAL</h2>
-        <p style="color: #666; font-size: 14px;">Vui lòng nhập mật khẩu quản trị</p>
+        <h2>LOCAL ATTENDANCE SYSTEM</h2>
+        <p style="color: #666; font-size: 14px;">Please enter the admin password</p>
 
-        <input type="password" id="input_pass" placeholder="Nhập mật khẩu tại đây..."
+        <input type="password" id="input_pass" placeholder="Enter password here..."
             onkeypress="if(event.key === 'Enter') doLogin()">
-        <button onclick="doLogin()">ĐĂNG NHẬP</button>
+        <button onclick="doLogin()">LOGIN</button>
     </div>
 
     <script>
         function doLogin() {
             const pass = document.getElementById('input_pass').value;
-            if (!pass) { alert("Vui lòng nhập mật khẩu!"); return; }
+            if (!pass) { alert("Please enter the password!"); return; }
 
             fetch('/api/login', {
                 method: 'POST',
@@ -82,12 +82,12 @@
                 .then(res => res.json())
                 .then(data => {
                     if (data.status === 'success') {
-                        window.location.href = '/index.html'; // Đăng nhập xong nhảy vào trang chủ
+                        window.location.href = '/index.html'; // Redirect to home page after login
                     } else {
                         alert(data.message);
                     }
                 })
-                .catch(err => alert("Lỗi kết nối đến thiết bị!"));
+                .catch(err => alert("Connection error to the device!"));
         }
     </script>
 </body>

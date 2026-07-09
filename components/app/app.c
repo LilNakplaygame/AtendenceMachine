@@ -206,12 +206,12 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
 
     if (strcmp(enroll_type, "card") == 0) // <--- Fix thành "rfid" thay vì "card" cho khớp với web
     {
-        app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Vui long quet the...");
+        app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Please scan card...");
         esp_err_t err_card = app_sensors_wait_for_card(uid, sizeof(uid));
 
         if (err_card != ESP_OK)
         {
-            app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Loi the / Het gio!");
+            app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Card Error / Timeout!");
             return err_card;
         }
 
@@ -223,7 +223,7 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
         if (Sheet_Search(&check_dup) == ESP_OK)
         {
             ESP_LOGW(TAG, "The %s da duoc su dung boi ID khac!", uid);
-            app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "The da duoc su dung!");
+            app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Card already in use!");
             return ESP_ERR_INVALID_STATE;
         }
         strlcpy(current_user.card_uid, uid, sizeof(current_user.card_uid));
@@ -237,22 +237,22 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
             current_user.finger_uid = 0xFFFF; // Reset tạm thời
         }
 
-        app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Vui long dat van tay...");
+        app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Please place finger...");
         esp_err_t err_finger = app_sensors_wait_for_finger(&fid);
 
         if (err_finger != ESP_OK)
         {
             if (err_finger == ESP_ERR_INVALID_STATE)
             {
-                app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Van tay da ton tai!");
+                app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Fingerprint exists!");
             }
             else if (err_finger == ESP_ERR_TIMEOUT)
             {
-                app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Het thoi gian!");
+                app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Timeout!");
             }
             else
             {
-                app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Loi cam bien!");
+                app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Sensor Error!");
             }
             return err_finger;
         }
@@ -267,7 +267,7 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
     if (err_sd != ESP_OK)
     {
         ESP_LOGE(TAG, "Save to SD failed -> Rolling back...");
-        app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Loi the nho SD!");
+        app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "SD Card Error!");
         if (strcmp(enroll_type, "finger") == 0 && fid != 0xFFFF)
         {
             app_sensors_rollback_finger(fid);
@@ -276,7 +276,7 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
     }
 
     ESP_LOGI(TAG, "<<< REGISTER DONE SUCCESSFULLY!");
-    app_ui_send_event(UI_EVT_ENROLL_SUCCESS, current_user.name, current_user.user_id, "Dang ky Thanh Cong!");
+    app_ui_send_event(UI_EVT_ENROLL_SUCCESS, current_user.name, current_user.user_id, "Enrollment Success!");
 
     return ESP_OK;
 }
@@ -492,18 +492,58 @@ static void task_attendance(void *arg)
                 }
                 else
                 {
-                    app_ui_send_event(UI_EVT_ACCESS_GRANTED, user_info.name, user_info.user_id, "Welcome!");
+                    // KIỂM TRA NGÀY ĐẶC BIỆT TRƯỚC
+                    time_t now;
+                    time(&now);
+                    struct tm timeinfo;
+                    localtime_r(&now, &timeinfo);
+
+                    struct tm user_dob;
+                    time_t dob_time = (time_t)user_info.birthday;
+                    localtime_r(&dob_time, &user_dob);
+
+                    int gif_index = -1; // Mặc định không có lễ
+
+                    if (timeinfo.tm_mday == user_dob.tm_mday && (timeinfo.tm_mon + 1) == (user_dob.tm_mon + 1))
+                    {
+                        gif_index = 0; // Sinh nhật
+                    }
+                    else if (timeinfo.tm_mday == 20 && (timeinfo.tm_mon + 1) == 11)
+                    {
+                        gif_index = 1; // 20/11
+                    }
+                    else if (timeinfo.tm_mday == 20 && (timeinfo.tm_mon + 1) == 10 && !user_info.is_male)
+                    {
+                        gif_index = 2; // 20/10
+                    }
+                    else if (timeinfo.tm_mday == 8 && (timeinfo.tm_mon + 1) == 3 && !user_info.is_male)
+                    {
+                        gif_index = 3; // 8/3
+                    }
+
+                    // GỬI LỆNH LÊN MÀN HÌNH (Gửi thẳng gif_index qua cmd.msg)
+                    char msg_buf[16];
+                    if (gif_index != -1)
+                    {
+                        snprintf(msg_buf, sizeof(msg_buf), "HOLI:%d", gif_index);
+                        app_ui_send_event(UI_EVT_ACCESS_GRANTED, user_info.name, user_info.user_id, msg_buf);
+                    }
+                    else
+                    {
+                        app_ui_send_event(UI_EVT_ACCESS_GRANTED, user_info.name, user_info.user_id, "Welcome!");
+                    }
+
+                    // GHI LOG OFFLINE/ONLINE... (Giữ nguyên phần log_entry của bạn ở đây)
                     log_msg_t log_entry;
                     memset(&log_entry, 0, sizeof(log_msg_t));
                     log_entry.is_cmd_sync_offline = false;
                     log_entry.user_data = user_info;
                     log_entry.scan_uptime_us = evt.scan_uptime_us;
                     log_entry.is_time_synced = sync_service_is_time_valid();
-
-                    xQueueSend(q_logging, &log_entry, 0);
+                    xQueueSend(q_logging, &log_entry, pdMS_TO_TICKS(200));
                 }
             }
-            else if (ret == ESP_ERR_NOT_FOUND)
+            else if (ret == ESP_ERR_NOT_FOUND || ret == ESP_FAIL)
             {
                 app_ui_send_event(UI_EVT_ACCESS_DENIED, NULL, NULL, "Access Denied!");
             }
@@ -528,34 +568,13 @@ static time_t calc_real_time_from_uptime(uint64_t event_uptime_us)
     return tv_now.tv_sec - diff_sec;
 }
 
-static void upload_log_worker_task(void *arg)
-{
-    firebase_log_ctx_t *ctx = (firebase_log_ctx_t *)arg;
-
-    char path[128];
-    char json_data[128];
-    char res[64];
-
-    snprintf(path, sizeof(path), "devices_data/%s/logs.json", g_mac_str);
-
-    snprintf(json_data, sizeof(json_data), "{\"uid\":\"%s\",\"timestamp\":%lld}", ctx->uid, ctx->timestamp_ms);
-
-    ESP_LOGI("FIREBASE_LOG", "Dang day log len Cloud: %s", json_data);
-
-    firebase_client_post(path, json_data, res, sizeof(res));
-
-    free(ctx);
-    vTaskDelete(NULL);
-}
-
 static void process_offline_sync_task(void *arg)
 {
-    ESP_LOGI("OFFLINE_SYNC", "Bat dau doc file unsync.bin de dong bo...");
+    ESP_LOGI("OFFLINE_SYNC", "Bat dau xu ly du lieu Offline xuong the SD...");
 
     FILE *f = fopen("/sdcard/sheets/unsync.bin", "rb");
     if (!f)
     {
-        ESP_LOGI("OFFLINE_SYNC", "Khong co du lieu offline nao can dong bo.");
         vTaskDelete(NULL);
         return;
     }
@@ -566,44 +585,29 @@ static void process_offline_sync_task(void *arg)
     while (fread(&entry, sizeof(log_msg_t), 1, f) == 1)
     {
         time_t real_time = calc_real_time_from_uptime(entry.scan_uptime_us);
+        struct tm timeinfo;
+        localtime_r(&real_time, &timeinfo);
+        char file_path[32];
+        snprintf(file_path, sizeof(file_path), "L_%02d%02d.csv", (timeinfo.tm_year % 100), timeinfo.tm_mon + 1);
+        char final_time_str[32];
+        strftime(final_time_str, sizeof(final_time_str), "%d/%m/%Y %H:%M:%S - OK", &timeinfo);
 
-        if (!entry.is_time_synced)
-        {
-            struct tm timeinfo;
-            localtime_r(&real_time, &timeinfo);
-            char file_path[32];
-            snprintf(file_path, sizeof(file_path), "L_%02d%02d.csv", (timeinfo.tm_year % 100), timeinfo.tm_mon + 1);
-            char final_time_str[32];
-            strftime(final_time_str, sizeof(final_time_str), "%d/%m/%Y %H:%M:%S - OK", &timeinfo);
-
-            Sheet_LogCSV_Dynamic(file_path, final_time_str, &entry.user_data);
-        }
-
-        char path[128];
-        char json_data[128];
-        char res[64];
-        snprintf(path, sizeof(path), "devices_data/%s/logs.json", g_mac_str);
-        snprintf(json_data, sizeof(json_data), "{\"uid\":\"%s\",\"timestamp\":%lld}",
-                 entry.user_data.user_id, (int64_t)real_time * 1000ULL);
-
-        firebase_client_post(path, json_data, res, sizeof(res));
+        // Chỉ lưu vào Thẻ SD (Đã bỏ Firebase)
+        Sheet_LogCSV_Dynamic(file_path, final_time_str, &entry.user_data);
         count++;
-
-        vTaskDelay(pdMS_TO_TICKS(200));
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 
     fclose(f);
-
     Sheet_ClearUnsynced();
-
-    ESP_LOGI("OFFLINE_SYNC", ">>> DA DONG BO THANH CONG %d BAN GHI OFFLINE! <<<", count);
+    ESP_LOGI("OFFLINE_SYNC", ">>> DA GHI THANH CONG %d BAN GHI OFFLINE VAO SD CARD! <<<", count);
 
     vTaskDelete(NULL);
 }
 
 static void task_logging(void *arg)
 {
-    ESP_LOGI("LOG_TASK", "Task Logging (SD Card & Cloud) Started");
+    ESP_LOGI("LOG_TASK", "Task Logging (Only SD Card) Started");
     log_msg_t log_entry;
 
     while (1)
@@ -612,10 +616,7 @@ static void task_logging(void *arg)
         {
             if (log_entry.is_cmd_sync_offline)
             {
-                ESP_LOGI("LOG_TASK", "Nhan lenh dong bo tu SNTP! Bat dau xu ly ban ghi Offline...");
-
-                xTaskCreate(process_offline_sync_task, "offline_sync", 8192, NULL, 4, NULL);
-
+                xTaskCreate(process_offline_sync_task, "offline_sync", 4096, NULL, 4, NULL);
                 continue;
             }
 
@@ -630,39 +631,20 @@ static void task_logging(void *arg)
                          (timeinfo.tm_year % 100), timeinfo.tm_mon + 1);
 
                 char final_time_str[32];
-                strftime(final_time_str, sizeof(final_time_str), "%d/%m/%Y %H:%M:%S - OK", &timeinfo);
+                strftime(final_time_str, sizeof(final_time_str), "%d/%m/%Y %H:%M:%S", &timeinfo);
 
-                if (Sheet_LogCSV_Dynamic(file_path, final_time_str, &log_entry.user_data) == ESP_OK)
-                {
-                    ESP_LOGI("LOG_TASK", "Ghi file SD %s thanh cong: %s", file_path, log_entry.user_data.user_id);
-                }
-
-                if (wifi_manager_is_connected())
-                {
-                    firebase_log_ctx_t *ctx = malloc(sizeof(firebase_log_ctx_t));
-                    if (ctx)
-                    {
-                        strlcpy(ctx->uid, log_entry.user_data.user_id, sizeof(ctx->uid));
-                        ctx->timestamp_ms = (int64_t)real_time * 1000ULL;
-
-                        xTaskCreate(upload_log_worker_task, "upload_log", 8192, ctx, 4, NULL);
-                    }
-                }
-                else
-                {
-                    ESP_LOGW("LOG_TASK", "Mat mang! Ghi vao HANG DOI OFFLINE.");
-                    Sheet_LogUnsynced(&log_entry);
-                }
+                // Ghi vào thẻ SD
+                Sheet_LogCSV_Dynamic(file_path, final_time_str, &log_entry.user_data);
+                ESP_LOGI("LOG_TASK", "Da luu diem danh: %s", log_entry.user_data.name);
             }
             else
             {
-                ESP_LOGW("LOG_TASK", "Chua co thoi gian! Ghi vao HANG DOI OFFLINE.");
+                ESP_LOGW("LOG_TASK", "Chua co gio thuc! Ghi tam vao OFFLINE BIN.");
                 Sheet_LogUnsynced(&log_entry);
             }
         }
     }
 }
-
 static void open_web_task(void *pvParameters)
 {
     app_state_t state = app_get_state();
@@ -812,13 +794,16 @@ static void cb_btn_short(void)
     {
         if (wifi_manager_is_connected() == false)
         {
-            ESP_LOGW("BUTTON", "Khong co WiFi! Khong the tai du lieu dang ky.");
-            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "Loi: Khong co mang!");
+            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "No Wi-Fi Connection!");
         }
         else
         {
-            ESP_LOGI("BUTTON", ">>> WiFi OK! Rút hàng đợi Firebase...");
-            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "Dang tai du lieu...");
+            // TẠO CHUỖI mDNS ĐỂ HIỆN LÊN MÀN HÌNH
+            char mdns_msg[64];
+            snprintf(mdns_msg, sizeof(mdns_msg), "Web: attendance-%s.local", g_mac_str + 6);
+
+            // Gửi lên UI hiển thị trong 5 giây
+            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, mdns_msg);
         }
     }
     else

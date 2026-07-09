@@ -104,9 +104,9 @@ extern "C"
 
     void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);
 
-    static void swap_image_bytes(uint8_t *data, size_t size);
+    void swap_image_bytes(uint8_t *data, size_t size);
 
-    static void TFT_DrawImageNoSwap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data);
+    void TFT_DrawImageNoSwap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data);
 
     void TFT_DrawImage_Queue(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data);
 
@@ -141,9 +141,9 @@ extern "C"
 
     void TFT_DrawBattery(float v_adc_measured);
 
-    esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path);
-
     void TFT_StopGIF();
+
+    esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path, int num_loops);
 
 #ifdef __cplusplus
 }

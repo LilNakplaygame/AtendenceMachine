@@ -38,23 +38,23 @@ function updateConnUI(isOnline) {
 initHeartbeat();
 
 // =================================================================
-// TÍNH NĂNG TỰ ĐỘNG ĐĂNG XUẤT SAU 5 PHÚT KHÔNG HOẠT ĐỘNG
+// AUTO LOGOUT FEATURE AFTER 5 MINUTES OF INACTIVITY
 // =================================================================
 function setupAutoLogout() {
-    // Nếu đang ở trang Login (/) thì không cần đếm giờ đăng xuất
+    // If on the Login page (/), do not start the logout timer
     if (window.location.pathname === '/') return;
 
     let timeoutTimer;
-    const TIMEOUT_MS = 5 * 60 * 1000; // 5 phút = 300.000 mili-giây
+    const TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes = 300,000 milliseconds
 
-    // Hàm thực hiện đăng xuất
+    // Function to perform logout
     function performLogout() {
-        alert("⏳ Bạn đã không thao tác trong 5 phút. Hệ thống tự động đăng xuất để bảo mật!");
+        alert("⏳ You have been inactive for 5 minutes. The system is automatically logging you out for security!");
 
-        // Gọi API xóa Cookie trên ESP32
+        // Call API to clear Cookie on the ESP32
         fetch('/api/logout', { method: 'POST' })
             .then(() => {
-                // Đá văng về trang Login
+                // Redirect back to the Login page
                 window.location.href = '/';
             })
             .catch(() => {
@@ -62,13 +62,13 @@ function setupAutoLogout() {
             });
     }
 
-    // Hàm reset lại đồng hồ mỗi khi có thao tác
+    // Function to reset the timer upon user activity
     function resetTimer() {
         clearTimeout(timeoutTimer);
         timeoutTimer = setTimeout(performLogout, TIMEOUT_MS);
     }
 
-    // Lắng nghe mọi hành động của người dùng (Chuột, Bàn phím, Cuộn trang)
+    // Listen to all user actions (Mouse, Keyboard, Scroll)
     window.onload = resetTimer;
     document.onmousemove = resetTimer;
     document.onkeypress = resetTimer;
@@ -76,5 +76,5 @@ function setupAutoLogout() {
     document.onscroll = resetTimer;
 }
 
-// Kích hoạt tính năng
+// Initialize the feature
 setupAutoLogout();

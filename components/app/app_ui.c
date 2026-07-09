@@ -13,22 +13,24 @@
 #include "qrcode.h"
 #include "wifi_manager.h"
 #include "spiffs_mgr.h"
+#include "bsp_data_spi_bus.h"
 
 static const char *TAG = "UI_MODULE";
 
 extern char g_mac_str[13];
+extern volatile bool audio_force_stop;
 
 #define MSG_TIMEOUT_MS 3000
 #define SLEEP_TIMEOUT_MS 30000
 #define CLOCK_UPDATE_MS 10000
 
 #define COLOR_BG_MAIN TFT_WHITE
-#define COLOR_TOP_BAR 0x001F
-#define COLOR_BOT_BAR 0x5D1C
-#define COLOR_BG_ENROLL 0x2104
-#define COLOR_BG_WEB 0xCE79
+#define COLOR_TOP_BAR 0x014B
+#define COLOR_BOT_BAR 0x2965
+#define COLOR_BG_ENROLL 0x18E3
+#define COLOR_BG_WEB 0x032A
 #define COLOR_NAVY 0x000F
-#define COLOR_TEXT_CLOCK TFT_CYAN
+#define COLOR_TEXT_CLOCK TFT_BLACK
 
 static volatile bool s_is_screen_on = true;
 
@@ -44,6 +46,24 @@ static void send_audio_safe(const char *path)
     char buffer[64] = {0};
     strlcpy(buffer, path, sizeof(buffer));
     xQueueSend(QueuetoSpeaker, buffer, 0);
+}
+
+static void TFT_Interrupter_Task(void *pvParameters)
+{
+    while (1)
+    {
+        // Nếu có lệnh mới chui vào hàng đợi
+        if (uxQueueMessagesWaiting(QueuetoTFT) > 0)
+        {
+            TFT_StopGIF();
+            Speaker_Stop();
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+        else
+        {
+            vTaskDelay(pdMS_TO_TICKS(100)); // Kiểm tra bình thường
+        }
+    }
 }
 
 bool app_ui_is_screen_on(void)
@@ -124,12 +144,15 @@ static void ui_draw_booting(void)
 static void ui_draw_idle_screen(void)
 {
     TFT_FillScreen(COLOR_BG_MAIN);
-    TFT_FillRectangle(0, 0, 320, 40, COLOR_TOP_BAR);
-    TFT_PrintCentered(6, "UIT ATTENDANCE SYSTEM", Font_11x18, TFT_WHITE, COLOR_TOP_BAR);
-    TFT_FillRectangle(0, 210, 320, 30, COLOR_BOT_BAR);
-    TFT_PrintCentered(216, "PLEASE SCAN YOUR CARD/FINGERPRINT", Font_11x18, TFT_WHITE, COLOR_BOT_BAR);
-}
 
+    // Thanh Bar phía trên
+    TFT_FillRectangle(0, 0, 320, 40, COLOR_TOP_BAR);
+    TFT_PrintCentered(10, "ATTENDANCE SYSTEM", Font_11x18, TFT_WHITE, COLOR_TOP_BAR);
+
+    // Thanh Bar phía dưới
+    TFT_FillRectangle(0, 210, 320, 30, COLOR_BOT_BAR);
+    TFT_PrintCentered(216, "Scan Card or Fingerprint", Font_11x18, TFT_WHITE, COLOR_BOT_BAR);
+}
 static void ui_update_clock(void)
 {
     char time_str[16], date_str[32];
@@ -268,6 +291,7 @@ static void TFT_task(void *pvParameters)
         int battery_level = adc_voltage_read_mv(&battery_adc);
         if (xQueueReceive(QueuetoTFT, &cmd, wait_time) == pdPASS)
         {
+        process_event:
             idle_time_counter = 0;
 
             if (!s_is_screen_on && cmd.event != UI_EVT_SLEEP)
@@ -282,20 +306,68 @@ static void TFT_task(void *pvParameters)
             {
 
             case UI_EVT_ACCESS_GRANTED:
-                send_audio_safe("/sdcard/AC.wav");
-
+            {
+                // ==========================================================
+                // 1. KIỂM TRA ƯU TIÊN: NẾU LÀ LỆNH RESET MẬT KHẨU TỪ NÚT BẤM
+                // ==========================================================
                 if (strcmp(cmd.user_id, "RESET") == 0)
                 {
-                    ui_draw_reset_success();
-                    wait_time = pdMS_TO_TICKS(5000);
+                    send_audio_safe("/sdcard/SUCCESS.WAV"); // Phát âm thanh báo thành công lớn
+                    ui_draw_reset_success();                // Gọi màn hình Xanh Lá báo Password mới
+                    wait_time = pdMS_TO_TICKS(5000);        // Đứng hình 5 giây cho người ta đọc
+                    break;                                  // Thoát case này luôn, không chạy xuống phần dưới nữa
+                }
+
+                // ==========================================================
+                // 2. NẾU LÀ ĐIỂM DANH BÌNH THƯỜNG (HOẶC LỄ HỘI)
+                // ==========================================================
+                send_audio_safe("/sdcard/AC.wav");
+                ui_draw_popup(cmd.user_id, cmd.user_name, "SUCCESS", true);
+
+                // Kiểm tra xem có lệnh Holiday (Lễ hội) đi kèm không?
+                if (strncmp(cmd.msg, "HOLI:", 5) == 0)
+                {
+                    int gif_idx = atoi(cmd.msg + 5);
+
+                    // Chờ 1.5 giây cho người dùng nhìn chữ "SUCCESS" (Có thể ngắt ngang)
+                    if (xQueueReceive(QueuetoTFT, &cmd, pdMS_TO_TICKS(1500)) == pdPASS)
+                    {
+                        Speaker_Stop();
+                        goto process_event;
+                    }
+
+                    // Chạy màn hình Lễ hội
+                    TFT_FillScreen(TFT_WHITE);
+
+                    const char *gif_path = "";
+                    if (gif_idx == 0)
+                        gif_path = "/spiffs/HPBD.gif";
+                    else if (gif_idx == 1)
+                        gif_path = "/spiffs/2011.gif";
+                    else if (gif_idx == 2)
+                        gif_path = "/spiffs/2010.gif";
+                    else if (gif_idx == 3)
+                        gif_path = "/spiffs/83.gif";
+
+                    send_audio_safe(GIF_infor_array[gif_idx].audio_path);
+                    TFT_ShowGIFFromSPIFFS(gif_path, 3);
+
+                    if (uxQueueMessagesWaiting(QueuetoTFT) > 0)
+                    {
+                        xQueueReceive(QueuetoTFT, &cmd, 0);
+                        Speaker_Stop();
+                        goto process_event;
+                    }
+
+                    wait_time = pdMS_TO_TICKS(1000);
                 }
                 else
                 {
-                    ui_draw_popup(cmd.user_id, cmd.user_name, "SUCCESS", true);
+                    // Chấm công ngày thường
                     wait_time = pdMS_TO_TICKS(MSG_TIMEOUT_MS);
                 }
                 break;
-
+            }
             case UI_EVT_ACCESS_DENIED:
                 send_audio_safe("/sdcard/DN.WAV");
 
@@ -312,7 +384,7 @@ static void TFT_task(void *pvParameters)
 
             case UI_EVT_WEB_ON:
                 ui_draw_web_screen(cmd.msg);
-                wait_time = portMAX_DELAY;
+                wait_time = pdMS_TO_TICKS(120000);
                 break;
 
             case UI_EVT_WEB_OFF:
@@ -378,9 +450,10 @@ static void TFT_task(void *pvParameters)
             case UI_EVT_IDLE:
                 if (strlen(cmd.msg) > 0)
                 {
-                    TFT_FillRectangle(0, 210, 320, 30, COLOR_BOT_BAR);
-                    TFT_PrintCentered(216, cmd.msg, Font_11x18, TFT_YELLOW, COLOR_BOT_BAR);
-                    wait_time = pdMS_TO_TICKS(5000); // Hiện IP trong 5 giây rồi trả về bình thường
+                    TFT_FillRectangle(0, 210, 320, 30, TFT_ORANGE);
+                    TFT_PrintCentered(216, cmd.msg, Font_11x18, TFT_BLACK, TFT_ORANGE);
+
+                    wait_time = pdMS_TO_TICKS(5000);
                 }
                 else
                 {
@@ -449,7 +522,6 @@ static void TFT_task(void *pvParameters)
 
                 wait_time = portMAX_DELAY;
                 break;
-
             default:
                 break;
             }
@@ -508,6 +580,7 @@ void app_ui_init(void)
     QueuetoSpeaker = xQueueCreate(5, 64 * sizeof(char));
 
     xTaskCreatePinnedToCore(TFT_task, "TFT_task", 4096, NULL, 12, &TFT_task_handle, 1);
+    xTaskCreatePinnedToCore(TFT_Interrupter_Task, "tft_interrupt", 4096, NULL, 15, NULL, 1);
     xTaskCreatePinnedToCore(audio_task, "audio_task", 8192, NULL, 11, &audio_task_handle, 1);
 
     app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
