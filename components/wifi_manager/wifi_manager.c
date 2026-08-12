@@ -84,7 +84,7 @@ static void wifi_watchdog_task(void *pvParameters)
     WIFI_LOGI("🚨 Watchdog mạng đã kích hoạt ngầm (30s/lần).");
     while (1)
     {
-        vTaskDelay(pdMS_TO_TICKS(30000));
+        vTaskDelay(pdMS_TO_TICKS(60000));
 
         EventBits_t bits = xEventGroupGetBits(s_wifi_event_group);
         if ((bits & WIFI_CONNECTED_BIT) == 0)

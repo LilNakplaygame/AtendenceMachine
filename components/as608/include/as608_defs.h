@@ -68,6 +68,7 @@ extern "C"
 #define AS608_CMD_GEN_BIN_IMG 0x1C
 #define AS608_CMD_VALID_TEMPLATE 0x1D
 #define AS608_CMD_READ_INDEX 0x1F
+#define AS608_CMD_SLEEP 0x33
 
 /* =========================================================================
  * 4. Confirmation Codes (Error/Status)

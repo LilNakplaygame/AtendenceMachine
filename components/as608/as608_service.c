@@ -192,3 +192,21 @@ void as608_service_resume(void)
 {
     as608_resume_irq();
 }
+
+esp_err_t as608_service_sleep(void)
+{
+    AS608_LOCK();
+    ESP_LOGI(TAG, "AS608 -> Ngủ đông (Tiết kiệm pin)");
+    esp_err_t ret = cmd_sleep();
+    AS608_UNLOCK();
+    return ret;
+}
+
+esp_err_t as608_service_wake(void)
+{
+    AS608_LOCK();
+    ESP_LOGI(TAG, "AS608 -> Thức dậy");
+    esp_err_t ret = cmd_wake_up();
+    AS608_UNLOCK();
+    return ret;
+}

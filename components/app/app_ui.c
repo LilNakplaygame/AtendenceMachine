@@ -39,6 +39,8 @@ static QueueHandle_t QueuetoSpeaker = NULL;
 static TaskHandle_t TFT_task_handle = NULL;
 static TaskHandle_t audio_task_handle = NULL;
 
+extern int app_get_battery_mv(void);
+
 static void send_audio_safe(const char *path)
 {
     if (!QueuetoSpeaker || !path)
@@ -272,23 +274,13 @@ static void TFT_task(void *pvParameters)
     ui_cmd_t cmd;
     ui_event_t current_state = UI_EVT_BOOTING;
     uint32_t idle_time_counter = 0;
-
     TickType_t wait_time = portMAX_DELAY;
-    adc_voltage_dev_t battery_adc;
-
-    esp_err_t ret = adc_voltage_init(&battery_adc, ADC_UNIT_1, ADC_CHANNEL_1, ADC_ATTEN_DB_12);
-
-    if (ret != ESP_OK)
-    {
-        printf("Khởi tạo bộ ADC thất bại!\n");
-        return;
-    }
 
     ui_draw_booting();
 
     while (1)
     {
-        int battery_level = adc_voltage_read_mv(&battery_adc);
+        int battery_level = app_get_battery_mv();
         if (xQueueReceive(QueuetoTFT, &cmd, wait_time) == pdPASS)
         {
         process_event:
@@ -307,9 +299,6 @@ static void TFT_task(void *pvParameters)
 
             case UI_EVT_ACCESS_GRANTED:
             {
-                // ==========================================================
-                // 1. KIỂM TRA ƯU TIÊN: NẾU LÀ LỆNH RESET MẬT KHẨU TỪ NÚT BẤM
-                // ==========================================================
                 if (strcmp(cmd.user_id, "RESET") == 0)
                 {
                     send_audio_safe("/sdcard/SUCCESS.WAV"); // Phát âm thanh báo thành công lớn
@@ -329,7 +318,6 @@ static void TFT_task(void *pvParameters)
                 {
                     int gif_idx = atoi(cmd.msg + 5);
 
-                    // Chờ 1.5 giây cho người dùng nhìn chữ "SUCCESS" (Có thể ngắt ngang)
                     if (xQueueReceive(QueuetoTFT, &cmd, pdMS_TO_TICKS(1500)) == pdPASS)
                     {
                         Speaker_Stop();
@@ -463,12 +451,6 @@ static void TFT_task(void *pvParameters)
                 }
                 break;
 
-            case UI_EVT_SLEEP:
-                TFT_ShutDown();
-                s_is_screen_on = false; // Cập nhật biến toàn cục
-                wait_time = portMAX_DELAY;
-                break;
-
             case UI_EVT_BOOTING:
                 ui_draw_booting();
                 wait_time = portMAX_DELAY;
@@ -522,6 +504,24 @@ static void TFT_task(void *pvParameters)
 
                 wait_time = portMAX_DELAY;
                 break;
+
+            case UI_EVT_LOW_BATTERY_WARNING:
+                TFT_FillScreen(TFT_RED);
+                TFT_PrintCentered(100, "BATTERY LOW!", Font_16x26, TFT_WHITE, TFT_RED);
+                if (strlen(cmd.msg) > 0)
+                {
+                    TFT_PrintCentered(140, cmd.msg, Font_11x18, TFT_YELLOW, TFT_RED);
+                }
+                send_audio_safe("/sdcard/FAIL.WAV"); // Kêu bíp
+                wait_time = pdMS_TO_TICKS(3000);     // Đợi 3 giây rồi tắt
+                break;
+
+            case UI_EVT_SLEEP:
+                TFT_ShutDown();
+                s_is_screen_on = false;
+                wait_time = portMAX_DELAY;
+                break;
+
             default:
                 break;
             }
@@ -530,9 +530,18 @@ static void TFT_task(void *pvParameters)
         }
         else
         {
-            if (current_state == UI_EVT_ACCESS_GRANTED || current_state == UI_EVT_ACCESS_DENIED ||
-                current_state == UI_EVT_ENROLL_SUCCESS || current_state == UI_EVT_ENROLL_FAIL ||
-                current_state == UI_EVT_WIFI_CONNECTED)
+
+            if (current_state == UI_EVT_LOW_BATTERY_WARNING)
+            {
+                current_state = UI_EVT_SLEEP;
+                TFT_ShutDown();
+                s_is_screen_on = false;
+                wait_time = portMAX_DELAY;
+            }
+
+            else if (current_state == UI_EVT_ACCESS_GRANTED || current_state == UI_EVT_ACCESS_DENIED ||
+                     current_state == UI_EVT_ENROLL_SUCCESS || current_state == UI_EVT_ENROLL_FAIL ||
+                     current_state == UI_EVT_WIFI_CONNECTED)
             {
                 current_state = UI_EVT_IDLE;
                 ui_draw_idle_screen();
@@ -574,14 +583,12 @@ void app_ui_init(void)
     }
 
     TFT_Init();
-    Speaker_Init();
+    // Speaker_Init();
 
     QueuetoTFT = xQueueCreate(10, sizeof(ui_cmd_t));
     QueuetoSpeaker = xQueueCreate(5, 64 * sizeof(char));
 
     xTaskCreatePinnedToCore(TFT_task, "TFT_task", 4096, NULL, 12, &TFT_task_handle, 1);
     xTaskCreatePinnedToCore(TFT_Interrupter_Task, "tft_interrupt", 4096, NULL, 15, NULL, 1);
-    xTaskCreatePinnedToCore(audio_task, "audio_task", 8192, NULL, 11, &audio_task_handle, 1);
-
-    app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
+    // xTaskCreatePinnedToCore(audio_task, "audio_task", 8192, NULL, 11, &audio_task_handle, 1);
 }

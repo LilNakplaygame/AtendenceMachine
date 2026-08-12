@@ -34,7 +34,8 @@ typedef enum
     UI_EVT_WEB_OFF, // Tắt Web Server
     UI_EVT_WIFI_CONNECTING,
     UI_EVT_WIFI_CONNECTED,
-    UI_EVT_WIFI_FAILED
+    UI_EVT_WIFI_FAILED,
+    UI_EVT_LOW_BATTERY_WARNING
 } ui_event_t;
 
 typedef struct

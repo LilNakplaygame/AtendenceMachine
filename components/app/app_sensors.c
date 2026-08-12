@@ -51,8 +51,27 @@ static void task_rfid(void *arg)
 
     while (1)
     {
+
+        app_state_t state = app_get_state();
+
+        if (state == SYS_STATE_LOW_BATTERY)
+        {
+            if (!is_sleeping)
+            {
+                nfc_service_sleep(); // Tắt nguồn / sleep card RFID
+                is_sleeping = true;
+            }
+            vTaskDelay(pdMS_TO_TICKS(2000)); // Ngủ 2 giây rồi hỏi thăm lại
+            continue;                        // Bỏ qua đoạn code quẹt thẻ phía dưới
+        }
+
         if (is_sleeping)
+        {
             nfc_service_wake();
+            is_sleeping = false;
+            last_activity_time = xTaskGetTickCount(); // Reset lại thời gian rảnh
+            ESP_LOGI(TAG, "RFID Thức dậy!");
+        }
 
         esp_err_t ret = nfc_service_check_card(&tag, 1000);
 
@@ -142,9 +161,29 @@ static void task_finger(void *arg)
     ESP_LOGI(TAG, "Fingerprint Task Started (Optimized & Flat Logic)");
     as608_service_resume();
 
+    bool is_sleeping = false;
+
     while (1)
     {
         app_state_t state = app_get_state();
+
+        if (state == SYS_STATE_LOW_BATTERY)
+        {
+            if (!is_sleeping)
+            {
+                as608_service_sleep(); // Gửi mã 0x33 ép AS608 ngủ
+                is_sleeping = true;
+            }
+            vTaskDelay(pdMS_TO_TICKS(2000)); // Nhường CPU 2 giây
+            continue;                        // Bỏ qua quét vân tay
+        }
+
+        if (is_sleeping)
+        {
+            as608_service_wake();
+            is_sleeping = false;
+            as608_service_resume();
+        }
 
         if (s_wait_finger_enroll && state == SYS_STATE_ENROLLING)
         {

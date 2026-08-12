@@ -35,6 +35,8 @@ extern "C"
     void as608_driver_deinit(void);
     esp_err_t as608_wait_for_touch(uint32_t timeout_ms);
     void as608_resume_irq(void);
+    esp_err_t cmd_sleep(void);
+    esp_err_t cmd_wake_up(void);
 
 #ifdef __cplusplus
 }

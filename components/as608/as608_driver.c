@@ -423,3 +423,26 @@ void as608_resume_irq(void)
     gpio_set_intr_type(s_cfg.irq_pin, GPIO_INTR_POSEDGE);
     gpio_intr_enable(s_cfg.irq_pin);
 }
+
+esp_err_t cmd_sleep(void)
+{
+    CHECK(send_packet(AS608_CMD_SLEEP, NULL, 0));
+    uint8_t buf[16];
+    // AS608 sẽ trả lời OK (0x00) rồi mới đi ngủ
+    return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_DEFAULT, NULL);
+}
+
+esp_err_t cmd_wake_up(void)
+{
+    // CÁCH ĐÁNH THỨC AS608: Gửi 1 byte rác (0x00) qua UART.
+    // Chip AS608 nhận được tín hiệu ở chân RX sẽ tự động tỉnh dậy.
+    uint8_t dummy = 0x00;
+    uart_write_bytes(s_cfg.uart_port, (const char *)&dummy, 1);
+
+    // Đợi 50ms cho chip khởi động xong bộ xử lý nội bộ
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    // Dọn dẹp lại bộ đệm UART cho sạch sẽ
+    uart_flush_input(s_cfg.uart_port);
+    return ESP_OK;
+}

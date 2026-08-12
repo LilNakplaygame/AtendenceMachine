@@ -34,8 +34,19 @@
 #include <stdio.h>
 #include "web_auth.h"
 #include "W25Q.h"
+#include "Battery.h"
+
+#define BATT_LOW_THRESHOLD_MV 3300
+#define BATT_RECOVER_THRESHOLD_MV 3500
 
 static const char *TAG = "APP_MANAGER";
+
+static int s_current_battery_mv = 4000;
+
+int app_get_battery_mv(void)
+{
+    return s_current_battery_mv;
+}
 
 char g_mac_str[13] = {0};
 
@@ -102,6 +113,49 @@ const char *get_reset_reason_str(esp_reset_reason_t reason)
     }
 }
 
+static void battery_monitor_task(void *arg)
+{
+    adc_voltage_dev_t battery_adc;
+    adc_voltage_init(&battery_adc, ADC_UNIT_1, ADC_CHANNEL_1, ADC_ATTEN_DB_12);
+
+    while (1)
+    {
+        int raw_mv = adc_voltage_read_mv(&battery_adc);
+
+        if (raw_mv > 0)
+        {
+            // LƯU Ý: NẾU BẠN CÓ DÙNG ĐIỆN TRỞ CHIA ÁP 2 LẦN Ở MẠCH CỨNG, BẠN PHẢI NHÂN 2 Ở ĐÂY:
+            raw_mv = raw_mv * 2;
+            s_current_battery_mv = raw_mv;
+        }
+
+        app_state_t state = app_get_state();
+
+        // 1. NẾU PIN YẾU -> ĐÓNG BĂNG HỆ THỐNG
+        if (s_current_battery_mv > 0 && s_current_battery_mv < BATT_LOW_THRESHOLD_MV)
+        {
+            if (state != SYS_STATE_LOW_BATTERY)
+            {
+                ESP_LOGE(TAG, "!!! WARNING: PIN YEU (%d mV) !!! DONG BANG HE THONG", s_current_battery_mv);
+                s_current_state = SYS_STATE_LOW_BATTERY; // Ép vào trạng thái Pin Yếu
+                app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "PLEASE RECHARGE");
+            }
+        }
+        // 2. NẾU ĐANG PIN YẾU MÀ CẮM SẠC ĐẦY LÊN LẠI -> PHỤC HỒI HỆ THỐNG
+        else if (s_current_battery_mv >= BATT_RECOVER_THRESHOLD_MV)
+        {
+            if (state == SYS_STATE_LOW_BATTERY)
+            {
+                ESP_LOGI(TAG, "PIN DA HOI PHUC (%d mV). KHOI DONG LAI HE THONG!", s_current_battery_mv);
+                app_set_state(SYS_STATE_IDLE); // Mở khóa hệ thống
+                app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "POWER RESTORED");
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(10000)); // Cứ 10 giây đo pin 1 lần
+    }
+}
+
 int app_get_boot_count() { return s_boot_count; }
 const char *app_get_last_crash_reason() { return get_reset_reason_str(s_last_reset_reason); }
 const char *app_get_last_step() { return s_last_step; }
@@ -141,6 +195,13 @@ bool app_set_state(app_state_t new_state)
 
     if (s_current_state == SYS_STATE_SAFE_MODE)
     {
+        xSemaphoreGive(s_state_mutex);
+        return false;
+    }
+
+    if (s_current_state == SYS_STATE_LOW_BATTERY && new_state != SYS_STATE_IDLE)
+    {
+        ESP_LOGW(TAG, "DANG PIN YEU, TU CHOI CHUYEN TRANG THAI!");
         xSemaphoreGive(s_state_mutex);
         return false;
     }
@@ -702,6 +763,14 @@ static void cb_btn_long(void)
 
 static void cb_btn_short(void)
 {
+    app_state_t current = app_get_state();
+
+    if (current == SYS_STATE_LOW_BATTERY)
+    {
+        ESP_LOGW("BUTTON", "Pin yeu, chi hien canh bao roi tat!");
+        app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "Please Recharge!");
+        return; // Thoát ngay, không xử lý lệnh mở Web hay đếm click gì cả
+    }
     static uint8_t s_click_count = 0;
     static uint32_t s_last_click_tick = 0;
 
@@ -787,8 +856,6 @@ static void cb_btn_short(void)
         app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
         return;
     }
-
-    app_state_t current = app_get_state();
 
     if (current == SYS_STATE_IDLE)
     {
@@ -929,10 +996,12 @@ esp_err_t app_init(void)
     app_set_crash_breadcrumb("Dang tao Task Attendance & Logging");
     xTaskCreatePinnedToCore(task_attendance, "app_attendance", 4096, NULL, 15, NULL, 0);
     xTaskCreatePinnedToCore(task_logging, "app_logging", 4096, NULL, 5, NULL, 1);
+    xTaskCreatePinnedToCore(battery_monitor_task, "battery_monitor", 3072, NULL, 5, NULL, 1);
 
     ESP_LOGI(TAG, "Application Ready!");
     app_set_crash_breadcrumb("Khoi tao hoan tat. Dang chay Task...");
     app_set_state(SYS_STATE_IDLE);
+    app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
 
     return ESP_OK;
 }
