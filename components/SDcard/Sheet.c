@@ -2,20 +2,20 @@
 #include <string.h>
 #include <sys/unistd.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <dirent.h>
 #include "esp_log.h"
 #include "esp_check.h"
+#include "esp_http_server.h" // SỬA LỖI: Thêm thư viện HTTP để nhận diện httpd_req_t
 #include "Sheet.h"
 #include "cJSON.h"
 #include "SDcard.h"
-#include <errno.h>
-#include <dirent.h>
 
 const char *SERIAL_NUMBER = "AM000";
 static const char *TAG = "SHEET";
 
 #define DIR_SHEETS "/sdcard/sheets"
 #define DIR_LOGS "/sdcard/logs"
-
 static const char *USER_SHEET_PATH = "/sdcard/sheets/usr.bin";
 static const char *TEMP_USER_SHEET_PATH = "/sdcard/sheets/usr_t.bin";
 static const char *UNSYNC_LOG_PATH = "/sdcard/sheets/unsync.bin";
@@ -26,21 +26,10 @@ esp_err_t Sheet_Init_Folders(void)
 {
     SDCard_Lock();
     struct stat st = {0};
-
-    // Kiểm tra và tạo thư mục chứa Database
     if (stat(DIR_SHEETS, &st) == -1)
-    {
         mkdir(DIR_SHEETS, 0777);
-        ESP_LOGI(TAG, "Da tao thu muc: %s", DIR_SHEETS);
-    }
-
-    // Kiểm tra và tạo thư mục chứa Log điểm danh
     if (stat(DIR_LOGS, &st) == -1)
-    {
         mkdir(DIR_LOGS, 0777);
-        ESP_LOGI(TAG, "Da tao thu muc: %s", DIR_LOGS);
-    }
-
     SDcard_Unlock();
     return ESP_OK;
 }
@@ -54,159 +43,79 @@ esp_err_t Sheet_Enroll(User_Sheet_Object_t *user)
         SDcard_Unlock();
         return ESP_FAIL;
     }
-
     fwrite(user, USER_SIZE, 1, f);
     fclose(f);
-
-    struct tm bd;
-    localtime_r(&user->birthday, &bd);
-    ESP_LOGI(TAG, "Enroll success: ID %.*s, Name %.*s",
-             (int)sizeof(user->user_id), user->user_id,
-             (int)sizeof(user->name), user->name);
     SDcard_Unlock();
+    ESP_LOGI(TAG, "Enroll success ID: %s", user->user_id);
     return ESP_OK;
 }
 
 esp_err_t Sheet_Search(User_Sheet_Object_t *user)
 {
     SDCard_Lock();
-
     FILE *f = fopen(USER_SHEET_PATH, "rb");
     if (!f)
     {
         SDcard_Unlock();
         return ESP_FAIL;
     }
-
     User_Sheet_Object_t temp;
-
     bool check_id = (user->user_id[0] != '\0');
     bool check_finger = (user->finger_uid != 0xFFFF);
     bool check_card = (user->card_uid[0] != '\0');
 
-    // Quét toàn bộ file
     while (fread(&temp, USER_SIZE, 1, f) == 1)
     {
         bool is_match = false;
-
         if (check_id && (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0))
             is_match = true;
-
         else if (check_finger && (temp.finger_uid == user->finger_uid))
             is_match = true;
-
         else if (check_card && (strncmp(temp.card_uid, user->card_uid, sizeof(temp.card_uid)) == 0))
             is_match = true;
 
-        // Nếu TÌM THẤY
         if (is_match)
         {
             temp.user_id[sizeof(temp.user_id) - 1] = '\0';
             temp.name[sizeof(temp.name) - 1] = '\0';
             temp.department[sizeof(temp.department) - 1] = '\0';
-
-            *user = temp; // Đắp data về
-
+            *user = temp;
             fclose(f);
             SDcard_Unlock();
-            return ESP_OK; // << TRẢ VỀ ESP_OK NGAY TẠI ĐÂY
+            return ESP_OK;
         }
     }
-
-    // Nếu vòng lặp chạy xong mà không thấy ai khớp
     fclose(f);
     SDcard_Unlock();
-
-    return ESP_ERR_NOT_FOUND; // << BÁO KHÔNG TÌM THẤY NGƯỜI NÀY
+    return ESP_ERR_NOT_FOUND;
 }
 
 esp_err_t Sheet_Delete(User_Sheet_Object_t *user)
 {
     SDCard_Lock();
     FILE *f_src = fopen(USER_SHEET_PATH, "rb");
-    if (!f_src)
-    {
-        SDcard_Unlock();
-        return ESP_FAIL;
-    }
     FILE *f_dst = fopen(TEMP_USER_SHEET_PATH, "wb");
-    if (!f_dst)
+    if (!f_src || !f_dst)
     {
-        fclose(f_src);
+        if (f_src)
+            fclose(f_src);
+        if (f_dst)
+            fclose(f_dst);
         SDcard_Unlock();
         return ESP_FAIL;
     }
-
     User_Sheet_Object_t temp;
     bool found = false;
 
     while (fread(&temp, USER_SIZE, 1, f_src) == 1)
     {
-        // Nếu khớp ID thì BỎ QUA (không chép sang file tạm -> tức là Xóa)
         if (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0)
         {
             found = true;
             continue;
         }
-        // Người khác thì chép giữ lại
         fwrite(&temp, USER_SIZE, 1, f_dst);
     }
-
-    fclose(f_src);
-    fclose(f_dst);
-
-    if (found)
-    {
-        unlink(USER_SHEET_PATH);
-        if (rename(TEMP_USER_SHEET_PATH, USER_SHEET_PATH) != 0)
-        {
-            ESP_LOGE(TAG, "Rename failed");
-            SDcard_Unlock();
-            return ESP_FAIL;
-        }
-    }
-    else
-    {
-        unlink(TEMP_USER_SHEET_PATH);
-    }
-    SDcard_Unlock();
-    return ESP_OK;
-}
-
-esp_err_t Sheet_Update(User_Sheet_Object_t *user)
-{
-    SDCard_Lock();
-    FILE *f_src = fopen(USER_SHEET_PATH, "rb");
-    if (!f_src)
-    {
-        SDcard_Unlock();
-        return ESP_FAIL;
-    }
-    FILE *f_dst = fopen(TEMP_USER_SHEET_PATH, "wb");
-    if (!f_dst)
-    {
-        fclose(f_src);
-        SDcard_Unlock();
-        return ESP_FAIL;
-    }
-
-    User_Sheet_Object_t temp;
-    bool found = false;
-
-    while (fread(&temp, USER_SIZE, 1, f_src) == 1)
-    {
-        if (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0)
-        {
-            found = true;
-            fwrite(user, USER_SIZE, 1, f_dst);
-            ESP_LOGI(TAG, "Update success: %.*s", (int)sizeof(user->user_id), user->user_id);
-        }
-        else
-        {
-            fwrite(&temp, USER_SIZE, 1, f_dst);
-        }
-    }
-
     fclose(f_src);
     fclose(f_dst);
 
@@ -223,21 +132,60 @@ esp_err_t Sheet_Update(User_Sheet_Object_t *user)
     return ESP_OK;
 }
 
-// ======================================================================
-// 1. GHI LOG THEO THÁNG (FILE TÊN ĐỘNG)
-// ======================================================================
+esp_err_t Sheet_Update(User_Sheet_Object_t *user)
+{
+    SDCard_Lock();
+    FILE *f_src = fopen(USER_SHEET_PATH, "rb");
+    FILE *f_dst = fopen(TEMP_USER_SHEET_PATH, "wb");
+    if (!f_src || !f_dst)
+    {
+        if (f_src)
+            fclose(f_src);
+        if (f_dst)
+            fclose(f_dst);
+        SDcard_Unlock();
+        return ESP_FAIL;
+    }
+    User_Sheet_Object_t temp;
+    bool found = false;
+
+    while (fread(&temp, USER_SIZE, 1, f_src) == 1)
+    {
+        if (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0)
+        {
+            found = true;
+            fwrite(user, USER_SIZE, 1, f_dst);
+        }
+        else
+        {
+            fwrite(&temp, USER_SIZE, 1, f_dst);
+        }
+    }
+    fclose(f_src);
+    fclose(f_dst);
+
+    if (found)
+    {
+        unlink(USER_SHEET_PATH);
+        rename(TEMP_USER_SHEET_PATH, USER_SHEET_PATH);
+    }
+    else
+    {
+        unlink(TEMP_USER_SHEET_PATH);
+    }
+    SDcard_Unlock();
+    return ESP_OK;
+}
+
 esp_err_t Sheet_LogCSV_Dynamic(const char *file_name, const char *time_str, const User_Sheet_Object_t *user)
 {
     char full_path[64];
-    // Tự động ghép nối đường dẫn: /sdcard/logs/ + L_2605.csv
     snprintf(full_path, sizeof(full_path), "%s/%s", DIR_LOGS, file_name);
 
     SDCard_Lock();
-
     FILE *f = fopen(full_path, "a");
     if (f == NULL)
     {
-        ESP_LOGE(TAG, "Loi tao file thang %s. errno: %d", full_path, errno);
         SDcard_Unlock();
         return ESP_FAIL;
     }
@@ -250,29 +198,21 @@ esp_err_t Sheet_LogCSV_Dynamic(const char *file_name, const char *time_str, cons
     }
 
     fprintf(f, "%s,%s,%s,%s\n", time_str, user->user_id, user->name, user->department);
-
     fclose(f);
     SDcard_Unlock();
     return ESP_OK;
 }
-// ======================================================================
-// 2. GHI VÀO HÀNG ĐỢI OFFLINE (LƯU BINARY ĐỂ ĐỌC CHO NHANH)
-// ======================================================================
 
 esp_err_t Sheet_LogUnsynced(const log_msg_t *log_entry)
 {
     SDCard_Lock();
     FILE *f = fopen(UNSYNC_LOG_PATH, "ab");
-    if (!f)
+    if (f)
     {
-        ESP_LOGE(TAG, "Loi mo file unsync.bin");
-        SDcard_Unlock();
-        return ESP_FAIL;
+        fwrite(log_entry, sizeof(log_msg_t), 1, f);
+        fclose(f);
     }
-    fwrite(log_entry, sizeof(log_msg_t), 1, f);
-    fclose(f);
     SDcard_Unlock();
-    ESP_LOGI(TAG, "Da luu ban ghi Offline cho ID: %s", log_entry->user_data.user_id);
     return ESP_OK;
 }
 
@@ -287,7 +227,6 @@ esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len)
 {
     if (!json_buf)
         return ESP_ERR_INVALID_ARG;
-
     SDCard_Lock();
     DIR *dir = opendir(DIR_LOGS);
     if (!dir)
@@ -296,21 +235,16 @@ esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len)
         snprintf(json_buf, max_len, "[]");
         return ESP_FAIL;
     }
-
     size_t offset = snprintf(json_buf, max_len, "[");
     bool is_first = true;
     struct dirent *entry;
 
-    // Quét từng file trong thư mục
     while ((entry = readdir(dir)) != NULL)
     {
-        // Bộ lọc: Chỉ lấy file bắt đầu bằng L_ và kết thúc bằng .csv
-        if (strncmp(entry->d_name, "L_", 2) == 0 && strstr(entry->d_name, ".csv") != NULL)
+        if ((entry->d_name[0] == 'L' || entry->d_name[0] == 'l') && entry->d_name[1] == '_')
         {
             int written = snprintf(json_buf + offset, max_len - offset,
                                    "%s\"%s\"", is_first ? "" : ",", entry->d_name);
-
-            // Chống tràn bộ đệm chuỗi
             if (written > 0 && offset + written < max_len)
             {
                 offset += written;
@@ -318,46 +252,32 @@ esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len)
             }
             else
             {
-                break; // Hết dung lượng chuỗi, ngưng quét
+                break;
             }
         }
     }
-
     closedir(dir);
     SDcard_Unlock();
-
     snprintf(json_buf + offset, max_len - offset, "]");
     return ESP_OK;
 }
 
 esp_err_t Sheet_List_GetChunk(uint32_t start_index, uint16_t request_count, User_Sheet_Object_t *out_users, uint16_t *out_actual_count)
 {
-    *out_actual_count = 0; // Reset bộ đếm
-
-    SDCard_Lock(); // KHÓA MUTEX (Chỉ khóa trong tích tắc)
-
+    *out_actual_count = 0;
+    SDCard_Lock();
     FILE *f = fopen(USER_SHEET_PATH, "rb");
     if (!f)
     {
         SDcard_Unlock();
         return ESP_FAIL;
     }
-
-    // Nhảy con trỏ file đến đúng vị trí bắt đầu
-    if (fseek(f, start_index * USER_SIZE, SEEK_SET) != 0)
+    if (fseek(f, start_index * USER_SIZE, SEEK_SET) == 0)
     {
-        fclose(f);
-        SDcard_Unlock();
-        return ESP_FAIL;
+        *out_actual_count = fread(out_users, USER_SIZE, request_count, f);
     }
-
-    // Đọc một phát lấy nguyên một cụm (chunk) vào RAM
-    // fread sẽ tự động trả về số lượng item nó thực tế đọc được
-    *out_actual_count = fread(out_users, USER_SIZE, request_count, f);
-
     fclose(f);
-    SDcard_Unlock(); // MỞ KHÓA NGAY LẬP TỨC
-
+    SDcard_Unlock();
     return ESP_OK;
 }
 
@@ -375,13 +295,11 @@ esp_err_t Sheet_StreamFileToHTTP(httpd_req_t *req, const char *filename)
         return ESP_FAIL;
     }
 
-    // Set Header
     httpd_resp_set_type(req, "text/csv");
     char disposition[64];
     snprintf(disposition, sizeof(disposition), "attachment; filename=\"%s\"", filename);
     httpd_resp_set_hdr(req, "Content-Disposition", disposition);
 
-    // Bơm dữ liệu (Chunking)
     char chunk[1024];
     size_t chunk_size;
     while ((chunk_size = fread(chunk, 1, sizeof(chunk), f)) > 0)
@@ -389,20 +307,16 @@ esp_err_t Sheet_StreamFileToHTTP(httpd_req_t *req, const char *filename)
         if (httpd_resp_send_chunk(req, chunk, chunk_size) != ESP_OK)
             break;
     }
-
     fclose(f);
     SDcard_Unlock();
-
-    httpd_resp_send_chunk(req, NULL, 0); // Báo kết thúc
+    httpd_resp_send_chunk(req, NULL, 0);
     return ESP_OK;
 }
 
-// 2. Hàm cho phép xem dữ liệu 50 dòng cuối (View)
 esp_err_t Sheet_ViewLogAsJSON(httpd_req_t *req, const char *filename)
 {
     char filepath[64];
     snprintf(filepath, sizeof(filepath), "/sdcard/logs/%s", filename);
-
     long start_pos = SDcard_GetOffsetOfLastLines(filepath, 50);
 
     SDCard_Lock();
@@ -422,18 +336,19 @@ esp_err_t Sheet_ViewLogAsJSON(httpd_req_t *req, const char *filename)
     char line[128];
     bool is_first = true;
 
-    if (start_pos > 0)
-        fgets(line, sizeof(line), f);
-    else
-        fgets(line, sizeof(line), f); // Bỏ qua Header
+    if (start_pos == 0)
+        fgets(line, sizeof(line), f); // Bỏ qua Header nếu đọc từ đầu
 
     while (fgets(line, sizeof(line), f))
     {
         line[strcspn(line, "\r\n")] = 0;
-        char *time = strtok(line, ",");
-        char *id = strtok(NULL, ",");
-        char *name = strtok(NULL, ",");
-        char *dept = strtok(NULL, ",");
+        char *saveptr; // Dùng cho strtok_r an toàn
+
+        // SỬA LỖI: Dùng strtok_r thay cho strtok để chống lỗi đa luồng (Thread-safe)
+        char *time = strtok_r(line, ",", &saveptr);
+        char *id = strtok_r(NULL, ",", &saveptr);
+        char *name = strtok_r(NULL, ",", &saveptr);
+        char *dept = strtok_r(NULL, ",", &saveptr);
 
         if (time && id && name && dept)
         {
@@ -445,11 +360,31 @@ esp_err_t Sheet_ViewLogAsJSON(httpd_req_t *req, const char *filename)
             is_first = false;
         }
     }
-
     fclose(f);
     SDcard_Unlock();
-
     httpd_resp_send_chunk(req, "]", 1);
     httpd_resp_send_chunk(req, NULL, 0);
     return ESP_OK;
+}
+
+esp_err_t Sheet_DeleteAllUsers(void)
+{
+    SDCard_Lock();
+    if (unlink(USER_SHEET_PATH) == 0)
+    {
+        ESP_LOGI(TAG, "Đã xóa sạch database!");
+        SDcard_Unlock();
+        return ESP_OK;
+    }
+    else
+    {
+        if (errno == ENOENT)
+        {
+            SDcard_Unlock();
+            return ESP_OK;
+        }
+        ESP_LOGE(TAG, "Lỗi xóa database! Errno: %d", errno);
+        SDcard_Unlock();
+        return ESP_FAIL;
+    }
 }

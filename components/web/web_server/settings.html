@@ -57,6 +57,32 @@
             margin-top: 30px;
             margin-bottom: 20px;
         }
+
+        .btn-show-qr {
+            background-color: #1282a2;
+            color: white;
+            padding: 12px;
+            width: 100%;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: bold;
+            transition: background 0.3s;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .btn-show-qr:hover {
+            background-color: #0f6882;
+        }
+
+        .btn-show-qr:disabled {
+            background-color: #7ab8c9;
+            cursor: not-allowed;
+        }
     </style>
 </head>
 
@@ -66,11 +92,17 @@
     </div>
 
     <section class="topnav">
-        <div class="tabs-container">
+        <div class="tabs-container" style="position: relative;">
             <a class="tab" href="/wifi_manager">Wifi Config</a>
-            <a class="tab" href="/">Members</a>
-            <a class="tab" href="/settings">Settings</a>
+            <a class="tab" href="/index.html">Members</a>
+            <a class="tab" href="/settings"
+                style="color: #034078; background-color: #ffffff; font-weight: bold;">Settings</a>
             <span class="tab-slider slider-settings"></span>
+
+            <button onclick="fetch('/api/logout', {method:'POST'}).then(()=>window.location.href='/')"
+                style="position: absolute; right: 150px; top: 15px; background: #dc3545; color: white; border: none; padding: 8px 15px; border-radius: 4px; cursor: pointer; font-weight: bold;">
+                Logout
+            </button>
         </div>
     </section>
 
@@ -78,8 +110,12 @@
         <div class="content">
 
             <div class="card-grid">
+                <!-- 1. CHANGE PASSWORD CARD -->
                 <div class="card-wifi">
                     <form id="changePassForm" class="form-wifi form-settings">
+                        <h3 style="color: #004a80; margin-top: 0; margin-bottom: 15px; text-align: center;">Change Web
+                            Password</h3>
+
                         <label for="oldPass">Current Password</label>
                         <input type="password" id="oldPass" placeholder="Enter current password" required />
 
@@ -89,9 +125,32 @@
                         <label for="newPass2">Confirm New Password</label>
                         <input type="password" id="newPass2" placeholder="Confirm new password" required />
 
-                        <input type="submit" value="Change Password" />
+                        <input type="submit" value="Change Password" style="margin-top: 15px;" />
                     </form>
-                    <div id="change-pass-result" class="value"></div>
+                    <div id="change-pass-result" class="value" style="text-align: center; margin-top: 10px;"></div>
+                </div>
+
+                <!-- 2. MASTER CARD SECTION -->
+                <div class="card-wifi" style="border: 2px solid #ff9800;">
+                    <div style="padding: 20px; text-align: left;">
+                        <h3 style="color: #ff9800; margin-top: 0; margin-bottom: 5px; text-align: center;">🔑 Master
+                            Card (Recovery)</h3>
+                        <p style="font-size: 13px; color: #666; margin: 0 0 15px 0; text-align: center;">
+                            Used to reset the Web Admin password. (Press the physical button 5 times, then scan this
+                            card).
+                        </p>
+
+                        <div
+                            style="background: #f8f9fa; padding: 15px; border-radius: 4px; margin-bottom: 20px; text-align: center; border: 1px solid #eee;">
+                            Status: <span id="master-status"
+                                style="font-weight: bold; color: #dc3545; font-size: 16px;">Checking...</span>
+                        </div>
+
+                        <button id="btn-enroll-master" type="button" class="btn-show-qr"
+                            style="background-color: #ff9800;">
+                            Enroll / Update Master Card
+                        </button>
+                    </div>
                 </div>
             </div>
 
@@ -110,7 +169,9 @@
             if (loader) loader.style.display = show ? 'flex' : 'none';
         }
 
-        // Handle Change Password
+        // =========================================================
+        // 1. HANDLE CHANGE PASSWORD
+        // =========================================================
         document.getElementById('changePassForm')?.addEventListener('submit', function (e) {
             e.preventDefault();
             const oldPass = document.getElementById('oldPass').value;
@@ -128,7 +189,15 @@
                 if (req.readyState === 4) {
                     showLoader(false);
                     let resp = JSON.parse(req.responseText || "{}");
-                    document.getElementById('change-pass-result').textContent = (req.status === 200 && resp.status === "success") ? "Updated successfully!" : "Update failed!";
+                    const resDiv = document.getElementById('change-pass-result');
+                    if (req.status === 200 && resp.status === "success") {
+                        resDiv.textContent = "Updated successfully!";
+                        resDiv.style.color = "#28a745";
+                        document.getElementById('changePassForm').reset();
+                    } else {
+                        resDiv.textContent = "Update failed! Wrong current password.";
+                        resDiv.style.color = "#dc3545";
+                    }
                 }
             };
             req.open("POST", "/settings/change_password", true);
@@ -136,7 +205,43 @@
             req.send(JSON.stringify({ old: oldPass, new: newPass }));
         });
 
-        // Handle Deep Sleep
+        // =========================================================
+        // 2. HANDLE MASTER CARD
+        // =========================================================
+        function checkMasterStatus() {
+            fetch('/settings/master_status')
+                .then(res => res.json())
+                .then(data => {
+                    const st = document.getElementById('master-status');
+                    if (data.has_master) {
+                        st.innerText = "✅ Registered";
+                        st.style.color = "#28a745";
+                    } else {
+                        st.innerText = "⚠️ NOT REGISTERED (Unsafe)";
+                        st.style.color = "#dc3545";
+                    }
+                });
+        }
+        window.addEventListener('load', checkMasterStatus);
+
+        document.getElementById('btn-enroll-master')?.addEventListener('click', function () {
+            if (confirm("Are you sure you want to enroll/overwrite the Master Card? Please hold the card ready!")) {
+                fetch('/settings/enroll_master', { method: 'POST' })
+                    .then(res => res.json())
+                    .then(data => {
+                        if (data.status === 'success') {
+                            alert("⏳ Device is waiting! Please look at the machine's screen and scan your card.");
+                            setTimeout(checkMasterStatus, 15000);
+                        } else {
+                            alert("❌ Device is busy!");
+                        }
+                    });
+            }
+        });
+
+        // =========================================================
+        // 3. HANDLE DEEP SLEEP
+        // =========================================================
         document.getElementById('btn-deep-sleep')?.addEventListener('click', function () {
             if (confirm("Shut down device to Deep Sleep?")) {
                 const req = new XMLHttpRequest();

@@ -28,6 +28,8 @@ extern "C"
     esp_err_t as608_service_delete_all(void);
     esp_err_t as608_get_next_free_id(uint16_t *out_id);
     void as608_service_resume(void);
+    esp_err_t as608_service_sleep(void);
+    esp_err_t as608_service_wake(void);
 
 #ifdef __cplusplus
 }

@@ -707,11 +707,8 @@ input[readonly] {
 /* ===== CONNECTION STATUS (HEARTBEAT) ===== */
 .conn-status {
   position: fixed;
-  /* Ép nó nổi bồng bềnh trên màn hình */
-  top: 20px;
-  /* Cách mép trên của trình duyệt 20px */
+  bottom: 20px;
   right: 20px;
-  /* Cách mép phải 20px */
   z-index: 9999;
   display: flex;
   align-items: center;

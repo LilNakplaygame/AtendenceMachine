@@ -56,6 +56,7 @@ static esp_pm_lock_handle_t s_pm_lock = NULL;
 
 static void IRAM_ATTR as608_isr_handler(void *arg)
 {
+    // Tạm thời tắt ngắt để không bị dội thêm lệnh
     gpio_intr_disable((gpio_num_t)s_cfg.irq_pin);
     if (s_irq_sem)
     {
@@ -374,12 +375,40 @@ esp_err_t as608_wait_for_touch(uint32_t timeout_ms)
 
     TickType_t tick_timeout = (timeout_ms == portMAX_DELAY) ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
 
-    if (xSemaphoreTake(s_irq_sem, tick_timeout) == pdTRUE)
+    while (1)
     {
-        return ESP_OK;
-    }
+        // Chờ tín hiệu từ hàm ngắt ISR
+        if (xSemaphoreTake(s_irq_sem, tick_timeout) == pdTRUE)
+        {
+            // DEBOUNCE (LỌC NHIỄU):
+            // Ngay khi vừa nhận tín hiệu ngắt, chờ 20ms để tín hiệu ổn định
+            vTaskDelay(pdMS_TO_TICKS(20));
 
-    return ESP_ERR_TIMEOUT;
+            // Sau 20ms, đọc lại trạng thái chân IRQ.
+            // Nếu nó thực sự CÓ NGƯỜI ĐANG GIỮ TAY (Mức 1 - CAO) thì mới tính là hợp lệ.
+            if (gpio_get_level(s_cfg.irq_pin) == 1)
+            {
+                return ESP_OK; // Xác nhận có người chạm
+            }
+            else
+            {
+                // Nếu sau 20ms mà nó rớt về 0 -> ĐÂY LÀ XUNG NHIỄU (Spike).
+                // Bỏ qua và quay lại vòng while để chờ lần chạm thật sự tiếp theo.
+                ESP_LOGD(TAG, "Bo qua xung nhiễu IRQ");
+
+                // Mở lại ngắt để hứng lần tiếp theo
+                gpio_set_intr_type(s_cfg.irq_pin, GPIO_INTR_POSEDGE);
+                gpio_intr_enable(s_cfg.irq_pin);
+
+                // Trừ đi thời gian đã đợi (nếu timeout không phải là vô hạn)
+                // (Đoạn trừ time này bạn có thể làm kỹ hơn nếu cần strict timeout, còn nôm na là bỏ qua nhiễu)
+            }
+        }
+        else
+        {
+            return ESP_ERR_TIMEOUT; // Hết giờ chờ
+        }
+    }
 }
 
 void as608_resume_irq(void)
@@ -393,4 +422,27 @@ void as608_resume_irq(void)
 
     gpio_set_intr_type(s_cfg.irq_pin, GPIO_INTR_POSEDGE);
     gpio_intr_enable(s_cfg.irq_pin);
+}
+
+esp_err_t cmd_sleep(void)
+{
+    CHECK(send_packet(AS608_CMD_SLEEP, NULL, 0));
+    uint8_t buf[16];
+    // AS608 sẽ trả lời OK (0x00) rồi mới đi ngủ
+    return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_DEFAULT, NULL);
+}
+
+esp_err_t cmd_wake_up(void)
+{
+    // CÁCH ĐÁNH THỨC AS608: Gửi 1 byte rác (0x00) qua UART.
+    // Chip AS608 nhận được tín hiệu ở chân RX sẽ tự động tỉnh dậy.
+    uint8_t dummy = 0x00;
+    uart_write_bytes(s_cfg.uart_port, (const char *)&dummy, 1);
+
+    // Đợi 50ms cho chip khởi động xong bộ xử lý nội bộ
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    // Dọn dẹp lại bộ đệm UART cho sạch sẽ
+    uart_flush_input(s_cfg.uart_port);
+    return ESP_OK;
 }

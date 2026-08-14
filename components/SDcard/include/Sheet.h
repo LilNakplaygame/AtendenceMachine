@@ -61,3 +61,5 @@ esp_err_t Sheet_StreamFileToHTTP(httpd_req_t *req, const char *filename);
 esp_err_t Sheet_ViewLogAsJSON(httpd_req_t *req, const char *filename);
 
 esp_err_t Sheet_GetLogFileList(char *json_buf, size_t max_len);
+
+esp_err_t Sheet_DeleteAllUsers(void);

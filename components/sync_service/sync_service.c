@@ -1,7 +1,7 @@
 #include "sync_service.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/semphr.h" // <--- Thêm thư viện Semaphore
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_sleep.h"
@@ -11,20 +11,19 @@
 
 #include "time_sync.h"
 #include "wifi_manager.h"
+#include "ds3231_driver.h"
 
 static const char *TAG = "Sync_Manager";
 
 #define DAILY_TASK_STACK_SIZE 4096
-#define WIFI_CONNECT_TIMEOUT_MS 15000 // Tăng lên 15s
-#define NTP_SYNC_TIMEOUT_MS 20000     // Tăng lên 15s
+#define NTP_SYNC_TIMEOUT_MS 15000 // Chờ 15s để SNTP lấy giờ
 
 static esp_timer_handle_t s_timer_handle = NULL;
-static SemaphoreHandle_t s_sync_sem = NULL; // <--- Biến Semaphore để chờ Callback
+static SemaphoreHandle_t s_sync_sem = NULL;
 
 static volatile bool s_is_sync_running = false;
 static volatile bool s_is_time_reliable = false;
 
-// Enum phân loại lý do chạy Task
 typedef enum
 {
     REASON_BOOT = 0,
@@ -33,7 +32,7 @@ typedef enum
     REASON_WEB
 } sync_reason_t;
 
-/* --- HÀM XỬ LÝ NVS (BỘ NHỚ FLASH) --- */
+/* --- HÀM XỬ LÝ NVS (DỰ PHÒNG CẤP 2 NẾU RTC HỎNG PIN) --- */
 static void save_time_to_nvs(time_t now)
 {
     nvs_handle_t my_handle;
@@ -42,7 +41,6 @@ static void save_time_to_nvs(time_t now)
         nvs_set_i64(my_handle, "last_time", (int64_t)now);
         nvs_commit(my_handle);
         nvs_close(my_handle);
-        ESP_LOGI(TAG, "Saved current time to NVS.");
     }
 }
 
@@ -58,22 +56,33 @@ static time_t load_time_from_nvs()
     return (time_t)last_time;
 }
 
-/* --- CẦU NỐI VỚI CALLBACK TỪ time_sync.c --- */
-// Hàm này được gọi TỰ ĐỘNG bởi thư viện SNTP khi lấy giờ thành công
+/* --- CALLBACK KHI LẤY ĐƯỢC GIỜ TỪ INTERNET --- */
 void sync_service_mark_reliable(time_t current_time)
 {
     s_is_time_reliable = true;
-    save_time_to_nvs(current_time);
-    ESP_LOGI(TAG, "Time is now RELIABLE (Callback triggered): %lld", (long long)current_time);
 
-    // Đánh thức Task Sync đang ngủ chờ (nếu có)
+    // 1. Lưu dự phòng vào NVS
+    save_time_to_nvs(current_time);
+
+    // 2. GHI ĐÈ GIỜ CHUẨN VÀO MODULE DS3231 ĐỂ CHỐNG SAI SỐ LÂU NGÀY
+    struct tm timeinfo;
+    localtime_r(&current_time, &timeinfo);
+    if (ds3231_set_time(&timeinfo) == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Đã lấy giờ Internet và hiệu chỉnh lại module DS3231!");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Lỗi: Không thể ghi giờ vào RTC DS3231!");
+    }
+
     if (s_sync_sem)
     {
-        xSemaphoreGive(s_sync_sem);
+        xSemaphoreGive(s_sync_sem); // Báo tín hiệu cho Task biết là lấy giờ xong
     }
 }
 
-/* --- HÀM HẸN GIỜ (TIMER) --- */
+/* --- HÀM HẸN GIỜ (RETRY / DAILY) --- */
 static void schedule_next_sync(bool is_success)
 {
     if (!s_timer_handle)
@@ -81,73 +90,78 @@ static void schedule_next_sync(bool is_success)
     esp_timer_stop(s_timer_handle);
 
     uint64_t delay_us = 0;
-    static uint8_t retry_count = 0; // Đếm số lần retry
 
     if (is_success)
     {
-        retry_count = 0;                         // Reset
-        delay_us = 24ULL * 60 * 60 * 1000000ULL; // 24 tiếng
-        ESP_LOGI(TAG, "Next sync scheduled in 24 hours.");
+        delay_us = 24ULL * 60 * 60 * 1000000ULL;
+        ESP_LOGI(TAG, "Đồng bộ NTP thành công! Lần tiếp theo sau 12 tiếng.");
     }
     else
     {
-        // Tăng dần thời gian chờ: 1 phút -> 2 phút -> 5 phút (Max)
-        retry_count++;
-        uint32_t wait_mins = (retry_count == 1) ? 1 : ((retry_count == 2) ? 2 : 5);
-        delay_us = (uint64_t)wait_mins * 60 * 1000000ULL;
-        ESP_LOGW(TAG, "Sync failed. Retry %d scheduled in %lu minutes.", retry_count, wait_mins);
+        delay_us = 5ULL * 60 * 1000000ULL; // Thất bại thì cứ 5 phút thử lại 1 lần
+        ESP_LOGW(TAG, "Đồng bộ NTP thất bại! Sẽ thử lại sau 5 phút.");
     }
     esp_timer_start_once(s_timer_handle, delay_us);
 }
+
+/* --- TASK LẤY GIỜ MẠNG (THÔNG MINH HƠN) --- */
 static void sync_worker_task(void *arg)
 {
     sync_reason_t reason = (sync_reason_t)arg;
     s_is_sync_running = true;
-
-    ESP_LOGI(TAG, ">>> Start Time Sync (Reason: %d) <<<", reason);
-
-    time_sync_init();
-    wifi_manager_retain(); // Giữ WiFi không cho tắt
-
     bool sync_success = false;
 
-    if (wifi_manager_wait_connected(WIFI_CONNECT_TIMEOUT_MS) == ESP_OK)
+    ESP_LOGI(TAG, ">>> Start NTP Network Sync (Reason: %d) <<<", reason);
+
+    // BƯỚC 1: ĐỢI WI-FI KẾT NỐI (Tối đa chờ 10 giây nếu vừa Boot)
+    int wait_wifi_count = 0;
+    while (!wifi_manager_is_connected() && wait_wifi_count < 10)
     {
-        ESP_LOGI(TAG, "WiFi connected. Waiting for SNTP auto-sync callback...");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        wait_wifi_count++;
+    }
 
-        // BẮT BUỘC PHẢI CHECK NULL Ở ĐÂY
-        if (s_sync_sem != NULL)
-        {
-            // Reset (làm sạch) Semaphore trước khi chờ
-            xSemaphoreTake(s_sync_sem, 0);
+    if (!wifi_manager_is_connected())
+    {
+        ESP_LOGW(TAG, "Không có Wi-Fi! Hủy lấy giờ NTP lần này.");
+        goto end_task; // Bỏ qua, đi tới cuối hàm luôn
+    }
 
-            // 2. NGỦ ĐÔNG chờ Callback đánh thức (Tối đa 15 giây)
-            if (xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(NTP_SYNC_TIMEOUT_MS)) == pdTRUE)
-            {
-                sync_success = true;
-            }
-        }
-        else
+    // BƯỚC 2: KHỞI ĐỘNG SNTP KHI ĐÃ CÓ WI-FI
+    time_sync_init();
+
+    // Dọn dẹp cờ Semaphore cũ (nếu có rác)
+    if (s_sync_sem != NULL)
+    {
+        xSemaphoreTake(s_sync_sem, 0);
+
+        // Chờ phản hồi từ time_sync.c
+        if (xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(NTP_SYNC_TIMEOUT_MS)) == pdTRUE)
         {
-            ESP_LOGE(TAG, "Loi: Semaphore chua duoc khoi tao!");
+            sync_success = true;
         }
     }
 
-    // 3. Xử lý kết quả
+end_task:
     if (sync_success)
     {
-        ESP_LOGI(TAG, "Task Sync finished successfully.");
-        // (Biến s_is_time_reliable và NVS đã được lưu bên trong hàm sync_service_mark_reliable)
+        ESP_LOGI(TAG, "Đồng bộ giờ Internet XONG.");
     }
     else
     {
-        s_is_time_reliable = false;
-        ESP_LOGE(TAG, "Task Sync FAILED (Timeout). Time is UNRELIABLE.");
+        // FIX BUG CỰC KỲ QUAN TRỌNG Ở ĐÂY:
+        if (!s_is_time_reliable)
+        {
+            // Nếu ban đầu RTC hỏng, giờ mạng cũng Fail -> Mới thật sự mất giờ!
+            ESP_LOGE(TAG, "NTP Timeout & RTC Error -> HỆ THỐNG KHÔNG CÓ GIỜ CHUẨN!");
+        }
+        else
+        {
+            // Nếu RTC ban đầu đã cho giờ chuẩn, mạng Fail -> Chẳng sao cả, vẫn xài giờ RTC
+            ESP_LOGW(TAG, "Mất Internet, tiếp tục chạy bằng giờ của DS3231.");
+        }
     }
 
-    wifi_manager_release(); // Cho phép WiFi tắt nếu không ai dùng
-
-    // Lên lịch cho lần chạy tiếp theo
     if (reason != REASON_WEB)
     {
         schedule_next_sync(sync_success);
@@ -163,36 +177,50 @@ static void timer_callback(void *arg)
     xTaskCreate(sync_worker_task, "timer_sync", DAILY_TASK_STACK_SIZE, (void *)reason, 5, NULL);
 }
 
-/* --- CÁC HÀM PUBLIC (API) --- */
 esp_err_t sync_service_init(void)
 {
-    // Tạo Semaphore dùng để chờ Callback
     if (s_sync_sem == NULL)
-    {
         s_sync_sem = xSemaphoreCreateBinary();
-    }
-
     if (s_timer_handle)
         return ESP_OK;
-
-    esp_timer_create_args_t timer_args = {
-        .callback = timer_callback,
-        .name = "sync_timer"};
+    esp_timer_create_args_t timer_args = {.callback = timer_callback, .name = "sync_timer"};
     return esp_timer_create(&timer_args, &s_timer_handle);
 }
 
 esp_err_t sync_service_start(void)
 {
-    time_t last_time = load_time_from_nvs();
-    if (last_time > 0)
+    s_is_time_reliable = false;
+    setenv("TZ", "UTC-7", 1);
+    tzset();
+
+    struct tm rtc_time;
+    // 1. KHỞI ĐỘNG ĐỌC GIỜ TỪ DS3231 TRƯỚC
+    if (ds3231_get_time(&rtc_time) == ESP_OK)
     {
-        struct timeval tv = {.tv_sec = last_time, .tv_usec = 0};
-        settimeofday(&tv, NULL);
-        ESP_LOGI(TAG, "Restored Safe Time from NVS: %lld", (long long)last_time);
+        if (rtc_time.tm_year >= (2024 - 1900))
+        {
+            time_t t = mktime(&rtc_time);
+            struct timeval tv = {.tv_sec = t, .tv_usec = 0};
+            settimeofday(&tv, NULL);
+
+            s_is_time_reliable = true; // ĐÃ CÓ GIỜ CHUẨN TRONG TAY
+            ESP_LOGI(TAG, "Đã khôi phục giờ từ DS3231: %02d/%02d/%04d %02d:%02d:%02d",
+                     rtc_time.tm_mday, rtc_time.tm_mon + 1, rtc_time.tm_year + 1900,
+                     rtc_time.tm_hour, rtc_time.tm_min, rtc_time.tm_sec);
+        }
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Lỗi I2C hoặc hết pin DS3231! Khôi phục tạm từ bộ nhớ Flash NVS.");
+        time_t last_time = load_time_from_nvs();
+        if (last_time > 0)
+        {
+            struct timeval tv = {.tv_sec = last_time, .tv_usec = 0};
+            settimeofday(&tv, NULL);
+        }
     }
 
-    s_is_time_reliable = false;
-
+    // 2. KÍCH HOẠT TASK KẾT NỐI MẠNG ĐỂ LẤY GIỜ SIÊU CHÍNH XÁC (Hiệu chỉnh lại RTC)
     xTaskCreate(sync_worker_task, "boot_sync", DAILY_TASK_STACK_SIZE, (void *)REASON_BOOT, 5, NULL);
     return ESP_OK;
 }
@@ -201,23 +229,20 @@ esp_err_t sync_service_trigger_from_web(void)
 {
     if (s_is_sync_running)
         return ESP_FAIL;
-
-    s_is_sync_running = true; // Dựng cờ ngay lập tức
+    s_is_sync_running = true;
     if (xTaskCreate(sync_worker_task, "web_sync", DAILY_TASK_STACK_SIZE, (void *)REASON_WEB, 5, NULL) != pdPASS)
     {
-        s_is_sync_running = false; // Tạo task lỗi thì hạ cờ
+        s_is_sync_running = false;
         return ESP_FAIL;
     }
     return ESP_OK;
 }
 
-// Sửa hàm gọi từ WiFi
 esp_err_t sync_service_trigger_now(void)
 {
     if (s_is_sync_running || s_is_time_reliable)
         return ESP_OK;
-
-    s_is_sync_running = true; // Dựng cờ ngay lập tức
+    s_is_sync_running = true;
     if (xTaskCreate(sync_worker_task, "wifi_trigger_sync", DAILY_TASK_STACK_SIZE, (void *)REASON_RETRY, 5, NULL) != pdPASS)
     {
         s_is_sync_running = false;

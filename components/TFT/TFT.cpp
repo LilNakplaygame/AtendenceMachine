@@ -1,9 +1,21 @@
 #include <stdio.h>
+#include <stdlib.h>
+#include "esp_heap_caps.h"
 #include "TFT.h"
 #include "string.h"
 #include "ceec.h"
 #include "uit_20.h"
+#include "esp_log.h"
+#ifdef __cplusplus
+extern "C"
+{
+#endif
 
+#include "AnimatedGIF.h"
+
+#ifdef __cplusplus
+}
+#endif
 #define CHUNK_SIZE MAX_SPI_CHUNK_SIZE / 2 // Đảm bảo phù hơp vói dung lượng bus
 #define CHUNK_WIDTH 320
 #define CHUNK_HEIGHT (uint16_t)(CHUNK_SIZE / CHUNK_WIDTH / 2)
@@ -15,9 +27,14 @@
 
 #define IMAGE_ADDR_OFFSET 0x026000
 
+static AnimatedGIF gif;
+static FILE *gif_file_handle = NULL;
+
 static const char *TAG = "TFT";
 
 static uint16_t *image[2] = {NULL, NULL};
+
+volatile bool bStopGIF = false;
 
 static void TFT_WriteCommand(uint8_t cmd)
 {
@@ -86,14 +103,14 @@ static void TFT_SetAddressWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t
     // column address set
     TFT_WriteCommand(0x2A); // CASET
     {
-        uint8_t data[] = {(x0 >> 8) & 0xFF, x0 & 0xFF, (x1 >> 8) & 0xFF, x1 & 0xFF};
+        uint8_t data[] = {(uint8_t)((x0 >> 8) & 0xFF), (uint8_t)(x0 & 0xFF), (uint8_t)((x1 >> 8) & 0xFF), (uint8_t)(x1 & 0xFF)};
         TFT_WriteData(data, sizeof(data));
     }
 
     // row address set
     TFT_WriteCommand(0x2B); // RASET
     {
-        uint8_t data[] = {(y0 >> 8) & 0xFF, y0 & 0xFF, (y1 >> 8) & 0xFF, y1 & 0xFF};
+        uint8_t data[] = {(uint8_t)((y0 >> 8) & 0xFF), (uint8_t)(y0 & 0xFF), (uint8_t)((y1 >> 8) & 0xFF), (uint8_t)(y1 & 0xFF)};
         TFT_WriteData(data, sizeof(data));
     }
 
@@ -312,7 +329,7 @@ static void drawPixel(int16_t x, int16_t y, uint16_t color)
         return;
     }
     TFT_SetAddressWindow(x, y, x, y);
-    uint8_t data[] = {color >> 8, color & 0xFF};
+    uint8_t data[] = {(uint8_t)(color >> 8), (uint8_t)(color & 0xFF)};
     TFT_WriteData(data, sizeof(data));
 }
 
@@ -387,7 +404,7 @@ void TFT_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t 
 
     TFT_SetAddressWindow(x, y, x + w - 1, y + h - 1);
 
-    uint8_t pixel[] = {color >> 8, color & 0xFF};
+    uint8_t pixel[] = {(uint8_t)(color >> 8), (uint8_t)(color & 0xFF)};
     uint16_t line_size_bytes = w * sizeof(pixel);
 
     uint8_t *line = (uint8_t *)heap_caps_malloc(line_size_bytes, MALLOC_CAP_DMA);
@@ -428,7 +445,7 @@ void TFT_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *dat
     TFT_WriteData((uint8_t *)data, sizeof(uint16_t) * w * h);
 }
 
-static void swap_image_bytes(uint8_t *data, size_t size)
+void swap_image_bytes(uint8_t *data, size_t size)
 {
     for (size_t i = 0; i < size; i += 2)
     {
@@ -438,7 +455,7 @@ static void swap_image_bytes(uint8_t *data, size_t size)
     }
 }
 
-static void TFT_DrawImageNoSwap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data)
+void TFT_DrawImageNoSwap(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t *data)
 {
     if ((x >= TFT_WIDTH) || (y >= TFT_HEIGHT))
         return;
@@ -468,7 +485,7 @@ void TFT_DrawImage_Queue(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_
 
 esp_err_t TFT_ShowImageFromSD(IMAGE name)
 {
-    SDCard_Lock(pdMS_TO_TICKS(2000));
+    SDCard_Lock();
 
     int index = 0;
     const char *path = image_path_array[name].image_path;
@@ -523,40 +540,12 @@ esp_err_t TFT_ShowImageFromSD(IMAGE name)
     return ESP_OK;
 }
 
-void TFT_ShowGIFfromEEPROM(GIF_name name)
-{
-    GIF_infor infor = GIF_infor_array[name];
-    uint32_t offset = 0;
-    for (int i = 0; i < infor.n_frame; i++)
-    {
-        for (int j = 0; j < HEIGHT / CHUNK_HEIGHT; j++)
-        {
-            W25Q_read(infor.addr + j * CHUNK_SIZE, (uint8_t *)image[0], CHUNK_SIZE);
-            TFT_DrawImage(0, j * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[0]);
-            offset += 2 * CHUNK_SIZE;
-        }
-        vTaskDelay(pdMS_TO_TICKS(70));
-        infor.addr += IMAGE_ADDR_OFFSET;
-    }
-}
-
 void TFT_ShutDown()
 {
     TFT_FillScreen(TFT_WHITE);
     vTaskDelay(pdMS_TO_TICKS(100));
     TFT_Sleep();
     vTaskDelay(pdMS_TO_TICKS(100));
-}
-
-static void TFT_PrintCenterScreen(const char *text, FontDef font, uint16_t color, uint16_t bgcolor)
-{
-    uint16_t text_width = strlen(text) * font.width;
-    uint16_t text_height = font.height;
-
-    uint16_t x = (text_width < 320) ? (320 - text_width) / 2 : 0;
-    uint16_t y = (text_height < 240) ? (240 - text_height) / 2 : 0;
-
-    TFT_WriteString(x, y, text, font, color, bgcolor);
 }
 
 void TFT_ShowEventMessage(char *message)
@@ -571,17 +560,17 @@ void TFT_DrawLogo(int16_t y_start)
     TFT_DrawImageTransparent(TFT_WIDTH - LOGO_WIDTH, y_start + LOGO_HEIGHT, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)ceec, 0x0000, 0xFFFF);
 }
 
-void TFT_DrawBattery(float v_adc_measured)
+void TFT_DrawBattery(float v_battery)
 {
-    float v_battery = v_adc_measured * 2.0f;
     const uint16_t x = 2;
     const uint16_t y = 2;
     const uint16_t bat_w = 20;
     const uint16_t bat_h = 7;
-    // Màu nền pin
     const uint16_t bg_color = TFT_WHITE;
 
+    // Tính % pin (4.15V là đầy, 3.4V là cạn)
     float percentage = (v_battery - 3.4f) / (4.15f - 3.4f);
+
     if (percentage > 1.0f)
         percentage = 1.0f;
     if (percentage < 0.0f)
@@ -610,6 +599,7 @@ void TFT_DrawBattery(float v_adc_measured)
         TFT_FillRectangle(x + filled_w, y, empty_w, bat_h, bg_color);
     }
 
+    // Vẽ cái núm pin (Cực dương)
     uint16_t tip_w = 2;
     uint16_t tip_h = 4;
     uint16_t tip_x = x + bat_w;
@@ -623,4 +613,208 @@ void TFT_DrawBattery(float v_adc_measured)
     {
         TFT_FillRectangle(tip_x, tip_y, tip_w, tip_h, bg_color);
     }
+}
+
+static void *GIF_OpenFile(const char *fname, int32_t *pSize)
+{
+    gif_file_handle = fopen(fname, "rb");
+    if (gif_file_handle)
+    {
+        setvbuf(gif_file_handle, NULL, _IOFBF, 8192);
+        fseek(gif_file_handle, 0, SEEK_END);
+        *pSize = ftell(gif_file_handle);
+        fseek(gif_file_handle, 0, SEEK_SET);
+        return (void *)gif_file_handle;
+    }
+    return NULL;
+}
+
+static void GIF_CloseFile(void *pHandle)
+{
+    FILE *f = (FILE *)pHandle;
+    if (f)
+        fclose(f);
+}
+
+static int64_t total_read_time_us = 0;
+static int64_t total_draw_time_us = 0;
+
+static int32_t GIF_ReadFile(GIFFILE *pFile, uint8_t *pBuf, int32_t iLen)
+{
+    int64_t t_start = esp_timer_get_time();
+
+    FILE *f = (FILE *)pFile->fHandle;
+    size_t bytesRead = fread(pBuf, 1, iLen, f);
+    pFile->iPos += bytesRead;
+
+    total_read_time_us += (esp_timer_get_time() - t_start);
+    return bytesRead;
+}
+
+static int32_t GIF_SeekFile(GIFFILE *pFile, int32_t iPosition)
+{
+    FILE *f = (FILE *)pFile->fHandle;
+    fseek(f, iPosition, SEEK_SET);
+
+    pFile->iPos = iPosition;
+
+    return iPosition;
+}
+
+static int current_buffer_index = 0;
+static bool is_transmitting = false;
+static int current_chunk_lines = 0;
+static int chunk_start_y = 0;
+
+static void GIF_DrawCallback(GIFDRAW *pDraw)
+{
+    int64_t t_start = esp_timer_get_time();
+
+    uint8_t *pPixels = (uint8_t *)pDraw->pPixels;
+    uint16_t *pPaletteRGB565 = (uint16_t *)pDraw->pPalette;
+
+    int y = pDraw->y + pDraw->iY;
+    int width = pDraw->iWidth;
+
+    if (pDraw->ucHasTransparency)
+    {
+        // Nếu có ảnh trong suốt, chặn lại đợi DMA vẽ xong chunk trước đó
+        // để không làm rốiSPI  Queue do hàm vẽ này dùng lệnh Blocking
+        if (is_transmitting)
+        {
+            TFT_SPI_Wait_And_Cleanup();
+            is_transmitting = false;
+        }
+
+        static uint16_t line_buffer[320];
+        uint8_t ucTransparentIndex = pDraw->ucTransparent;
+        int start_x = -1;
+        int count = 0;
+
+        for (int x = 0; x < width; x++)
+        {
+            uint8_t pixel_index = pPixels[x];
+            if (pixel_index != ucTransparentIndex)
+            {
+                if (start_x == -1)
+                    start_x = x;
+                line_buffer[count++] = pPaletteRGB565[pixel_index];
+            }
+            else
+            {
+                if (start_x != -1)
+                {
+                    TFT_DrawImageNoSwap(pDraw->iX + start_x, y, count, 1, line_buffer);
+                    start_x = -1;
+                    count = 0;
+                }
+            }
+        }
+        if (start_x != -1)
+        {
+            TFT_DrawImageNoSwap(pDraw->iX + start_x, y, count, 1, line_buffer);
+        }
+    }
+    else
+    {
+        if (image[current_buffer_index] != NULL)
+        {
+            if (current_chunk_lines == 0)
+            {
+                chunk_start_y = y;
+            }
+
+            for (int x = 0; x < width; x++)
+            {
+                image[current_buffer_index][current_chunk_lines * width + x] = pPaletteRGB565[pPixels[x]];
+            }
+
+            current_chunk_lines++;
+
+            if (current_chunk_lines == CHUNK_HEIGHT || pDraw->y == pDraw->iHeight - 1)
+            {
+                if (is_transmitting)
+                {
+                    TFT_SPI_Wait_And_Cleanup();
+                }
+
+                TFT_DrawImage_Queue(pDraw->iX, chunk_start_y, width, current_chunk_lines, image[current_buffer_index]);
+                is_transmitting = true;
+
+                current_buffer_index = (current_buffer_index + 1) % 2;
+                current_chunk_lines = 0;
+            }
+        }
+    }
+
+    total_draw_time_us += (esp_timer_get_time() - t_start);
+}
+
+esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path, int num_loops)
+{
+    // 1. Reset cờ dừng ngay từ đầu
+    bStopGIF = false;
+
+    gif.begin(GIF_PALETTE_RGB565_LE);
+
+    if (!gif.open(file_path, GIF_OpenFile, GIF_CloseFile, GIF_ReadFile, GIF_SeekFile, GIF_DrawCallback))
+    {
+        ESP_LOGE(TAG, "Không thể mở file GIF: %s", file_path);
+        return ESP_FAIL;
+    }
+
+    gif.setDrawType(GIF_DRAW_RAW);
+
+    current_chunk_lines = 0;
+    current_buffer_index = 0;
+    is_transmitting = false;
+
+    ESP_LOGI(TAG, "GIF Mapped thành công: %dx%d", gif.getCanvasWidth(), gif.getCanvasHeight());
+
+    int iDelay = 0;
+    int loops_played = 0; // Thêm bộ đếm số vòng đã lặp
+
+    while (1)
+    {
+        if (bStopGIF)
+        {
+            ESP_LOGW(TAG, "GIF bi ngat ngang do co bStopGIF!");
+            break;
+        }
+
+        int rc = gif.playFrame(false, &iDelay, NULL);
+
+        if (is_transmitting)
+        {
+            TFT_SPI_Wait_And_Cleanup();
+            is_transmitting = false;
+        }
+
+        if (rc < 0)
+        {
+            ESP_LOGE(TAG, "Lỗi giải mã: %d", gif.getLastError());
+            break;
+        }
+        if (rc == 0) // Hết 1 vòng của ảnh GIF
+        {
+            loops_played++;
+            if (num_loops > 0 && loops_played >= num_loops)
+            {
+                break; // Đã chạy đủ số vòng (ví dụ 3 vòng) -> Thoát tự động
+            }
+            gif.reset(); // Nếu chưa đủ, quay lại frame đầu tiên
+            continue;
+        }
+
+        // Đợi theo delay của chính frame GIF đó
+        vTaskDelay(pdMS_TO_TICKS(iDelay > 0 ? iDelay : 50));
+    }
+
+    gif.close();
+    return ESP_OK;
+}
+
+void TFT_StopGIF()
+{
+    bStopGIF = true;
 }

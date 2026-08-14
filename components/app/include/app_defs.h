@@ -14,7 +14,7 @@
 #define AS608_TX_GPIO_NUM 20
 #define AS608_RX_GPIO_NUM 19
 #define AS608_IRQ_GPIO_NUM 21
-#define AS608_BAUDRATE 115200
+#define AS608_BAUDRATE 57600
 
 #define PN532_SDA_GPIO_NUM 7
 #define PN532_SCL_GPIO_NUM 15
@@ -51,7 +51,7 @@ typedef struct __attribute__((packed))
     char card_uid[16];
     char department[16];
     char name[64];
-
+    bool is_active;
 } User_Sheet_Object_t;
 
 typedef struct
