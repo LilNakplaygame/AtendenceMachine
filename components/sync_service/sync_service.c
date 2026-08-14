@@ -93,7 +93,7 @@ static void schedule_next_sync(bool is_success)
 
     if (is_success)
     {
-        delay_us = 12ULL * 60 * 60 * 1000000ULL; // Thành công thì 12 tiếng sau mới đồng bộ lại 1 lần
+        delay_us = 24ULL * 60 * 60 * 1000000ULL;
         ESP_LOGI(TAG, "Đồng bộ NTP thành công! Lần tiếp theo sau 12 tiếng.");
     }
     else

@@ -560,17 +560,17 @@ void TFT_DrawLogo(int16_t y_start)
     TFT_DrawImageTransparent(TFT_WIDTH - LOGO_WIDTH, y_start + LOGO_HEIGHT, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)ceec, 0x0000, 0xFFFF);
 }
 
-void TFT_DrawBattery(float v_adc_measured)
+void TFT_DrawBattery(float v_battery)
 {
-    float v_battery = v_adc_measured * 2.0f;
     const uint16_t x = 2;
     const uint16_t y = 2;
     const uint16_t bat_w = 20;
     const uint16_t bat_h = 7;
-    // Màu nền pin
     const uint16_t bg_color = TFT_WHITE;
 
+    // Tính % pin (4.15V là đầy, 3.4V là cạn)
     float percentage = (v_battery - 3.4f) / (4.15f - 3.4f);
+
     if (percentage > 1.0f)
         percentage = 1.0f;
     if (percentage < 0.0f)
@@ -599,6 +599,7 @@ void TFT_DrawBattery(float v_adc_measured)
         TFT_FillRectangle(x + filled_w, y, empty_w, bat_h, bg_color);
     }
 
+    // Vẽ cái núm pin (Cực dương)
     uint16_t tip_w = 2;
     uint16_t tip_h = 4;
     uint16_t tip_x = x + bat_w;

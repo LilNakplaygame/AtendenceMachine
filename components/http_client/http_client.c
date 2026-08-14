@@ -180,10 +180,6 @@ esp_err_t http_client_update_url(const char *new_url)
     return err;
 }
 
-/* ==========================================================================
-   CÁC HÀM GET / POST / PUT LÊN FIREBASE ĐÃ CHUẨN HÓA
-   ========================================================================== */
-
 esp_err_t firebase_client_get(const char *path, char *response_buf, size_t response_len)
 {
     if (!s_is_initialized || s_cached_url[0] == '\0')
@@ -275,69 +271,3 @@ esp_err_t firebase_client_put(const char *path, const char *json_data, char *res
     esp_http_client_cleanup(client);
     return err;
 }
-
-// static esp_err_t http_client_post_and_save_to_sdcard(const char *post_data, const char *file_path)
-// {
-//     // ... [GIỮ NGUYÊN CODE CŨ CỦA BẠN] ...
-//     char *JSON_response = calloc(1, HTTP_MAX_JSON_SIZE);
-//     if (!JSON_response) return ESP_ERR_NO_MEM;
-
-//     http_request_context_t ctx = { .buffer = JSON_response, .buffer_len = HTTP_MAX_JSON_SIZE };
-//     esp_http_client_config_t config;
-//     create_client_config(&config, "https://api.fpt.ai/hmi/tts/v5", HTTP_METHOD_POST, &ctx);
-
-//     esp_http_client_handle_t client = esp_http_client_init(&config);
-//     esp_http_client_set_header(client, "Content-Type", "application/json");
-//     esp_http_client_set_header(client, "api_key", "mTFyfbQL3071Mwng14r7AyrNf033UVfN");
-//     esp_http_client_set_header(client, "voice", "banmai");
-//     esp_http_client_set_header(client, "speed", "0");
-//     esp_http_client_set_header(client, "format", "wav");
-//     esp_http_client_set_post_field(client, post_data, strlen(post_data));
-
-//     esp_err_t err = esp_http_client_perform(client);
-//     int status_code = esp_http_client_get_status_code(client);
-//     esp_http_client_cleanup(client);
-
-//     if (err == ESP_OK && status_code == 200) {
-//         cJSON *root = cJSON_Parse(JSON_response);
-//         if (root) {
-//             cJSON *async_item = cJSON_GetObjectItemCaseSensitive(root, "async");
-//             if (cJSON_IsString(async_item) && (async_item->valuestring != NULL)) {
-//                 err = dl_manager_secure_download(async_item->valuestring, file_path);
-//             }
-//             cJSON_Delete(root);
-//         } else err = ESP_FAIL;
-//     } else err = ESP_FAIL;
-
-//     free(JSON_response);
-//     return err;
-// }
-
-// esp_err_t http_client_secure_download(const char *post_data, const char *file_path)
-// {
-//     return http_client_post_and_save_to_sdcard(post_data, file_path);
-// }
-
-// esp_err_t http_client_promt_content(char *post_data, char *JSON_response)
-// {
-//     // ... [GIỮ NGUYÊN CODE CŨ CỦA BẠN] ...
-//     http_request_context_t ctx = { .buffer = JSON_response, .buffer_len = HTTP_MAX_JSON_SIZE };
-//     esp_http_client_config_t config;
-//     create_client_config(&config, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", HTTP_METHOD_POST, &ctx);
-
-//     esp_http_client_handle_t client = esp_http_client_init(&config);
-//     esp_http_client_set_header(client, "Content-Type", "application/json");
-//     esp_http_client_set_header(client, "x-goog-api-key", "AIzaSyBRr__ItUSPhwHpCYJvtkIdRiAZfdVT5-M");
-//     esp_http_client_set_post_field(client, post_data, strlen(post_data));
-
-//     esp_err_t err = esp_http_client_perform(client);
-//     int status_code = esp_http_client_get_status_code(client);
-//     esp_http_client_cleanup(client);
-
-//     if (err == ESP_OK && status_code == 200) {
-//         ESP_LOGI(TAG, "Gemini OK");
-//     } else {
-//         ESP_LOGE(TAG, "Gemini failed, status: %d", status_code);
-//     }
-//     return err;
-// }

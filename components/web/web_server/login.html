@@ -72,22 +72,37 @@
     <script>
         function doLogin() {
             const pass = document.getElementById('input_pass').value;
-            if (!pass) { alert("Please enter the password!"); return; }
+            if (!pass) {
+                alert("Please enter the password!");
+                return;
+            }
+
+            // Tạm thời Disable nút bấm tránh bấm nhiều lần
+            const btn = document.querySelector('button');
+            btn.innerText = "LOGGING IN...";
+            btn.disabled = true;
 
             fetch('/api/login', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                // GỬI TRỰC TIẾP MẬT KHẨU GỐC TẠI ĐÂY
                 body: 'password=' + encodeURIComponent(pass)
             })
                 .then(res => res.json())
                 .then(data => {
                     if (data.status === 'success') {
-                        window.location.href = '/index.html'; // Redirect to home page after login
+                        window.location.href = '/index.html';
                     } else {
-                        alert(data.message);
+                        alert(data.message || "Login failed");
+                        btn.innerText = "LOGIN";
+                        btn.disabled = false;
                     }
                 })
-                .catch(err => alert("Connection error to the device!"));
+                .catch(err => {
+                    alert("Connection error to the device!");
+                    btn.innerText = "LOGIN";
+                    btn.disabled = false;
+                });
         }
     </script>
 </body>

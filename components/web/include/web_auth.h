@@ -10,7 +10,7 @@ extern "C"
 {
 #endif
 
-// Cấu hình mặc định
+// Cấu hình mặc định (MẬT KHẨU GỐC)
 #define WEB_AUTH_USERNAME "ceec"
 #define WEB_AUTH_DEFAULT_PASS "1234"
 #define WEB_AUTH_MAX_PASS_LEN 32

@@ -1,27 +1,24 @@
 #include "SDcard.h"
-#include <string.h> // Để dùng strcmp, strerror
+#include <string.h>
 #include <errno.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "esp_log.h"
+#include <dirent.h>
 
 static const char *TAG = "SDcard";
-
 static SemaphoreHandle_t sd_mutex = NULL;
 
 void SDCard_Lock()
 {
     if (sd_mutex != NULL)
-    {
         xSemaphoreTake(sd_mutex, portMAX_DELAY);
-    }
 }
 
 void SDcard_Unlock()
 {
     if (sd_mutex != NULL)
-    {
         xSemaphoreGive(sd_mutex);
-    }
 }
 
 esp_err_t SDcard_Init()
@@ -45,27 +42,22 @@ esp_err_t SDcard_Init()
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     host.max_freq_khz = 12000;
     host.slot = SPI2_HOST;
+
     err = esp_vfs_fat_sdspi_mount(SD_path, &host, &slot_config, &mount_config, &card);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to mount filesystem.");
         return err;
     }
-    else
-    {
-        ESP_LOGI(TAG, "SD card mounted at %s\n", SD_path);
-    }
+    ESP_LOGI(TAG, "SD card mounted at %s\n", SD_path);
     sdmmc_card_print_info(stdout, card);
+
     const char *sheets_dir = "/sdcard/sheets";
     struct stat st = {0};
     if (stat(sheets_dir, &st) == -1)
     {
         ESP_LOGI(TAG, "Creating directory: %s", sheets_dir);
-        if (mkdir(sheets_dir, 0755) != 0)
-        {
-            ESP_LOGE(TAG, "Failed to create directory %s. Error: %s", sheets_dir, strerror(errno));
-            // Không trả về lỗi ở đây để các chức năng khác vẫn có thể chạy
-        }
+        mkdir(sheets_dir, 0755); // Bỏ qua lỗi mkdir nếu có
     }
     return err;
 }
@@ -74,8 +66,8 @@ bool SDcard_file_exists(const char *path)
 {
     struct stat st;
     SDCard_Lock();
-    bool exists = (stat(path, &st) == 0); // Đọc thẻ SD TRONG LÚC đang khóa
-    SDcard_Unlock();                      // Mở khóa sau khi xong
+    bool exists = (stat(path, &st) == 0);
+    SDcard_Unlock();
     return exists;
 }
 
@@ -83,14 +75,17 @@ long SDcard_GetSize(const char *path)
 {
     SDCard_Lock();
     struct stat st;
+    long size = -1;
     if (stat(path, &st) == 0)
     {
-        SDcard_Unlock();
-        return st.st_size;
+        size = st.st_size;
     }
-    ESP_LOGE(TAG, "Failed to get file size: %s", path);
+    else
+    {
+        ESP_LOGE(TAG, "Failed to get file size: %s", path);
+    }
     SDcard_Unlock();
-    return -1;
+    return size;
 }
 
 esp_err_t SDcard_Read(const char *path, uint8_t *chunk_buffer, uint32_t offset, size_t chunk_size)
@@ -99,7 +94,7 @@ esp_err_t SDcard_Read(const char *path, uint8_t *chunk_buffer, uint32_t offset, 
     FILE *f = fopen(path, "rb");
     if (!f)
     {
-        ESP_LOGE(TAG, " open file failed: %s", path);
+        ESP_LOGE(TAG, "Open file failed: %s", path);
         SDcard_Unlock();
         return ESP_FAIL;
     }
@@ -114,16 +109,14 @@ esp_err_t SDcard_Delete(const char *path)
 {
     if (path == NULL)
         return ESP_ERR_INVALID_ARG;
-
     SDCard_Lock();
     int res = remove(path);
     if (res != 0)
     {
-        ESP_LOGE(TAG, "Xoa file %s THAT BAI. Ma loi: %d - %s", path, errno, strerror(errno));
+        ESP_LOGE(TAG, "Loi xoa file %s. Ma loi: %d - %s", path, errno, strerror(errno));
         SDcard_Unlock();
         return ESP_FAIL;
     }
-
     ESP_LOGI(TAG, "Da xoa file: %s", path);
     SDcard_Unlock();
     return ESP_OK;
@@ -131,10 +124,13 @@ esp_err_t SDcard_Delete(const char *path)
 
 static esp_err_t SDcard_list_internal(const char *base_path, int depth)
 {
+    // BẢO VỆ RTOS: Chống đệ quy vô hạn gây tràn Stack
+    if (depth > 3)
+        return ESP_OK;
+
     char full_path[128];
     struct dirent *entry;
     DIR *dir = opendir(base_path);
-
     if (!dir)
         return ESP_FAIL;
 
@@ -144,10 +140,9 @@ static esp_err_t SDcard_list_internal(const char *base_path, int depth)
             continue;
 
         snprintf(full_path, sizeof(full_path), "%s/%.32s", base_path, entry->d_name);
-
-        // In ra màn hình
         for (int i = 0; i < depth; i++)
             printf("  ");
+
         if (entry->d_type == DT_DIR)
         {
             printf("📁 %s/\n", entry->d_name);
@@ -174,33 +169,26 @@ esp_err_t SDcard_RotateLogIfNeeded(const char *file_path, const char *backup_pat
 {
     struct stat st;
     esp_err_t err = ESP_OK;
-
     SDCard_Lock();
-
-    if (stat(file_path, &st) == 0)
+    if (stat(file_path, &st) == 0 && st.st_size >= max_size)
     {
-        if (st.st_size >= max_size)
+        ESP_LOGW(TAG, "File %s dat %ld bytes. Tien hanh Rotate...", file_path, st.st_size);
+        remove(backup_path);
+        if (rename(file_path, backup_path) == 0)
         {
-            ESP_LOGW(TAG, "File %s dat %ld bytes (Max: %ld). Tien hanh Rotate...", file_path, st.st_size, max_size);
-
-            remove(backup_path);
-
-            if (rename(file_path, backup_path) == 0)
-            {
-                ESP_LOGI(TAG, "Rotate log thanh cong: %s -> %s", file_path, backup_path);
-            }
-            else
-            {
-                ESP_LOGE(TAG, "Loi doi ten file! Ma loi: %d - %s", errno, strerror(errno));
-                err = ESP_FAIL;
-            }
+            ESP_LOGI(TAG, "Rotate log thanh cong!");
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Loi doi ten file! Ma loi: %d", errno);
+            err = ESP_FAIL;
         }
     }
-
     SDcard_Unlock();
     return err;
 }
 
+// TỐI ƯU HÓA ĐỈNH CAO: Không đọc lùi 1 byte nữa mà dùng Buffer đọc từng mảng 128 bytes để siêu nhanh
 long SDcard_GetOffsetOfLastLines(const char *path, int line_count)
 {
     SDCard_Lock();
@@ -212,17 +200,41 @@ long SDcard_GetOffsetOfLastLines(const char *path, int line_count)
     }
 
     fseek(f, 0, SEEK_END);
-    long pos = ftell(f);
+    long file_size = ftell(f);
+    if (file_size == 0)
+    {
+        fclose(f);
+        SDcard_Unlock();
+        return 0;
+    }
+
+    long pos = file_size;
     int count = 0;
+    char buffer[128];
 
     while (pos > 0 && count <= line_count)
     {
-        fseek(f, --pos, SEEK_SET);
-        if (fgetc(f) == '\n')
+        long read_size = (pos > sizeof(buffer)) ? sizeof(buffer) : pos;
+        pos -= read_size;
+        fseek(f, pos, SEEK_SET);
+        fread(buffer, 1, read_size, f);
+
+        for (long i = read_size - 1; i >= 0; i--)
         {
-            count++;
+            if (buffer[i] == '\n')
+            {
+                count++;
+                if (count > line_count)
+                {
+                    pos += i + 1; // Vị trí ngay sau dấu xuống dòng cuối cùng cần lấy
+                    break;
+                }
+            }
         }
     }
+
+    if (pos < 0)
+        pos = 0;
     fclose(f);
     SDcard_Unlock();
     return pos;
@@ -230,20 +242,16 @@ long SDcard_GetOffsetOfLastLines(const char *path, int line_count)
 
 esp_err_t SDcard_Rename(const char *old_path, const char *new_path)
 {
-    if (old_path == NULL || new_path == NULL)
+    if (!old_path || !new_path)
         return ESP_ERR_INVALID_ARG;
-
     SDCard_Lock();
     int res = rename(old_path, new_path);
     if (res != 0)
     {
-        ESP_LOGE(TAG, "Doi ten tu %s sang %s THAT BAI. Ma loi: %d - %s",
-                 old_path, new_path, errno, strerror(errno));
+        ESP_LOGE(TAG, "Doi ten THAT BAI. Ma loi: %d", errno);
         SDcard_Unlock();
         return ESP_FAIL;
     }
-
-    ESP_LOGI(TAG, "Doi ten thanh cong: %s -> %s", old_path, new_path);
     SDcard_Unlock();
     return ESP_OK;
 }

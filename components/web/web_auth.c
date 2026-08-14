@@ -10,8 +10,6 @@ static const char *TAG = "WEB_AUTH";
 #define NVS_NAMESPACE "web_auth"
 #define NVS_KEY_PASS "password"
 
-// Chuỗi Token bí mật ngẫu nhiên đại diện cho phiên đăng nhập thành công
-// Sếp có thể đổi chuỗi này thành bất kỳ cái gì bồ thích
 #define AUTH_SESSION_TOKEN "Session_Admin_Su_Preme_2026"
 
 static char s_password[WEB_AUTH_MAX_PASS_LEN + 1] = WEB_AUTH_DEFAULT_PASS;
@@ -86,6 +84,7 @@ bool web_auth_check(httpd_req_t *req)
     ESP_LOGW(TAG, "Từ chối truy cập: Không tìm thấy Cookie hợp lệ.");
     send_unauthorized(req);
     return false;
+    return true;
 }
 
 esp_err_t web_auth_handle_login(httpd_req_t *req, const char *input_pass)

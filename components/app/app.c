@@ -53,7 +53,8 @@ char g_mac_str[13] = {0};
 static app_state_t s_current_state = SYS_STATE_BOOTING;
 static SemaphoreHandle_t s_state_mutex = NULL;
 
-RTC_NOINIT_ATTR static int s_boot_count;
+RTC_NOINIT_ATTR static int s_button_reset_count; // Đếm số lần chọc tăm (Nút EN)
+RTC_NOINIT_ATTR static int s_panic_reset_count;  // Đếm số lần máy bị Crash (Lỗi Code)
 RTC_NOINIT_ATTR static uint32_t s_rtc_magic;
 RTC_NOINIT_ATTR static char s_last_step[64];
 
@@ -72,11 +73,11 @@ typedef struct
     char message[64];
 } enroll_context_t;
 
-typedef struct
-{
-    char uid[16];
-    int64_t timestamp_ms;
-} firebase_log_ctx_t;
+// typedef struct
+// {
+//     char uid[16];
+//     int64_t timestamp_ms;
+// } firebase_log_ctx_t;
 
 extern bool app_ui_is_screen_on(void);
 
@@ -124,7 +125,6 @@ static void battery_monitor_task(void *arg)
 
         if (raw_mv > 0)
         {
-            // LƯU Ý: NẾU BẠN CÓ DÙNG ĐIỆN TRỞ CHIA ÁP 2 LẦN Ở MẠCH CỨNG, BẠN PHẢI NHÂN 2 Ở ĐÂY:
             raw_mv = raw_mv * 2;
             s_current_battery_mv = raw_mv;
         }
@@ -156,7 +156,7 @@ static void battery_monitor_task(void *arg)
     }
 }
 
-int app_get_boot_count() { return s_boot_count; }
+int app_get_boot_count() { return s_panic_reset_count; }
 const char *app_get_last_crash_reason() { return get_reset_reason_str(s_last_reset_reason); }
 const char *app_get_last_step() { return s_last_step; }
 
@@ -167,11 +167,12 @@ void app_set_crash_breadcrumb(const char *step_name)
 
 static void clear_boot_count_task(void *arg)
 {
-    vTaskDelay(pdMS_TO_TICKS(15000));
-    if (s_boot_count > 0)
+    vTaskDelay(pdMS_TO_TICKS(60000));
+    if (s_button_reset_count > 0 || s_panic_reset_count > 0)
     {
-        ESP_LOGI("SAFE_MODE", "He thong on dinh 15s. Reset boot_count ve 0.");
-        s_boot_count = 0;
+        ESP_LOGI("RECOVERY", "Hệ thống sống sót qua 15s. Xóa bộ đếm cứu hộ về 0.");
+        s_button_reset_count = 0;
+        s_panic_reset_count = 0;
     }
     vTaskDelete(NULL);
 }
@@ -401,7 +402,6 @@ static void enroll_async_worker_task(void *pvParameters)
     // 🎯 GỌI HÀM THỰC THI CHÍNH (Đã có sẵn trong file của bồ)
     esp_err_t err = app_user_enroll(id, type);
 
-    // 💾 Cập nhật kết quả trả về để giao diện Web / Firebase biết đường hiển thị
     if (s_enroll_mutex && xSemaphoreTake(s_enroll_mutex, portMAX_DELAY))
     {
         if (err == ESP_OK)
@@ -653,7 +653,6 @@ static void process_offline_sync_task(void *arg)
         char final_time_str[32];
         strftime(final_time_str, sizeof(final_time_str), "%d/%m/%Y %H:%M:%S - OK", &timeinfo);
 
-        // Chỉ lưu vào Thẻ SD (Đã bỏ Firebase)
         Sheet_LogCSV_Dynamic(file_path, final_time_str, &entry.user_data);
         count++;
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -737,27 +736,47 @@ static void open_web_task(void *pvParameters)
     vTaskDelete(NULL);
 }
 
-static void cb_btn_long(void)
+void app_trigger_web_close(void)
 {
     app_state_t current = app_get_state();
 
     if (current == SYS_STATE_WEB_ADMIN)
     {
+        ESP_LOGW("APP", "Màn hình Web bị Timeout (Quá 2 phút) -> Tự động đóng Portal để bảo mật!");
+
+        // Đổi trạng thái máy về IDLE
         if (app_set_state(SYS_STATE_IDLE))
         {
-            xTaskCreate(open_web_task, "toggle_web", 8192, NULL, 5, NULL);
+            // Kích hoạt Task đóng Web Server (Gọi lại chính hàm open_web_task ở trên)
+            xTaskCreate(open_web_task, "close_web_timeout", 8192, NULL, 5, NULL);
         }
     }
-    else if (current == SYS_STATE_IDLE)
+}
+
+static void cb_btn_long(void)
+{
+    app_state_t current = app_get_state();
+
+    if (current == SYS_STATE_LOW_BATTERY)
     {
-        if (app_set_state(SYS_STATE_WEB_ADMIN))
-        {
-            xTaskCreate(open_web_task, "toggle_web", 8192, NULL, 5, NULL);
-        }
+        app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "Pin Yếu!");
+        return;
     }
-    else
+
+    // Nếu mạng đang tắt -> Bật lên (SoftAP)
+    if (!web_portal_is_open())
     {
-        ESP_LOGW("BUTTON", "He thong dang ban (State: %d), khong the mo Web!", current);
+        ESP_LOGW("BUTTON", "Kích hoạt SoftAP khẩn cấp!");
+        web_portal_open(); // Bung sóng Wi-Fi ra
+
+        // Hiện IP lên màn hình 5 giây cho Sếp biết
+        app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "AP: 192.168.4.1 (5 Phút)");
+    }
+    else // Nếu mạng đang bật -> Tắt đi (Tiết kiệm pin)
+    {
+        ESP_LOGI("BUTTON", "Đóng SoftAP thủ công.");
+        web_portal_close();
+        app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "SoftAP Closed");
     }
 }
 
@@ -767,96 +786,18 @@ static void cb_btn_short(void)
 
     if (current == SYS_STATE_LOW_BATTERY)
     {
-        ESP_LOGW("BUTTON", "Pin yeu, chi hien canh bao roi tat!");
         app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "Please Recharge!");
-        return; // Thoát ngay, không xử lý lệnh mở Web hay đếm click gì cả
-    }
-    static uint8_t s_click_count = 0;
-    static uint32_t s_last_click_tick = 0;
-
-    uint32_t current_tick = xTaskGetTickCount() * portTICK_PERIOD_MS;
-
-    if (current_tick - s_last_click_tick > 2000)
-    {
-        s_click_count = 0;
-    }
-
-    s_click_count++;
-    s_last_click_tick = current_tick;
-
-    if (s_click_count >= 5)
-    {
-        ESP_LOGW("BUTTON", ">>> MASTER CARD REQUIRED TO RESET WEB PASSWORD <<<");
-
-        // 1. Đọc thẻ Master từ NVS
-        char saved_master[21] = {0};
-        nvs_handle_t h;
-        bool has_master = false;
-        if (nvs_open("storage", NVS_READONLY, &h) == ESP_OK)
-        {
-            size_t len = sizeof(saved_master);
-            if (nvs_get_str(h, "master_card", saved_master, &len) == ESP_OK)
-            {
-                has_master = true;
-            }
-            nvs_close(h);
-        }
-
-        if (!has_master)
-        {
-            ESP_LOGW("BUTTON", "Chua co the Master -> Cho phep Reset truc tiep!");
-            web_auth_reset_password();
-            app_ui_send_event(UI_EVT_ACCESS_GRANTED, "SYSTEM", "RESET", "Pass Reset OK!");
-            s_click_count = 0;
-            return;
-        }
-
-        if (!app_set_state(SYS_STATE_ENROLLING))
-        {
-            ESP_LOGE("BUTTON", "May dang ban, khong the Reset luc nay!");
-            s_click_count = 0;
-            return;
-        }
-
-        // 3. Chờ quẹt thẻ
-        app_ui_send_event(UI_EVT_ENROLL_START, "SYSTEM", "ADMIN", "Scan Master Card!");
-        char scanned_uid[21] = {0};
-
-        if (app_sensors_wait_for_card(scanned_uid, sizeof(scanned_uid)) == ESP_OK)
-        {
-            // 4. So sánh thẻ
-            if (strcmp(scanned_uid, saved_master) == 0)
-            {
-                web_auth_reset_password();
-                app_ui_send_event(UI_EVT_ACCESS_GRANTED, "SYSTEM", "RESET", "Pass Reset OK!");
-            }
-            else
-            {
-                app_ui_send_event(UI_EVT_ACCESS_DENIED, "SYSTEM", "ERROR", "Wrong Card!");
-            }
-        }
-        else
-        {
-            app_ui_send_event(UI_EVT_ENROLL_FAIL, "SYSTEM", "TIMEOUT", "Timeout!");
-        }
-
-        app_set_state(SYS_STATE_IDLE);
-        s_click_count = 0;
         return;
     }
 
-    if (s_click_count > 1)
-    {
-        return;
-    }
-
+    // 1. Đánh thức màn hình
     if (!app_ui_is_screen_on())
     {
-        ESP_LOGI("BUTTON", "Man hinh dang tat -> Chi bat sang man hinh!");
         app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
         return;
     }
 
+    // 2. Hiện IP mDNS
     if (current == SYS_STATE_IDLE)
     {
         if (wifi_manager_is_connected() == false)
@@ -865,17 +806,10 @@ static void cb_btn_short(void)
         }
         else
         {
-            // TẠO CHUỖI mDNS ĐỂ HIỆN LÊN MÀN HÌNH
             char mdns_msg[64];
             snprintf(mdns_msg, sizeof(mdns_msg), "Web: attendance-%s.local", g_mac_str + 6);
-
-            // Gửi lên UI hiển thị trong 5 giây
             app_ui_send_event(UI_EVT_IDLE, NULL, NULL, mdns_msg);
         }
-    }
-    else
-    {
-        ESP_LOGW("BUTTON", "Máy đang bận xử lý (State: %d), bỏ qua lệnh bấm!", current);
     }
 }
 
@@ -897,30 +831,116 @@ esp_err_t app_init(void)
     s_enroll_mutex = xSemaphoreCreateMutex();
 
     s_last_reset_reason = esp_reset_reason();
+
     if (s_last_reset_reason == ESP_RST_POWERON || s_rtc_magic != RTC_MAGIC_VALID)
     {
-        s_boot_count = 0;
+        s_button_reset_count = 0;
+        s_panic_reset_count = 0;
         s_rtc_magic = RTC_MAGIC_VALID;
         strlcpy(s_last_step, "Vua cam dien", sizeof(s_last_step));
+        ESP_LOGI("RECOVERY", "Nguồn điện tươi. Các bộ đếm đã được reset về 0.");
     }
-    else
+    else if (s_last_reset_reason == ESP_RST_EXT)
     {
-        s_boot_count++;
-        ESP_LOGW("SAFE_MODE", "Phat hien Reset bat thuong! Boot count: %d", s_boot_count);
+        s_button_reset_count++;
+        s_panic_reset_count = 0; // Đang chọc tăm thì không tính là Lỗi Code
+        ESP_LOGW("RECOVERY", "Phát hiện chọc nút RESET (EN). Lần thứ: %d", s_button_reset_count);
+    }
+    // 3. PHÁT HIỆN LỖI CODE (Panic, Watchdog)
+    else if (s_last_reset_reason == ESP_RST_PANIC || s_last_reset_reason == ESP_RST_TASK_WDT)
+    {
+        s_panic_reset_count++;
+        s_button_reset_count = 0; // Đang lỗi Code thì không tính là Chọc tăm
+        ESP_LOGE("RECOVERY", "Phát hiện CRASH do Lỗi Code. Lần thứ: %d", s_panic_reset_count);
     }
 
-    if (s_boot_count >= 4)
+    if (s_button_reset_count == 1)
     {
-        ESP_LOGE("SAFE_MODE", "!!! BOOTLOOP DETECTED !!! ENTERING SAFE MODE.");
-        wifi_manager_init();
-        app_mdns_init("Attendance-Device", "attendance-device");
-        web_portal_init();
-        web_portal_open();
-        esp_log_set_vprintf(web_vprintf);
-        while (1)
-            vTaskDelay(pdMS_TO_TICKS(1000));
-        return ESP_OK;
+        ESP_LOGW("RECOVERY", "⚠️ BỊ CHỌC EN 3 LẦN -> XÓA MẬT KHẨU WEB VỀ MẶC ĐỊNH!");
+
+        // Bắt buộc Init NVS trước khi xóa Password
+        nvs_flash_init();
+        web_auth_init();
+        web_auth_reset_password(); // Chỉ xóa duy nhất Mật Khẩu Web
+
+        extern void TFT_Init(void);
+        extern void TFT_FillScreen(uint32_t color);
+        extern void TFT_PrintCentered(uint16_t y, const char *str, const void *font, uint16_t fg, uint16_t bg);
+        extern const void *Font_16x26;
+        extern const void *Font_11x18;
+
+        TFT_Init();
+        TFT_FillScreen(0x07E0); // Màn hình XANH LÁ
+        TFT_PrintCentered(100, "PASSWORD RESET!", Font_16x26, 0x0000, 0x07E0);
+        TFT_PrintCentered(140, "Password: Default", Font_11x18, 0xFFFF, 0x07E0);
+
+        vTaskDelay(pdMS_TO_TICKS(3000)); // Dừng 3 giây cho sếp nhìn
+
+        // Đã khắc phục xong, xóa bộ đếm, tiếp tục khởi động bình thường
+        s_button_reset_count = 0;
     }
+
+    if (s_panic_reset_count >= 5)
+    {
+        ESP_LOGE("RECOVERY", "⚠️ CRASH LIÊN TỤC 5 LẦN -> VÀO CHẾ ĐỘ SAFE MODE (CHỜ NẠP OTA)!");
+
+        extern void TFT_Init(void);
+        extern void TFT_FillScreen(uint32_t color);
+        extern void TFT_PrintCentered(uint16_t y, const char *str, const void *font, uint16_t fg, uint16_t bg);
+        extern const void *Font_16x26;
+        extern const void *Font_11x18;
+
+        TFT_Init();
+        TFT_FillScreen(0xF800); // Màn hình ĐỎ
+        TFT_PrintCentered(80, "SAFE MODE!", Font_16x26, 0xFFFF, 0xF800);
+        TFT_PrintCentered(120, "Connecting WiFi...", Font_11x18, 0xFFFF, 0xF800);
+
+        nvs_flash_init(); // Init NVS để bật Wi-Fi
+        wifi_manager_init();
+
+        // Chờ kết nối mạng xưởng trong 10 giây
+        int wait_cnt = 0;
+        while (!wifi_manager_is_connected() && wait_cnt < 10)
+        {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            wait_cnt++;
+        }
+
+        if (wifi_manager_is_connected())
+        {
+            ESP_LOGI("RECOVERY", "Đã kết nối Wi-Fi Công ty. Nạp OTA từ xa.");
+            TFT_PrintCentered(160, "Connected to Network!", Font_11x18, 0xFFE0, 0xF800);
+
+            char ip_str[32] = "Unknown IP";
+            esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+            if (netif)
+            {
+                esp_netif_ip_info_t ip_info;
+                if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK)
+                {
+                    esp_ip4addr_ntoa(&ip_info.ip, ip_str, sizeof(ip_str));
+                }
+            }
+            TFT_PrintCentered(200, ip_str, Font_11x18, 0xFFE0, 0xF800);
+        }
+        else
+        {
+            ESP_LOGW("RECOVERY", "Mất Wi-Fi -> Bật SoftAP (192.168.4.1)");
+            TFT_PrintCentered(160, "No Wi-Fi -> Opened SoftAP", Font_11x18, 0xFFE0, 0xF800);
+            TFT_PrintCentered(200, "IP: 192.168.4.1", Font_11x18, 0xFFE0, 0xF800);
+            wifi_manager_retain(); // Kích hoạt sóng SoftAP
+        }
+
+        web_portal_init();                // Bật Web Server
+        esp_log_set_vprintf(web_vprintf); // Chuyển log lên Web
+
+        // Chặn luồng: Nằm im ở đây chờ nạp OTA, máy không chạy bất cứ task nào khác để tránh Crash lại.
+        while (1)
+        {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+
     xTaskCreate(clear_boot_count_task, "clear_boot_task", 2048, NULL, 5, NULL);
 
     app_set_crash_breadcrumb("Dang khoi tao NVS");
@@ -947,8 +967,8 @@ esp_err_t app_init(void)
     W25Q_init();
     SDcard_Init();
     Sheet_Init_Folders();
-    Sheet_ClearUnsynced();
-    Sheet_DeleteAllUsers();
+    // Sheet_ClearUnsynced();
+    // Sheet_DeleteAllUsers();
 
     q_attendance = xQueueCreate(10, sizeof(attendance_event_t));
     q_logging = xQueueCreate(10, sizeof(log_msg_t));
@@ -968,8 +988,8 @@ esp_err_t app_init(void)
     char mdns_hostname[32];
     snprintf(mdns_hostname, sizeof(mdns_hostname), "attendance-%s", g_mac_str + 6);
     app_mdns_init(mdns_hostname, mdns_hostname);
-    http_client_init();
-    http_client_update_url("https://hello-cd86c-default-rtdb.asia-southeast1.firebasedatabase.app");
+    // http_client_init();
+    // http_client_update_url("https://hello-cd86c-default-rtdb.asia-southeast1.firebasedatabase.app");
 
     sync_service_init();
     sync_service_start();

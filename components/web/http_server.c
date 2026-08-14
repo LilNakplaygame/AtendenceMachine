@@ -292,7 +292,7 @@ static esp_err_t api_login_handler(httpd_req_t *req)
     }
     buf[ret] = '\0';
 
-    char password[64] = {0};
+    char password[128] = {0};
     // form_get_value là hàm có sẵn trong file của bạn
     if (form_get_value(buf, "password", password, sizeof(password)))
     {
@@ -1331,8 +1331,8 @@ esp_err_t start_webserver(void)
         {"/edit", HTTP_POST, members_edit_handler, NULL},
         {"/enroll", HTTP_POST, members_enroll_handler, NULL},
         {"/settings/change_password", HTTP_POST, settings_change_password_handler, NULL},
-        {"/settings/master_status", HTTP_GET, master_status_handler, NULL},
-        {"/settings/enroll_master", HTTP_POST, enroll_master_handler, NULL},
+        // {"/settings/master_status", HTTP_GET, master_status_handler, NULL},
+        // {"/settings/enroll_master", HTTP_POST, enroll_master_handler, NULL},
         {"/settings/deep_sleep", HTTP_POST, deep_sleep_handler, NULL},
         {"/debug/update", HTTP_POST, ota_update_handler, NULL},
         {"/enroll_status", HTTP_GET, enroll_status_handler, NULL},
