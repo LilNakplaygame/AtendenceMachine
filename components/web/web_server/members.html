@@ -541,10 +541,19 @@
 
             pageData.forEach(user => {
                 // FINGERPRINT AND CARD LOGIC
-                const hasFinger = (user.finger_uid !== undefined && user.finger_uid !== 65535);
-                const fingerUI = hasFinger
-                    ? `<button class="btn-small btn-clear" onclick="clearCredential('${user.id}', 'finger')">✖ Clear</button>`
-                    : `<button class="btn-small btn-enroll" onclick="startEnroll('${user.id}', 'finger')">➕ Enroll</button>`;
+                const hasF1 = (user.finger_uid !== undefined && user.finger_uid !== 65535);
+                const hasF2 = (user.finger_uid_2 !== undefined && user.finger_uid_2 !== 65535);
+
+                const btnF1 = hasF1
+                    ? `<button class="btn-small btn-clear" onclick="clearCredential('${user.id}', 'finger1')" title="Delete Finger 1">✖ F1</button>`
+                    : `<button class="btn-small btn-enroll" onclick="startEnroll('${user.id}', 'finger1')" title="Enroll Finger 1">➕ F1</button>`;
+
+                const btnF2 = hasF2
+                    ? `<button class="btn-small btn-clear" onclick="clearCredential('${user.id}', 'finger2')" title="Delete Finger 2">✖ F2</button>`
+                    : `<button class="btn-small btn-enroll" onclick="startEnroll('${user.id}', 'finger2')" title="Enroll Finger 2">➕ F2</button>`;
+
+                const fingerUI = `<div style="display:flex; gap:5px; justify-content:center;">${btnF1}${btnF2}</div>`;
+
 
                 const hasCard = (user.card_uid && user.card_uid !== "");
                 const cardUI = hasCard
@@ -619,7 +628,8 @@
                 };
 
                 // 3. ADD FLAG TO REQUEST FINGERPRINT/CARD DELETION
-                if (type === 'finger') payload.clear_finger = true;
+                if (type === 'finger1') payload.clear_finger1 = true;
+                if (type === 'finger2') payload.clear_finger2 = true;
                 if (type === 'card') payload.clear_card = true;
 
                 const response = await fetch('/edit', {

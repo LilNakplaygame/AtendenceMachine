@@ -83,6 +83,31 @@
             background-color: #7ab8c9;
             cursor: not-allowed;
         }
+
+        /* Thêm CSS cho Toast Noti (giống bên members.html) */
+        #toast {
+            visibility: hidden;
+            min-width: 200px;
+            background-color: #333;
+            color: #fff;
+            text-align: center;
+            border-radius: 4px;
+            padding: 12px;
+            position: fixed;
+            z-index: 10000;
+            left: 50%;
+            bottom: 30px;
+            transform: translateX(-50%);
+            font-size: 14px;
+            opacity: 0;
+            transition: opacity 0.3s, bottom 0.3s;
+        }
+
+        #toast.show {
+            visibility: visible;
+            opacity: 1;
+            bottom: 50px;
+        }
     </style>
 </head>
 
@@ -90,6 +115,7 @@
     <div id="loader">
         <div class="loading"></div>
     </div>
+    <div id="toast">Notification</div>
 
     <section class="topnav">
         <div class="tabs-container" style="position: relative;">
@@ -100,7 +126,7 @@
             <span class="tab-slider slider-settings"></span>
 
             <button onclick="fetch('/api/logout', {method:'POST'}).then(()=>window.location.href='/')"
-                style="position: absolute; right: 150px; top: 15px; background: #dc3545; color: white; border: none; padding: 8px 15px; border-radius: 4px; cursor: pointer; font-weight: bold;">
+                style="position: absolute; right: 15px; top: 15px; background: #dc3545; color: white; border: none; padding: 8px 15px; border-radius: 4px; cursor: pointer; font-weight: bold;">
                 Logout
             </button>
         </div>
@@ -115,41 +141,60 @@
                     <form id="changePassForm" class="form-wifi form-settings">
                         <h3 style="color: #004a80; margin-top: 0; margin-bottom: 15px; text-align: center;">Change Web
                             Password</h3>
-
                         <label for="oldPass">Current Password</label>
                         <input type="password" id="oldPass" placeholder="Enter current password" required />
-
                         <label for="newPass">New Password</label>
                         <input type="password" id="newPass" placeholder="Enter new password" required />
-
                         <label for="newPass2">Confirm New Password</label>
                         <input type="password" id="newPass2" placeholder="Confirm new password" required />
-
                         <input type="submit" value="Change Password" style="margin-top: 15px;" />
                     </form>
                     <div id="change-pass-result" class="value" style="text-align: center; margin-top: 10px;"></div>
                 </div>
 
-                <!-- 2. MASTER CARD SECTION -->
-                <div class="card-wifi" style="border: 2px solid #ff9800;">
-                    <div style="padding: 20px; text-align: left;">
-                        <h3 style="color: #ff9800; margin-top: 0; margin-bottom: 5px; text-align: center;">🔑 Master
-                            Card (Recovery)</h3>
+                <!-- 2. SYSTEM BACKUP & RESTORE CARD (MỚI THÊM) -->
+                <div class="card-wifi" style="border: 2px solid #17a2b8;">
+                    <div style="padding: 10px; text-align: left;">
+                        <h3 style="color: #17a2b8; margin-top: 0; margin-bottom: 5px; text-align: center;">💾 Backup &
+                            Restore</h3>
                         <p style="font-size: 13px; color: #666; margin: 0 0 15px 0; text-align: center;">
-                            Used to reset the Web Admin password. (Press the physical button 5 times, then scan this
-                            card).
+                            Export all Users & Fingerprints, or restore system from a previous backup file.
                         </p>
 
-                        <div
-                            style="background: #f8f9fa; padding: 15px; border-radius: 4px; margin-bottom: 20px; text-align: center; border: 1px solid #eee;">
-                            Status: <span id="master-status"
-                                style="font-weight: bold; color: #dc3545; font-size: 16px;">Checking...</span>
-                        </div>
-
-                        <button id="btn-enroll-master" type="button" class="btn-show-qr"
-                            style="background-color: #ff9800;">
-                            Enroll / Update Master Card
+                        <!-- Backup Button -->
+                        <button onclick="downloadBackup()" class="btn-show-qr"
+                            style="background-color: #28a745; margin-bottom: 15px;">
+                            ⬇ Download Backup (.jsonl)
                         </button>
+
+                        <hr style="border: 0; border-top: 1px dashed #ccc; margin: 15px 0;">
+
+                        <!-- Restore Section -->
+                        <p
+                            style="font-size: 12px; color: #dc3545; font-weight: bold; text-align: center; margin-bottom: 8px;">
+                            ⚠️ Warning: Restoring will format all current data!
+                        </p>
+
+                        <input type="file" id="restoreFileInput" accept=".txt, .jsonl" style="display:none;"
+                            onchange="handleRestoreFile(event)">
+
+                        <button onclick="document.getElementById('restoreFileInput').click()" class="btn-show-qr"
+                            style="background-color: #dc3545;">
+                            ⬆ Select File & Restore
+                        </button>
+
+                        <!-- Progress Bar (Ẩn mặc định) -->
+                        <div id="restore-ui" style="display: none; margin-top: 15px;">
+                            <div
+                                style="width: 100%; background-color: #e9ecef; border-radius: 10px; height: 16px; overflow: hidden; border: 1px solid #ced4da;">
+                                <div id="restore-bar"
+                                    style="width: 0%; height: 100%; background-color: #034078; text-align: center; line-height: 16px; color: white; font-size: 11px; font-weight: bold; transition: width 0.3s;">
+                                    0%</div>
+                            </div>
+                            <p id="restore-status"
+                                style="text-align: center; font-size: 12px; margin-top: 8px; color: #034078; font-weight: bold;">
+                                Uploading file to ESP32...</p>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -169,8 +214,14 @@
             if (loader) loader.style.display = show ? 'flex' : 'none';
         }
 
+        function showToast(msg) {
+            const toast = document.getElementById("toast");
+            toast.innerText = msg; toast.classList.add("show");
+            setTimeout(() => { toast.classList.remove("show"); }, 3000);
+        }
+
         // =========================================================
-        // 1. HANDLE CHANGE PASSWORD
+        // 1. CHANGE PASSWORD
         // =========================================================
         document.getElementById('changePassForm')?.addEventListener('submit', function (e) {
             e.preventDefault();
@@ -206,41 +257,96 @@
         });
 
         // =========================================================
-        // 2. HANDLE MASTER CARD
+        // 2. BACKUP & RESTORE LOGIC
         // =========================================================
-        function checkMasterStatus() {
-            fetch('/settings/master_status')
+
+        function downloadBackup() {
+            showToast("Generating Backup... Please wait.");
+            // Gửi trực tiếp trình duyệt đến link tải file. 
+            // Trình duyệt sẽ tự động show hộp thoại Save As.
+            window.location.href = '/api/backup';
+        }
+
+        function handleRestoreFile(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            // Kiểm tra đuôi file
+            if (!file.name.endsWith('.txt') && !file.name.endsWith('.jsonl')) {
+                alert("Invalid file format! Please select the Backup .txt file.");
+                event.target.value = '';
+                return;
+            }
+
+            // Cảnh báo người dùng
+            if (!confirm(`WARNING: This action will ERASE all current Members and Fingerprints in the device!\n\nAre you sure you want to restore from: ${file.name}?`)) {
+                event.target.value = '';
+                return;
+            }
+
+            // Hiện UI thanh công cụ
+            document.getElementById('restore-ui').style.display = 'block';
+            document.getElementById('restore-bar').style.width = '0%';
+            document.getElementById('restore-bar').innerText = '0%';
+            document.getElementById('restore-status').innerText = 'Uploading file to ESP32...';
+
+            // Upload file
+            fetch('/api/restore', {
+                method: 'POST',
+                body: file // Gửi trực tiếp binary/text của file
+            })
                 .then(res => res.json())
                 .then(data => {
-                    const st = document.getElementById('master-status');
-                    if (data.has_master) {
-                        st.innerText = "✅ Registered";
-                        st.style.color = "#28a745";
+                    if (data.status === 'success') {
+                        // Upload xong, ESP32 bắt đầu chạy giải nén -> Bắt đầu Polling %
+                        document.getElementById('restore-status').innerText = 'Restoring Flash Memory (Do not power off)...';
+                        startRestorePolling();
                     } else {
-                        st.innerText = "⚠️ NOT REGISTERED (Unsafe)";
-                        st.style.color = "#dc3545";
+                        alert("Upload Failed: " + data.message);
+                        document.getElementById('restore-ui').style.display = 'none';
                     }
+                })
+                .catch(err => {
+                    alert("Network error while uploading!");
+                    document.getElementById('restore-ui').style.display = 'none';
+                })
+                .finally(() => {
+                    event.target.value = ''; // Reset thẻ input
                 });
         }
-        window.addEventListener('load', checkMasterStatus);
 
-        document.getElementById('btn-enroll-master')?.addEventListener('click', function () {
-            if (confirm("Are you sure you want to enroll/overwrite the Master Card? Please hold the card ready!")) {
-                fetch('/settings/enroll_master', { method: 'POST' })
+        function startRestorePolling() {
+            let pollInterval = setInterval(() => {
+                fetch('/api/restore_status')
                     .then(res => res.json())
                     .then(data => {
-                        if (data.status === 'success') {
-                            alert("⏳ Device is waiting! Please look at the machine's screen and scan your card.");
-                            setTimeout(checkMasterStatus, 15000);
-                        } else {
-                            alert("❌ Device is busy!");
+                        // Cập nhật thanh Progress
+                        document.getElementById('restore-bar').style.width = data.progress + '%';
+                        document.getElementById('restore-bar').innerText = data.progress + '%';
+
+                        if (data.status === 2) { // Hoàn thành
+                            clearInterval(pollInterval);
+                            document.getElementById('restore-status').innerText = '✅ Restore Completed Successfully!';
+                            document.getElementById('restore-status').style.color = '#28a745';
+                            showToast("System Restored!");
+                            setTimeout(() => {
+                                window.location.href = "/index.html"; // Chuyển về trang Members xem kết quả
+                            }, 2000);
                         }
+                        else if (data.status === 3) { // Báo Lỗi
+                            clearInterval(pollInterval);
+                            document.getElementById('restore-status').innerText = '❌ Restore Failed! Check device logs.';
+                            document.getElementById('restore-status').style.color = '#dc3545';
+                        }
+                    })
+                    .catch(err => {
+                        console.log("Polling Error (ESP32 might be busy)... retrying.");
                     });
-            }
-        });
+            }, 1000); // Cứ 1 giây hỏi ESP32 một lần
+        }
 
         // =========================================================
-        // 3. HANDLE DEEP SLEEP
+        // 3. DEEP SLEEP
         // =========================================================
         document.getElementById('btn-deep-sleep')?.addEventListener('click', function () {
             if (confirm("Shut down device to Deep Sleep?")) {

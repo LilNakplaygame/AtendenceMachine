@@ -69,7 +69,8 @@ esp_err_t Sheet_Search(User_Sheet_Object_t *user)
         bool is_match = false;
         if (check_id && (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0))
             is_match = true;
-        else if (check_finger && (temp.finger_uid == user->finger_uid))
+        // 👇👇 CẬP NHẬT Ở ĐÂY: Quét trúng Ngón 1 HOẶC Ngón 2 đều tính là khớp
+        else if (check_finger && (temp.finger_uid == user->finger_uid || temp.finger_uid_2 == user->finger_uid))
             is_match = true;
         else if (check_card && (strncmp(temp.card_uid, user->card_uid, sizeof(temp.card_uid)) == 0))
             is_match = true;
@@ -79,7 +80,7 @@ esp_err_t Sheet_Search(User_Sheet_Object_t *user)
             temp.user_id[sizeof(temp.user_id) - 1] = '\0';
             temp.name[sizeof(temp.name) - 1] = '\0';
             temp.department[sizeof(temp.department) - 1] = '\0';
-            *user = temp;
+            *user = temp; // Trả về thông tin người dùng
             fclose(f);
             SDcard_Unlock();
             return ESP_OK;

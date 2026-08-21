@@ -446,3 +446,135 @@ esp_err_t cmd_wake_up(void)
     uart_flush_input(s_cfg.uart_port);
     return ESP_OK;
 }
+
+esp_err_t cmd_up_char(uint8_t buffer_id, uint8_t *out_data, uint16_t *out_len)
+{
+    if (out_data == NULL || out_len == NULL)
+        return ESP_ERR_INVALID_ARG;
+
+    // Gửi lệnh yêu cầu module xuất dữ liệu từ Buffer_ID ra UART
+    CHECK(send_packet(AS608_CMD_UP_CHAR, &buffer_id, 1));
+
+    uint8_t buf[16];
+    uint8_t code;
+    // Nhận gói tin phản hồi (ACK) đầu tiên
+    CHECK(receive_ack(buf, sizeof(buf), TIMEOUT_CMD_DEFAULT, &code));
+    if (code != AS608_OK)
+        return ESP_FAIL;
+
+    // Sau gói ACK, AS608 sẽ gửi các gói tin Dữ liệu (Data Packets)
+    // Mỗi gói tối đa 128 bytes. Packet ID: 0x02 (Data) hoặc 0x08 (End of Data)
+    uint16_t total_received = 0;
+    bool is_end_packet = false;
+    uint64_t start = esp_timer_get_time() / 1000;
+
+    while (!is_end_packet)
+    {
+        if ((esp_timer_get_time() / 1000) - start > 3000)
+            return ESP_ERR_TIMEOUT;
+
+        // Đọc Header 9 bytes của Data Packet
+        uint8_t header[9];
+        int len = uart_read_bytes(s_cfg.uart_port, header, 9, pdMS_TO_TICKS(100));
+        if (len < 9)
+            continue;
+
+        if (header[0] != 0xEF || header[1] != 0x01)
+            return ESP_ERR_INVALID_RESPONSE;
+
+        uint8_t packet_id = header[6];
+        uint16_t packet_len = ((uint16_t)header[7] << 8) | header[8];
+        uint16_t data_len = packet_len - 2; // Trừ 2 bytes checksum
+
+        if (packet_id == 0x08)
+            is_end_packet = true; // Gói cuối cùng
+        else if (packet_id != 0x02)
+            return ESP_ERR_INVALID_RESPONSE;
+
+        // Đọc phần dữ liệu (Payload + Checksum)
+        uint8_t payload[130];
+        len = uart_read_bytes(s_cfg.uart_port, payload, packet_len, pdMS_TO_TICKS(100));
+        if (len != packet_len)
+            return ESP_FAIL;
+
+        // Copy dữ liệu vào buffer đích
+        memcpy(&out_data[total_received], payload, data_len);
+        total_received += data_len;
+    }
+
+    *out_len = total_received;
+    return ESP_OK;
+}
+
+esp_err_t cmd_down_char(uint8_t buffer_id, const uint8_t *in_data, uint16_t len)
+{
+    if (in_data == NULL || len == 0)
+        return ESP_ERR_INVALID_ARG;
+
+    // 1. Gửi lệnh báo cho module chuẩn bị nhận dữ liệu
+    CHECK(send_packet(AS608_CMD_DOWN_CHAR, &buffer_id, 1));
+    uint8_t buf[16];
+    uint8_t code;
+    CHECK(receive_ack(buf, sizeof(buf), TIMEOUT_CMD_DEFAULT, &code));
+    if (code != AS608_OK)
+        return ESP_FAIL;
+
+    // 2. Cắt dữ liệu thành các gói nhỏ (Data packets), thường cấu hình AS608 là 128 bytes/gói
+    uint16_t offset = 0;
+    const uint16_t max_payload = 128;
+
+    if (s_pm_lock)
+        esp_pm_lock_acquire(s_pm_lock);
+
+    while (offset < len)
+    {
+        uint16_t chunk = (len - offset > max_payload) ? max_payload : (len - offset);
+        bool is_last = (offset + chunk >= len);
+
+        uint8_t pkt[150];
+        int idx = 0;
+
+        pkt[idx++] = (uint8_t)(AS608_HEADER >> 8);
+        pkt[idx++] = (uint8_t)(AS608_HEADER & 0xFF);
+        pkt[idx++] = (uint8_t)(AS608_DEVICE_ADDR >> 24);
+        pkt[idx++] = (uint8_t)(AS608_DEVICE_ADDR >> 16);
+        pkt[idx++] = (uint8_t)(AS608_DEVICE_ADDR >> 8);
+        pkt[idx++] = (uint8_t)(AS608_DEVICE_ADDR & 0xFF);
+
+        // Packet ID: 0x02 cho data thường, 0x08 cho gói cuối cùng
+        pkt[idx++] = is_last ? 0x08 : 0x02;
+
+        uint16_t pkt_len = chunk + 2; // Dữ liệu + 2 bytes Checksum
+        pkt[idx++] = (uint8_t)(pkt_len >> 8);
+        pkt[idx++] = (uint8_t)(pkt_len & 0xFF);
+
+        memcpy(&pkt[idx], &in_data[offset], chunk);
+        idx += chunk;
+
+        uint16_t sum = calc_checksum(pkt, 6, idx);
+        pkt[idx++] = (uint8_t)(sum >> 8);
+        pkt[idx++] = (uint8_t)(sum & 0xFF);
+
+        uart_write_bytes(s_cfg.uart_port, (const char *)pkt, idx);
+        offset += chunk;
+
+        // Cần delay nhỏ để chip AS608 ghi vào RAM
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    if (s_pm_lock)
+        esp_pm_lock_release(s_pm_lock);
+    return ESP_OK;
+}
+
+esp_err_t cmd_load_char(uint8_t buffer_id, uint16_t page_id)
+{
+    uint8_t data[3];
+    data[0] = buffer_id;
+    data[1] = (uint8_t)(page_id >> 8);
+    data[2] = (uint8_t)(page_id & 0xFF);
+    CHECK(send_packet(AS608_CMD_LOAD_CHAR, data, 3));
+
+    uint8_t buf[16];
+    return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
+}

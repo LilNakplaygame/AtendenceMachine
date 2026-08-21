@@ -333,16 +333,6 @@ static void drawPixel(int16_t x, int16_t y, uint16_t color)
     TFT_WriteData(data, sizeof(data));
 }
 
-/**
- * @brief Vẽ ảnh lên màn hình và bỏ qua màu nền chỉ định
- *
- * @param x_start        Tọa độ X bắt đầu vẽ
- * @param y_start        Tọa độ Y bắt đầu vẽ
- * @param w              Chiều rộng ảnh
- * @param h              Chiều cao ảnh
- * @param data           Mảng dữ liệu ảnh (pointer tới uint16_t)
- * @param background_color Giá trị màu cần xóa (ví dụ 0x0000 cho màu đen)
- */
 void TFT_DrawImageTransparent(int16_t x_start, int16_t y_start, int16_t w, int16_t h, const uint16_t *data, uint16_t background_color1, uint16_t background_color2)
 {
     for (int16_t y = 0; y < h; y++)
@@ -388,7 +378,7 @@ void TFT_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint
 void TFT_PrintCentered(uint16_t y, const char *text, FontDef font, uint16_t color, uint16_t bgcolor)
 {
     uint16_t text_width = strlen(text) * font.width;
-    uint16_t x = (text_width < 320) ? (320 - text_width) / 2 : 0;
+    uint16_t x = (text_width < TFT_WIDTH) ? (TFT_WIDTH - text_width) / 2 : 0;
     TFT_WriteString(x, y, text, font, color, bgcolor);
 }
 
@@ -490,16 +480,14 @@ esp_err_t TFT_ShowImageFromSD(IMAGE name)
     int index = 0;
     const char *path = image_path_array[name].image_path;
 
-    // 2. MỞ FILE
     FILE *f = fopen(path, "rb");
     if (!f)
     {
         ESP_LOGE(TAG, "Failed to open: %s", path);
-        SDcard_Unlock(); // QUAN TRỌNG: Phải unlock trước khi thoát
+        SDcard_Unlock();
         return ESP_FAIL;
     }
 
-    // Đọc chunk đầu tiên (Tiền xử lý)
     size_t z = fread(image[index], sizeof(uint8_t), CHUNK_SIZE, f);
     if (z == 0)
     {
@@ -508,21 +496,11 @@ esp_err_t TFT_ShowImageFromSD(IMAGE name)
         return ESP_FAIL;
     }
 
-    // 3. VÒNG LẶP ĐỌC VÀ VẼ (PING-PONG BUFFER)
     for (int i = 0; i < (TFT_HEIGHT / CHUNK_HEIGHT) - 1; i++)
     {
-        // Ra lệnh vẽ (Sử dụng DMA nên không block CPU nhiều)
         TFT_DrawImage_Queue(0, i * CHUNK_HEIGHT, CHUNK_WIDTH, CHUNK_HEIGHT, image[index]);
-
-        // Đổi buffer (Ping-pong)
         index = (index + 1) % 2;
-
-        // Đọc chunk tiếp theo từ SD Card TRONG KHI DMA ĐANG VẼ chunk trước
-        // Đây là chỗ tối ưu đa nhiệm: CPU đọc SD card, DMA đẩy dữ liệu ra màn hình
         z = fread(image[index], sizeof(uint8_t), CHUNK_SIZE, f);
-
-        // Đợi cho đến khi DMA vẽ xong chunk trước đó thì mới được lặp tiếp
-        // để đảm bảo không ghi đè vào buffer đang vẽ
         TFT_SPI_Wait_And_Cleanup();
 
         if (z < CHUNK_SIZE && i < (TFT_HEIGHT / CHUNK_HEIGHT) - 2)
@@ -556,21 +534,22 @@ void TFT_ShowEventMessage(char *message)
 
 void TFT_DrawLogo(int16_t y_start)
 {
-    TFT_DrawImageNoSwap(TFT_WIDTH - LOGO_WIDTH, y_start, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)uit);
-    TFT_DrawImageTransparent(TFT_WIDTH - LOGO_WIDTH, y_start + LOGO_HEIGHT, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)ceec, 0x0000, 0xFFFF);
+    // Logo UIT: Góc trên bên TRÁI
+    TFT_DrawImageNoSwap(0, y_start, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)uit);
+
+    // Logo CEEC: Góc trên bên PHẢI
+    TFT_DrawImageTransparent(TFT_WIDTH - LOGO_WIDTH, y_start, LOGO_WIDTH, LOGO_HEIGHT, (uint16_t *)ceec, 0x0000, 0xFFFF);
 }
 
-void TFT_DrawBattery(float v_battery)
+void TFT_DrawBattery(float v_battery, uint16_t bg_color)
 {
-    const uint16_t x = 2;
-    const uint16_t y = 2;
-    const uint16_t bat_w = 20;
-    const uint16_t bat_h = 7;
-    const uint16_t bg_color = TFT_WHITE;
+    // Góc dưới bên TRÁI màn hình
+    const uint16_t x = 5;
+    const uint16_t y = TFT_HEIGHT - 20; // y = 220
+    const uint16_t bat_w = 26;
+    const uint16_t bat_h = 12;
 
-    // Tính % pin (4.15V là đầy, 3.4V là cạn)
     float percentage = (v_battery - 3.4f) / (4.15f - 3.4f);
-
     if (percentage > 1.0f)
         percentage = 1.0f;
     if (percentage < 0.0f)
@@ -578,41 +557,53 @@ void TFT_DrawBattery(float v_battery)
 
     uint16_t bar_color = TFT_GREEN;
     if (percentage <= 0.15f)
-    {
         bar_color = TFT_RED;
-    }
     else if (percentage <= 0.40f)
-    {
         bar_color = TFT_ORANGE;
-    }
 
-    uint16_t filled_w = (uint16_t)(percentage * bat_w);
-    uint16_t empty_w = bat_w - filled_w;
+    // Xóa nền khu vực vẽ pin
+    TFT_FillRectangle(x, TFT_HEIGHT - 25, 35, 25, bg_color);
 
+    // Vẽ khung pin (Border trắng)
+    TFT_FillRectangle(x, y, bat_w, bat_h, TFT_WHITE);
+    // Cắt khoảng trống bên trong khung
+    TFT_FillRectangle(x + 1, y + 1, bat_w - 2, bat_h - 2, bg_color);
+
+    // Vẽ thanh pin tương ứng % dung lượng
+    uint16_t filled_w = (uint16_t)(percentage * (bat_w - 4));
     if (filled_w > 0)
     {
-        TFT_FillRectangle(x, y, filled_w, bat_h, bar_color);
+        TFT_FillRectangle(x + 2, y + 2, filled_w, bat_h - 4, bar_color);
     }
 
-    if (empty_w > 0)
-    {
-        TFT_FillRectangle(x + filled_w, y, empty_w, bat_h, bg_color);
-    }
-
-    // Vẽ cái núm pin (Cực dương)
-    uint16_t tip_w = 2;
-    uint16_t tip_h = 4;
+    // Vẽ núm pin (Cực dương)
+    uint16_t tip_w = 3;
+    uint16_t tip_h = 6;
     uint16_t tip_x = x + bat_w;
     uint16_t tip_y = y + (bat_h - tip_h) / 2;
+    TFT_FillRectangle(tip_x, tip_y, tip_w, tip_h, TFT_WHITE);
+}
 
-    if (percentage > 0.95f)
+void TFT_DrawWiFi(bool is_connected, uint16_t bg_color)
+{
+    // Góc dưới bên PHẢI màn hình
+    const uint16_t base_x = TFT_WIDTH - 25; // 320 - 25 = 295
+    const uint16_t base_y = TFT_HEIGHT - 6; // 240 - 6 = 234
+
+    // Xóa nền khu vực WiFi
+    TFT_FillRectangle(base_x, TFT_HEIGHT - 25, 25, 25, bg_color);
+
+    if (!is_connected)
     {
-        TFT_FillRectangle(tip_x, tip_y, tip_w, tip_h, bar_color);
+        // Vẽ chữ X đỏ nếu mất kết nối
+        TFT_WriteString(base_x + 5, TFT_HEIGHT - 22, "X", Font_11x18, TFT_RED, bg_color);
+        return;
     }
-    else
-    {
-        TFT_FillRectangle(tip_x, tip_y, tip_w, tip_h, bg_color);
-    }
+
+    // Vẽ 3 cột sóng tín hiệu
+    TFT_FillRectangle(base_x, base_y - 4, 4, 4, TFT_GREEN);
+    TFT_FillRectangle(base_x + 7, base_y - 8, 4, 8, TFT_GREEN);
+    TFT_FillRectangle(base_x + 14, base_y - 12, 4, 12, TFT_GREEN);
 }
 
 static void *GIF_OpenFile(const char *fname, int32_t *pSize)
@@ -655,9 +646,7 @@ static int32_t GIF_SeekFile(GIFFILE *pFile, int32_t iPosition)
 {
     FILE *f = (FILE *)pFile->fHandle;
     fseek(f, iPosition, SEEK_SET);
-
     pFile->iPos = iPosition;
-
     return iPosition;
 }
 
@@ -678,8 +667,6 @@ static void GIF_DrawCallback(GIFDRAW *pDraw)
 
     if (pDraw->ucHasTransparency)
     {
-        // Nếu có ảnh trong suốt, chặn lại đợi DMA vẽ xong chunk trước đó
-        // để không làm rốiSPI  Queue do hàm vẽ này dùng lệnh Blocking
         if (is_transmitting)
         {
             TFT_SPI_Wait_And_Cleanup();
@@ -752,9 +739,7 @@ static void GIF_DrawCallback(GIFDRAW *pDraw)
 
 esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path, int num_loops)
 {
-    // 1. Reset cờ dừng ngay từ đầu
     bStopGIF = false;
-
     gif.begin(GIF_PALETTE_RGB565_LE);
 
     if (!gif.open(file_path, GIF_OpenFile, GIF_CloseFile, GIF_ReadFile, GIF_SeekFile, GIF_DrawCallback))
@@ -772,7 +757,7 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path, int num_loops)
     ESP_LOGI(TAG, "GIF Mapped thành công: %dx%d", gif.getCanvasWidth(), gif.getCanvasHeight());
 
     int iDelay = 0;
-    int loops_played = 0; // Thêm bộ đếm số vòng đã lặp
+    int loops_played = 0;
 
     while (1)
     {
@@ -795,18 +780,17 @@ esp_err_t TFT_ShowGIFFromSPIFFS(const char *file_path, int num_loops)
             ESP_LOGE(TAG, "Lỗi giải mã: %d", gif.getLastError());
             break;
         }
-        if (rc == 0) // Hết 1 vòng của ảnh GIF
+        if (rc == 0)
         {
             loops_played++;
             if (num_loops > 0 && loops_played >= num_loops)
             {
-                break; // Đã chạy đủ số vòng (ví dụ 3 vòng) -> Thoát tự động
+                break;
             }
-            gif.reset(); // Nếu chưa đủ, quay lại frame đầu tiên
+            gif.reset();
             continue;
         }
 
-        // Đợi theo delay của chính frame GIF đó
         vTaskDelay(pdMS_TO_TICKS(iDelay > 0 ? iDelay : 50));
     }
 

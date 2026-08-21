@@ -18,10 +18,10 @@ extern "C"
  * 1. HARDWARE CONFIGURATION (SỬA TRỰC TIẾP TẠI ĐÂY)
  * ========================================================================= */
 #define AS608_UART_PORT UART_NUM_1
-#define AS608_PIN_TX 17        // Chân TX của ESP nối RX của AS608
-#define AS608_PIN_RX 16        // Chân RX của ESP nối TX của AS608
-#define AS608_PIN_IRQ 5        // Chân WAK/Touch
-#define AS608_BAUD_RATE 115200 // Mặc định module R307 là 57600 (hoặc 115200 nếu đã set)
+#define AS608_PIN_TX 17       // Chân TX của ESP nối RX của AS608
+#define AS608_PIN_RX 16       // Chân RX của ESP nối TX của AS608
+#define AS608_PIN_IRQ 5       // Chân WAK/Touch
+#define AS608_BAUD_RATE 57600 // Mặc định module R307 là 57600 (hoặc 115200 nếu đã set)
 #define AS608_DEVICE_ADDR 0xFFFFFFFF
 
 /* =========================================================================
@@ -45,7 +45,7 @@ extern "C"
 #define AS608_CMD_SEARCH 0x04
 #define AS608_CMD_REG_MODEL 0x05
 #define AS608_CMD_STORE 0x06
-#define AS608_CMD_LOAD 0x07
+#define AS608_CMD_LOAD_CHAR 0x07
 #define AS608_CMD_UP_CHAR 0x08
 #define AS608_CMD_DOWN_CHAR 0x09
 #define AS608_CMD_UP_IMAGE 0x0A

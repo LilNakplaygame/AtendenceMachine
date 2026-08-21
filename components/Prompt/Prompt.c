@@ -1,106 +1,75 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <unistd.h>
-#include <ctype.h>
 #include "esp_log.h"
+#include "http_client.h"
 #include "Prompt.h"
-#include "download_manager.h"
 
-static const char *TAG = "PROMPT";
+// THAY ĐỊA CHỈ IP NÀY THÀNH IPv4 CỦA MÁY TÍNH BẠN (Lấy từ lệnh ipconfig)
+#define PC_SERVER_URL "http://10.90.128.37:8000"
 
-#define TTS_API_BASE_URL "http://api.voicerss.org/?key=6916184d02d94417a696e1af6fed86e4&hl=vi-vn&c=WAV&f=16khz_16bit_mono&src="
-/*
- * TỐI ƯU HÓA: Đưa toàn bộ file vào thư mục /sdcard/audio/
- */
-static const audio_prompt_t english_prompts[] = {
-    // --- 1. HOẠT ĐỘNG CHẤM CÔNG HÀNG NGÀY ---
-    {.path = "/sdcard/audio/AC.WAV", .spoken_text = "Access granted"},
-    {.path = "/sdcard/audio/DN.WAV", .spoken_text = "Access denied. Please try again"},
+static const prompt_format_t system_prompts[] = {
+    // KHỚP 100% VỚI 18 FILE TRONG MÁY TÍNH CỦA BẠN
+    {.prompt_text = PC_SERVER_URL "/chk_duplicate.wav", .path = "/sdcard/audio/chk_duplicate.wav"},
+    {.prompt_text = PC_SERVER_URL "/chk_fail.wav", .path = "/sdcard/audio/chk_fail.wav"},
+    {.prompt_text = PC_SERVER_URL "/chk_success.wav", .path = "/sdcard/audio/chk_success.wav"},
 
-    // --- 2. QUÁ TRÌNH ĐĂNG KÝ VÂN TAY / THẺ ---
-    {.path = "/sdcard/audio/DK.WAV", .spoken_text = "Enrollment started"},
-    {.path = "/sdcard/audio/F_1.WAV", .spoken_text = "Please place your finger on the device"},
-    {.path = "/sdcard/audio/F_OUT.WAV", .spoken_text = "Please remove your finger"},
-    {.path = "/sdcard/audio/F_2.WAV", .spoken_text = "Place finger again to confirm"},
-    {.path = "/sdcard/audio/CARD.WAV", .spoken_text = "Please scan your card"},
-    {.path = "/sdcard/audio/PROCESS.WAV", .spoken_text = "Processing"},
-    {.path = "/sdcard/audio/SUCCESS.WAV", .spoken_text = "Enrollment successful"},
-    {.path = "/sdcard/audio/FAIL.WAV", .spoken_text = "Enrollment failed"}};
+    {.prompt_text = PC_SERVER_URL "/enr_card_swipe.wav", .path = "/sdcard/audio/enr_card_swipe.wav"},
+    {.prompt_text = PC_SERVER_URL "/enr_exit.wav", .path = "/sdcard/audio/enr_exit.wav"},
+    {.prompt_text = PC_SERVER_URL "/enr_fail.wav", .path = "/sdcard/audio/enr_fail.wav"},
+    {.prompt_text = PC_SERVER_URL "/enr_finger_again.wav", .path = "/sdcard/audio/enr_finger_again.wav"},
+    {.prompt_text = PC_SERVER_URL "/enr_finger_put.wav", .path = "/sdcard/audio/enr_finger_put.wav"},
+    {.prompt_text = PC_SERVER_URL "/enr_finger_take.wav", .path = "/sdcard/audio/enr_finger_take.wav"},
+    {.prompt_text = PC_SERVER_URL "/enr_processing.wav", .path = "/sdcard/audio/enr_processing.wav"},
+    {.prompt_text = PC_SERVER_URL "/enr_start.wav", .path = "/sdcard/audio/enr_start.wav"},
+    {.prompt_text = PC_SERVER_URL "/enr_success.wav", .path = "/sdcard/audio/enr_success.wav"},
+    {.prompt_text = PC_SERVER_URL "/enr_timeout.wav", .path = "/sdcard/audio/enr_timeout.wav"},
 
-#define NUM_PROMPTS (sizeof(english_prompts) / sizeof(english_prompts[0]))
+    {.prompt_text = PC_SERVER_URL "/net_wifi_fail.wav", .path = "/sdcard/audio/net_wifi_fail.wav"},
+    {.prompt_text = PC_SERVER_URL "/net_wifi_success.wav", .path = "/sdcard/audio/net_wifi_success.wav"},
 
-static void url_encode(const char *src, char *dest, size_t max_len)
+    {.prompt_text = PC_SERVER_URL "/sys_bat_low.wav", .path = "/sdcard/audio/sys_bat_low.wav"},
+    {.prompt_text = PC_SERVER_URL "/sys_ready.wav", .path = "/sdcard/audio/sys_ready.wav"},
+    {.prompt_text = PC_SERVER_URL "/sys_sd_error.wav", .path = "/sdcard/audio/sys_sd_error.wav"}};
+
+#define NUM_PROMPTS (sizeof(system_prompts) / sizeof(system_prompts[0]))
+
+esp_err_t prompt_content(void)
 {
-    size_t d = 0;
-    for (size_t i = 0; src[i] && d < max_len - 4; i++)
-    {
-        if (isalnum((unsigned char)src[i]) || src[i] == '-' || src[i] == '_' || src[i] == '.' || src[i] == '~')
-        {
-            dest[d++] = src[i];
-        }
-        else if (src[i] == ' ')
-        {
-            dest[d++] = '%';
-            dest[d++] = '2';
-            dest[d++] = '0';
-        }
-    }
-    dest[d] = '\0';
-}
-
-esp_err_t save_audio_content(const char *text, const char *file_path)
-{
-    if (text == NULL || file_path == NULL)
-        return ESP_ERR_INVALID_ARG;
-    char encoded_text[128];
-    url_encode(text, encoded_text, sizeof(encoded_text));
-    char full_api_url[384];
-    snprintf(full_api_url, sizeof(full_api_url), "%s%s", TTS_API_BASE_URL, encoded_text);
-    return dl_manager_secure_download(full_api_url, file_path);
-}
-
-esp_err_t init_and_download_english_prompts(bool force_overwrite)
-{
-    esp_err_t final_ret = ESP_OK;
     struct stat st;
 
-    // TỰ ĐỘNG TẠO THƯ MỤC AUDIO NẾU CHƯA CÓ
+    // Tự động tạo folder nếu chưa có
     if (stat("/sdcard/audio", &st) == -1)
     {
         mkdir("/sdcard/audio", 0777);
-        ESP_LOGI(TAG, "Đã tạo thư mục mới: /sdcard/audio");
     }
 
-    ESP_LOGI(TAG, "=== STARTING TTS AUDIO SYNCHRONIZATION ===");
+    ESP_LOGI("PROMPT", "=== BẮT ĐẦU ĐỒNG BỘ TỪ MÁY TÍNH ===");
 
-    for (size_t i = 0; i < NUM_PROMPTS; i++)
+    for (int i = 0; i < NUM_PROMPTS; i++)
     {
-        bool file_exists = (stat(english_prompts[i].path, &st) == 0);
-
-        if (file_exists)
+        // Nếu thẻ SD đã có file rồi thì bỏ qua để tiết kiệm thời gian
+        if (stat(system_prompts[i].path, &st) == 0)
         {
-            if (!force_overwrite)
-            {
-                ESP_LOGI(TAG, "File đã có sẵn trong thư mục audio, bỏ qua: %s", english_prompts[i].path);
-                continue;
-            }
-            else
-            {
-                unlink(english_prompts[i].path);
-            }
+            ESP_LOGI("PROMPT", "✔ Đã có sẵn file: %s", system_prompts[i].path);
+            continue;
         }
 
-        ESP_LOGI(TAG, "Đang tải vào: %s", english_prompts[i].path);
-        esp_err_t err = save_audio_content(english_prompts[i].spoken_text, english_prompts[i].path);
+        ESP_LOGI("PROMPT", "⬇ Đang tải: %s", system_prompts[i].prompt_text);
+
+        // Gọi hàm tải file
+        esp_err_t err = http_client_secure_download(system_prompts[i].prompt_text, system_prompts[i].path);
 
         if (err != ESP_OK)
         {
-            ESP_LOGE(TAG, "LỖI: Không thể tải %s", english_prompts[i].path);
-            final_ret = ESP_FAIL;
+            ESP_LOGE("PROMPT", "❌ Lỗi khi tải file: %s", system_prompts[i].path);
+        }
+        else
+        {
+            ESP_LOGI("PROMPT", "✅ Tải thành công!");
         }
     }
 
-    ESP_LOGI(TAG, "=== TTS AUDIO SYNCHRONIZATION FINISHED ===");
-    return final_ret;
+    ESP_LOGI("PROMPT", "=== HOÀN TẤT ĐỒNG BỘ ÂM THANH ===");
+    return ESP_OK;
 }

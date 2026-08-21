@@ -27,8 +27,10 @@ idf_component_register(
         "web_server/members.html"
         "web_server/settings.html"
         "web_server/style.css"
-        "web_server/favicon.ico"
         "web_server/debug.html"
         "web_server/common.js"
         "web_server/login.html"
+        
+    EMBED_FILES
+        "web_server/favicon.ico"
 )

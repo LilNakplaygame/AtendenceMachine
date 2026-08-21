@@ -61,8 +61,15 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
         io_handle->IRQQueue = xQueueCreate(1, sizeof(gpio_num_t));
 
         // install IRQ handler
-        // gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+        esp_err_t isr_err = gpio_install_isr_service(0);
+        if (isr_err != ESP_OK && isr_err != ESP_ERR_INVALID_STATE)
+        {
+            ESP_LOGE(TAG, "Loi cai dat ISR Service: %s", esp_err_to_name(isr_err));
+        }
+
+        // Thêm chân IRQ của PN532 vào dịch vụ Ngắt
         gpio_isr_handler_add(io_handle->irq, pn532_irq_handler, (void *)io_handle);
+        ESP_LOGD(TAG, "pn532_init(): using IRQ line with ISR.");
         ESP_LOGD(TAG, "pn532_init(): using IRQ line with ISR.");
     }
 #else
@@ -192,9 +199,9 @@ void pn532_reset(pn532_io_handle_t io_handle)
         return;
 
     gpio_set_level(io_handle->reset, 0);
-    vTaskDelay(pdMS_TO_TICKS(400));
+    vTaskDelay(pdMS_TO_TICKS(1000));
     gpio_set_level(io_handle->reset, 1);
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(500));
 
     io_handle->isSAMConfigDone = false;
 }

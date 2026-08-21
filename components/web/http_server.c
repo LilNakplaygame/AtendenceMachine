@@ -33,6 +33,7 @@ httpd_handle_t s_server = NULL;
 extern int app_get_boot_count();
 extern const char *app_get_last_crash_reason();
 extern const char *app_get_last_step();
+extern void app_trigger_web_close(void);
 
 volatile bool s_is_debugging = false;
 
@@ -277,6 +278,9 @@ static esp_err_t index_html_handler(httpd_req_t *req)
 
 static esp_err_t api_login_handler(httpd_req_t *req)
 {
+    // BẤT CỨ AI CỐ GẮNG ĐĂNG NHẬP CŨNG ĐƯỢC RESET TIMER 5 PHÚT
+    web_portal_kick();
+
     char buf[128];
     int ret, remaining = req->content_len;
 
@@ -293,7 +297,6 @@ static esp_err_t api_login_handler(httpd_req_t *req)
     buf[ret] = '\0';
 
     char password[128] = {0};
-    // form_get_value là hàm có sẵn trong file của bạn
     if (form_get_value(buf, "password", password, sizeof(password)))
     {
         return web_auth_handle_login(req, password);
@@ -304,10 +307,17 @@ static esp_err_t api_login_handler(httpd_req_t *req)
 
 static esp_err_t api_logout_handler(httpd_req_t *req)
 {
-
+    // Xóa cookie của trình duyệt
     httpd_resp_set_hdr(req, "Set-Cookie", "session=; Path=/; Max-Age=0; HttpOnly");
     httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, "{\"status\":\"success\"}");
+    httpd_resp_sendstr(req, "{\"status\":\"success\"}");
+
+    // KHI NGƯỜI DÙNG BẤM LOGOUT HOẶC ĐỂ TREO MÁY BỊ FRONTEND AUTO-LOGOUT
+    // -> Ép ESP32 đóng luôn Web Server, màn hình quay về chế độ chấm công ngay lập tức!
+    ESP_LOGI(TAG, "Nhan yeu cau Logout. Dong he thong Web!");
+    app_trigger_web_close();
+
+    return ESP_OK;
 }
 
 static esp_err_t css_handler(httpd_req_t *req)
@@ -542,7 +552,8 @@ static esp_err_t members_add_handler(httpd_req_t *req)
     // =================================================================
 
     // 6. Gán giá trị mặc định cho Vân tay và Thẻ RFID
-    new_user.finger_uid = 0xFFFF; // 0xFFFF thường mang ý nghĩa là chưa đăng ký vân tay
+    new_user.finger_uid = 0xFFFF;
+    new_user.finger_uid_2 = 0xFFFF; // <--- THÊM DÒNG NÀY
     memset(new_user.card_uid, 0, sizeof(new_user.card_uid));
 
     esp_err_t err = Sheet_Enroll(&new_user);
@@ -604,14 +615,13 @@ static esp_err_t members_list_handler(httpd_req_t *req)
             localtime_r(&bday_time, &bd);
 
             int len = snprintf(chunk_buf, sizeof(chunk_buf),
-                               "%s{\"id\":\"%s\",\"name\":\"%s\",\"department\":\"%s\",\"dob\":\"%04d-%02d-%02d\",\"gender\":\"%s\",\"finger_uid\":%u,\"card_uid\":\"%s\",\"is_active\":%s}",
+                               "%s{\"id\":\"%s\",\"name\":\"%s\",\"department\":\"%s\",\"dob\":\"%04d-%02d-%02d\",\"gender\":\"%s\",\"finger_uid\":%u,\"finger_uid_2\":%u,\"card_uid\":\"%s\",\"is_active\":%s}",
                                is_first ? "" : ",",
-                               user_chunk[i].user_id,
-                               user_chunk[i].name,
-                               user_chunk[i].department,
+                               user_chunk[i].user_id, user_chunk[i].name, user_chunk[i].department,
                                bd.tm_year + 1900, bd.tm_mon + 1, bd.tm_mday,
                                user_chunk[i].is_male ? "Male" : "Female",
                                user_chunk[i].finger_uid,
+                               user_chunk[i].finger_uid_2, // <--- THÊM BIẾN NÀY
                                user_chunk[i].card_uid,
                                user_chunk[i].is_active ? "true" : "false");
 
@@ -729,16 +739,17 @@ static esp_err_t members_edit_handler(httpd_req_t *req)
         user_info.is_active = true;
     }
 
-    bool req_clear_finger = false;
-    bool req_clear_card = false;
-    if ((item = cJSON_GetObjectItem(root, "clear_finger")) && cJSON_IsTrue(item))
-        req_clear_finger = true;
+    bool req_clear_f1 = false, req_clear_f2 = false, req_clear_card = false;
+
+    if ((item = cJSON_GetObjectItem(root, "clear_finger1")) && cJSON_IsTrue(item))
+        req_clear_f1 = true;
+    if ((item = cJSON_GetObjectItem(root, "clear_finger2")) && cJSON_IsTrue(item))
+        req_clear_f2 = true;
     if ((item = cJSON_GetObjectItem(root, "clear_card")) && cJSON_IsTrue(item))
         req_clear_card = true;
 
     cJSON_Delete(root);
-
-    esp_err_t err = app_user_edit(&user_info, req_clear_finger, req_clear_card);
+    esp_err_t err = app_user_edit(&user_info, req_clear_f1, req_clear_f2, req_clear_card);
 
     if (err == ESP_OK)
     {
@@ -1014,7 +1025,7 @@ static esp_err_t ping_handler(httpd_req_t *req)
 
 static esp_err_t debug_get_handler(httpd_req_t *req)
 {
-    // Bật NVS ngay khi có người vào trang Debug (Phòng ngừa Crash ESP32)
+    // Bật NVS ngay khi có người vào trang Debug
     nvs_handle_t my_handle;
     if (nvs_open("storage", NVS_READWRITE, &my_handle) == ESP_OK)
     {
@@ -1022,6 +1033,11 @@ static esp_err_t debug_get_handler(httpd_req_t *req)
         nvs_commit(my_handle);
         nvs_close(my_handle);
     }
+
+    // THÊM 3 DÒNG NÀY ĐỂ XÓA CACHE TRÌNH DUYỆT
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    httpd_resp_set_hdr(req, "Pragma", "no-cache");
+    httpd_resp_set_hdr(req, "Expires", "0");
 
     const size_t debug_html_size = (debug_html_end - debug_html_start);
     httpd_resp_set_type(req, "text/html");
@@ -1290,6 +1306,91 @@ esp_err_t sysinfo_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+static esp_err_t backup_download_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+
+    char filename[64];
+    char disposition_str[128];
+    time_t now;
+    struct tm timeinfo;
+
+    time(&now);
+    localtime_r(&now, &timeinfo);
+
+    if (timeinfo.tm_year > 120)
+    {
+        snprintf(filename, sizeof(filename), "Attendance_Backup_%02d-%02d-%04d_%02dh%02d.txt",
+                 timeinfo.tm_mday, timeinfo.tm_mon + 1, timeinfo.tm_year + 1900,
+                 timeinfo.tm_hour, timeinfo.tm_min);
+    }
+    else
+    {
+        snprintf(filename, sizeof(filename), "Attendance_Backup_Data.txt");
+    }
+
+    snprintf(disposition_str, sizeof(disposition_str), "attachment; filename=\"%s\"", filename);
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Content-Disposition", disposition_str);
+
+    return app_backup_export_stream(req);
+}
+
+static esp_err_t backup_upload_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+
+    int status, prog;
+    app_get_restore_status(&status, &prog);
+    if (status == 1)
+        return send_json_status(req, false, "He thong dang ban Restore");
+
+    FILE *f = fopen("/sdcard/restore.tmp", "w");
+    if (!f)
+        return send_json_status(req, false, "Loi the SD");
+
+    char buf[1024];
+    int remaining = req->content_len;
+    while (remaining > 0)
+    {
+        int ret = httpd_req_recv(req, buf, MIN(remaining, sizeof(buf)));
+        if (ret <= 0)
+        {
+            fclose(f);
+            return ESP_FAIL;
+        }
+        fwrite(buf, 1, ret, f);
+        remaining -= ret;
+    }
+    fclose(f);
+
+    // GỌI XUỐNG APP.C ĐỂ CHẠY TASK
+    if (app_trigger_restore() == ESP_OK)
+    {
+        return send_json_status(req, true, "File uploaded, starting restore...");
+    }
+    else
+    {
+        return send_json_status(req, false, "Loi khoi dong Task Restore");
+    }
+}
+
+static esp_err_t restore_status_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+
+    int status, progress;
+    app_get_restore_status(&status, &progress); // Lấy data từ App.c
+
+    char resp[128];
+    snprintf(resp, sizeof(resp), "{\"status\":%d, \"progress\":%d}", status, progress);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, resp);
+}
+
 esp_err_t start_webserver(void)
 {
     if (s_server)
@@ -1299,7 +1400,7 @@ esp_err_t start_webserver(void)
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 40;
-    config.max_open_sockets = 3;
+    config.max_open_sockets = 7;
     config.stack_size = 8192;
     config.lru_purge_enable = true;
 
@@ -1337,14 +1438,17 @@ esp_err_t start_webserver(void)
         {"/debug/update", HTTP_POST, ota_update_handler, NULL},
         {"/enroll_status", HTTP_GET, enroll_status_handler, NULL},
         {"/ping", HTTP_GET, ping_handler, NULL},
-        {"/debug", HTTP_GET, debug_get_handler, NULL},
+        {"/debug", HTTP_GET, debug_get_handler, NULL, true},
         {"/ws", HTTP_GET, ws_handler, NULL, true},
         {"/debug/reboot", HTTP_POST, reboot_post_handler, NULL},
         {"/debug/sysinfo", HTTP_GET, sysinfo_get_handler, NULL},
         {"/common.js", HTTP_GET, common_js_get_handler, NULL},
         {"/logs_data", HTTP_GET, members_logs_list_handler, NULL},
         {"/logs_view", HTTP_GET, members_logs_view_handler, NULL},
-        {"/download_logs", HTTP_GET, members_logs_download_handler, NULL}};
+        {"/download_logs", HTTP_GET, members_logs_download_handler, NULL},
+        {"/api/backup", HTTP_GET, backup_download_handler, NULL},
+        {"/api/restore", HTTP_POST, backup_upload_handler, NULL},
+        {"/api/restore_status", HTTP_GET, restore_status_handler, NULL}};
 
     int num_uris = sizeof(uris) / sizeof(uris[0]);
     for (int i = 0; i < num_uris; i++)
