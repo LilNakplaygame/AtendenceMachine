@@ -30,6 +30,9 @@ extern "C"
     void as608_service_resume(void);
     esp_err_t as608_service_sleep(void);
     esp_err_t as608_service_wake(void);
+    esp_err_t as608_service_extract_template(uint8_t buffer_id, uint8_t *template_data, uint16_t *len);
+    esp_err_t as608_service_load_template(uint8_t buffer_id, const uint8_t *template_data, uint16_t len);
+    esp_err_t as608_service_load_from_flash(uint8_t buffer_id, uint16_t finger_id);
 
 #ifdef __cplusplus
 }

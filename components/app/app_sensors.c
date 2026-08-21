@@ -70,7 +70,6 @@ static void task_rfid(void *arg)
             nfc_service_wake();
             is_sleeping = false;
             last_activity_time = xTaskGetTickCount(); // Reset lại thời gian rảnh
-            ESP_LOGI(TAG, "RFID Thức dậy!");
         }
 
         esp_err_t ret = nfc_service_check_card(&tag, 1000);

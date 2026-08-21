@@ -43,15 +43,16 @@ typedef struct
 
 typedef struct __attribute__((packed))
 {
-    int64_t birthday;
-    uint16_t finger_uid;
-    bool is_male;
+    int64_t birthday;      // 8 bytes
+    uint16_t finger_uid;   // 2 bytes (Ngón chính)
+    uint16_t finger_uid_2; // 2 bytes (Ngón phụ) <--- ĐÃ THÊM
+    bool is_male;          // 1 byte
 
-    char user_id[16];
-    char card_uid[16];
-    char department[16];
-    char name[64];
-    bool is_active;
+    char user_id[16];    // 16 bytes
+    char card_uid[16];   // 16 bytes (Chuẩn cho Mifare 1K)
+    char department[32]; // 32 bytes (Tăng lên để ghi có dấu tiếng Việt không bị Crash)
+    char name[64];       // 64 bytes
+    bool is_active;      // 1 byte
 } User_Sheet_Object_t;
 
 typedef struct

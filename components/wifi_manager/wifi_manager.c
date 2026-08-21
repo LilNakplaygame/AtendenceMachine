@@ -14,8 +14,7 @@
 #include "cJSON.h"
 #include "app_mdns.h"
 #include "app_ui.h"
-#include "web_portal.h"
-#include "lwip/inet.h" // Thêm cho IP cấu hình mạng
+#include "lwip/inet.h"
 
 #define DEBUG_WIFI_MANAGER 1
 static const char *TAG = "WIFI_MGR";
@@ -32,7 +31,7 @@ static const char *TAG = "WIFI_MGR";
 
 #define DEFAULT_STA_SSID "câm"
 #define DEFAULT_STA_PASS "24042006"
-#define DEFAULT_AP_SSID "ATTENDENCE MACHINE"
+#define DEFAULT_AP_SSID "ATTENDANCE MACHINE"
 #define DEFAULT_AP_PASS ""
 #define MAX_RETRY 4
 
@@ -45,6 +44,7 @@ typedef enum
     WIFI_SCAN_RUNNING,
     WIFI_SCAN_DONE
 } wifi_scan_status_t;
+
 typedef enum
 {
     WIFI_CONN_IDLE,
@@ -52,7 +52,6 @@ typedef enum
     WIFI_CONN_SWITCHING
 } wifi_conn_status_t;
 
-// SỬA LỖI: Struct để quản lý Ping một cách an toàn
 typedef struct
 {
     SemaphoreHandle_t sync_sem;
@@ -87,7 +86,7 @@ static void test_on_ping_timeout(esp_ping_handle_t hdl, void *args)
 static void test_on_ping_end(esp_ping_handle_t hdl, void *args)
 {
     ping_context_t *ctx = (ping_context_t *)args;
-    xSemaphoreGive(ctx->sync_sem); // Báo hiệu Ping đã chạy xong, nhả khóa an toàn
+    xSemaphoreGive(ctx->sync_sem);
 }
 
 static void wifi_watchdog_task(void *pvParameters)
@@ -119,6 +118,25 @@ static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED)
     {
         xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+        app_ui_send_event(UI_EVT_WIFI_STATE_CHANGED, NULL, NULL, "0");
+
+        xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
+        int web_users = s_wifi_user_count;
+        xSemaphoreGive(s_wifi_mutex);
+
+        if (web_users > 0)
+        {
+            WIFI_LOGW("Web đang chạy nhưng mất Wi-Fi! Bật SoftAP khẩn cấp.");
+            esp_wifi_set_mode(WIFI_MODE_APSTA);
+
+            // CHỈ GỬI LỆNH WEB_ON NẾU KHÔNG PHẢI ĐANG TRONG QUÁ TRÌNH CHUYỂN MẠNG
+            // Để chừa chỗ cho màn hình "FAILED" hoặc "CONNECTING" được hiển thị
+            if (s_conn_status != WIFI_CONN_SWITCHING)
+            {
+                app_ui_send_event(UI_EVT_WEB_ON, NULL, NULL, "192.168.4.1");
+            }
+        }
+
         if (s_conn_status == WIFI_CONN_SWITCHING)
         {
             if (s_retry_num < MAX_RETRY)
@@ -128,11 +146,14 @@ static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_
             }
             else
             {
-                s_conn_status = WIFI_CONN_IDLE;
+                // Hết số lần thử -> Đổi mạng thất bại
                 esp_wifi_set_config(WIFI_IF_STA, &s_old_wifi_config);
                 s_retry_num = 0;
                 esp_wifi_connect();
-                app_ui_send_event(UI_EVT_WIFI_FAILED, NULL, NULL, (char *)s_old_wifi_config.sta.ssid);
+                app_ui_send_event(UI_EVT_WIFI_FAILED, NULL, NULL, (char *)s_temp_wifi_config.sta.ssid);
+
+                // Báo hiệu cho task bên kia biết là đã FAILED
+                xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
             }
         }
         else
@@ -160,16 +181,24 @@ static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_
         s_retry_num = 0;
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
 
-        if (s_conn_status == WIFI_CONN_SWITCHING)
-        {
-            esp_wifi_set_config(WIFI_IF_STA, &s_temp_wifi_config);
-            s_conn_status = WIFI_CONN_IDLE;
-        }
+        app_ui_send_event(UI_EVT_WIFI_STATE_CHANGED, NULL, NULL, "1");
 
         char ip_str[32];
         snprintf(ip_str, sizeof(ip_str), "%d.%d.%d.%d", IP2STR(&event->ip_info.ip));
         app_ui_send_event(UI_EVT_WIFI_CONNECTED, NULL, NULL, ip_str);
-        web_portal_close();
+
+        // Tắt SoftAP ngay lập tức để tiết kiệm pin
+        esp_wifi_set_mode(WIFI_MODE_STA);
+
+        xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
+        int web_users = s_wifi_user_count;
+        xSemaphoreGive(s_wifi_mutex);
+
+        // NẾU KHÔNG PHẢI ĐANG TRONG QUÁ TRÌNH CHUYỂN MẠNG THÌ MỚI BẬT LẠI WEB NGAY
+        if (web_users > 0 && s_conn_status != WIFI_CONN_SWITCHING)
+        {
+            app_ui_send_event(UI_EVT_WEB_ON, NULL, NULL, ip_str);
+        }
     }
 }
 
@@ -193,16 +222,7 @@ static void wifi_init_softap(void)
     strlcpy((char *)wifi_config.ap.ssid, ap_ssid_mac, sizeof(wifi_config.ap.ssid));
     wifi_config.ap.ssid_len = strlen(ap_ssid_mac);
 
-    wifi_mode_t current_mode;
-    esp_wifi_get_mode(&current_mode);
-    if (current_mode == WIFI_MODE_STA)
-        esp_wifi_set_mode(WIFI_MODE_APSTA);
-    else if (current_mode == WIFI_MODE_NULL)
-        esp_wifi_set_mode(WIFI_MODE_AP);
-
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
-    if (current_mode == WIFI_MODE_STA)
-        esp_wifi_set_mode(WIFI_MODE_STA);
 }
 
 static void wifi_init_sta(void)
@@ -248,18 +268,52 @@ void wifi_manager_init(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     wifi_init_softap();
     wifi_init_sta();
+
     ESP_ERROR_CHECK(esp_wifi_start());
     esp_wifi_set_mode(WIFI_MODE_STA);
 }
 
+// ----------------------------------------------------
+// TASK QUẢN LÝ QUÁ TRÌNH KẾT NỐI VÀ ĐIỀU HƯỚNG MÀN HÌNH TFT
+// ----------------------------------------------------
 static void wifi_connect_task(void *pvParameters)
 {
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    vTaskDelay(pdMS_TO_TICKS(500));
     esp_wifi_disconnect();
     xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
+
+    // 1. Hiển thị chữ Connecting... trên màn hình TFT
     app_ui_send_event(UI_EVT_WIFI_CONNECTING, NULL, NULL, (char *)s_temp_wifi_config.sta.ssid);
+
     esp_wifi_set_config(WIFI_IF_STA, &s_temp_wifi_config);
     esp_wifi_connect();
+
+    // 2. Chờ đợi kết quả kết nối (Thành công hoặc Thất bại) trong tối đa 15 giây
+    EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(15000));
+
+    // 3. Lúc này màn hình đã chuyển sang SUCCESS hoặc FAILED. Ta DỪNG LẠI 3 GIÂY để người dùng kịp đọc.
+    vTaskDelay(pdMS_TO_TICKS(3500));
+
+    xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
+    int web_users = s_wifi_user_count;
+    s_conn_status = WIFI_CONN_IDLE; // Quá trình chuyển mạng kết thúc
+    xSemaphoreGive(s_wifi_mutex);
+
+    // 4. Trả lại màn hình Web (Báo IP cho người dùng) nếu máy đang trong phiên làm việc Web Admin
+    if (web_users > 0)
+    {
+        char ip_str[32] = "192.168.4.1"; // Mặc định là SoftAP nếu thất bại
+        if (bits & WIFI_CONNECTED_BIT)
+        {
+            esp_netif_ip_info_t ip_info;
+            if (esp_netif_get_ip_info(s_netif_sta, &ip_info) == ESP_OK)
+            {
+                snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ip_info.ip));
+            }
+        }
+        app_ui_send_event(UI_EVT_WEB_ON, NULL, NULL, ip_str);
+    }
+
     vTaskDelete(NULL);
 }
 
@@ -372,7 +426,6 @@ void wifi_manager_get_ip(char *buf, size_t len)
     snprintf(buf, len, IPSTR, IP2STR(&ip_info.ip));
 }
 
-// SỬA LỖI: Đồng bộ hóa Ping bằng Semaphore, tránh lỗi con trỏ rác (Core Dump)
 bool wifi_manager_is_internet_connected(void)
 {
     ping_context_t ctx;
@@ -397,7 +450,6 @@ bool wifi_manager_is_internet_connected(void)
     if (esp_ping_new_session(&ping_config, &cbs, &ping) == ESP_OK)
     {
         esp_ping_start(ping);
-        // Chờ kết quả trả về với timeout an toàn
         xSemaphoreTake(ctx.sync_sem, pdMS_TO_TICKS(4000));
         esp_ping_stop(ping);
         esp_ping_delete_session(ping);
@@ -431,9 +483,14 @@ void wifi_manager_retain(void)
     if (!s_wifi_mutex)
         return;
     xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
-    if (s_wifi_user_count == 0)
-        esp_wifi_set_mode(WIFI_MODE_APSTA);
+
     s_wifi_user_count++;
+
+    if ((xEventGroupGetBits(s_wifi_event_group) & WIFI_CONNECTED_BIT) == 0)
+    {
+        esp_wifi_set_mode(WIFI_MODE_APSTA);
+    }
+
     xSemaphoreGive(s_wifi_mutex);
 }
 
@@ -442,10 +499,15 @@ void wifi_manager_release(void)
     if (!s_wifi_mutex)
         return;
     xSemaphoreTake(s_wifi_mutex, portMAX_DELAY);
+
     if (s_wifi_user_count > 0)
         s_wifi_user_count--;
+
     if (s_wifi_user_count == 0)
+    {
         esp_wifi_set_mode(WIFI_MODE_STA);
+    }
+
     xSemaphoreGive(s_wifi_mutex);
 }
 

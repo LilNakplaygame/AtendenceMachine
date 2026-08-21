@@ -70,6 +70,8 @@ extern "C"
 #define TFT_WHITE 0xFFFF
 #define TFT_DARKGREY 0x7BEF
 #define TFT_ORANGE 0xFD20
+#define TFT_LIGHTGREY 0xC618
+#define TFT_CYAN 0x07FF
 #define TFT_COLOR565(r, g, b) (((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3))
 
     // call before initializing any SPI devices
@@ -139,7 +141,8 @@ extern "C"
 
     void TFT_DrawLogo(int16_t y_start);
 
-    void TFT_DrawBattery(float v_adc_measured);
+    void TFT_DrawBattery(float v_battery, uint16_t bg_color);
+    void TFT_DrawWiFi(bool is_connected, uint16_t bg_color);
 
     void TFT_StopGIF();
 

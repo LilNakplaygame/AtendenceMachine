@@ -14,6 +14,8 @@
 #define READ_BUF_SIZE 4096
 #define RING_BUF_SIZE (16 * 1024)
 
+#define GLOBAL_VOLUME_DIVIDER 16
+
 static i2s_chan_handle_t speaker_handle;
 static const char *TAG = "SPEAKER";
 static RingbufHandle_t audio_rb = NULL;
@@ -25,13 +27,21 @@ static volatile bool s_i2s_is_enabled = false;
 static void i2s_writer_task(void *pvParameters)
 {
     size_t item_size;
-    while (true)
+    while (1)
     {
-        uint8_t *item = (uint8_t *)xRingbufferReceive(audio_rb, &item_size, pdMS_TO_TICKS(100));
+        // 1. NGAY KHI CÓ LỆNH DỪNG -> THOÁT NGAY LẬP TỨC ĐỂ TRẢ LẠI MÁY
+        if (audio_force_stop)
+            break;
+
+        uint8_t *item = (uint8_t *)xRingbufferReceive(audio_rb, &item_size, pdMS_TO_TICKS(20));
         if (item != NULL)
         {
-            size_t bytes_written;
-            i2s_channel_write(speaker_handle, item, item_size, &bytes_written, portMAX_DELAY);
+            if (!audio_force_stop)
+            {
+                size_t bytes_written;
+                // 2. TRẢ LẠI portMAX_DELAY: Đảm bảo ghi trọn vẹn gói âm thanh, không làm rách sóng âm gây tiếng "è è"
+                i2s_channel_write(speaker_handle, item, item_size, &bytes_written, portMAX_DELAY);
+            }
             vRingbufferReturnItem(audio_rb, (void *)item);
         }
         else
@@ -108,23 +118,48 @@ esp_err_t Speaker_Speak(const char *path)
     while (true)
     {
         if (audio_force_stop)
-        {
             break;
-        }
+
         size_t read_size = fread(read_buf, 1, READ_BUF_SIZE, file);
         if (read_size == 0)
             break;
 
-        if (is_first_chunk)
+        int16_t *samples = (int16_t *)read_buf;
+        int num_samples = read_size / 2;
+
+        for (int i = 0; i < num_samples; i++)
         {
-            int16_t *samples = (int16_t *)read_buf;
-            for (int i = 0; i < read_size / 2; i++)
+            int32_t current_sample = samples[i];
+            current_sample = current_sample / GLOBAL_VOLUME_DIVIDER;
+
+            if (is_first_chunk)
             {
-                samples[i] = (int16_t)(samples[i] * ((float)i / (read_size / 2)));
+                current_sample = (current_sample * i) / num_samples;
             }
-            is_first_chunk = false;
+            samples[i] = (int16_t)current_sample;
         }
-        xRingbufferSend(audio_rb, read_buf, read_size, portMAX_DELAY);
+        is_first_chunk = false;
+
+        // 3. SỬA CHỖ NÀY: Dùng vòng lặp timeout nhỏ để đẩy data.
+        // Nếu ngắt ngang quẹt thẻ, nó sẽ lập tức thoát, không bị kẹt portMAX_DELAY
+        while (xRingbufferSend(audio_rb, read_buf, read_size, pdMS_TO_TICKS(50)) != pdTRUE)
+        {
+            if (audio_force_stop)
+                break;
+        }
+    }
+
+    // 4. Đoạn kết thúc (Fail-safe)
+    is_eof = true;
+
+    if (writer_task != NULL)
+    {
+        int wait_timeout = 50; // Chờ tối đa 1 giây cho task dọn dẹp
+        while (eTaskGetState(writer_task) != eDeleted && wait_timeout > 0)
+        {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            wait_timeout--;
+        }
     }
 
     memset(read_buf, 0, READ_BUF_SIZE);
@@ -137,11 +172,20 @@ esp_err_t Speaker_Speak(const char *path)
 
     if (writer_task != NULL)
     {
-        while (eTaskGetState(writer_task) != eDeleted)
+        int wait_timeout = 50; // Chờ tối đa 1 giây (50 * 20ms)
+        while (eTaskGetState(writer_task) != eDeleted && wait_timeout > 0)
         {
             vTaskDelay(pdMS_TO_TICKS(20));
+            wait_timeout--;
+        }
+        // Fail-safe: Nếu vì lý do gì đó task vẫn treo, ép buộc tiêu diệt task
+        if (wait_timeout == 0)
+        {
+            ESP_LOGE(TAG, "Writer task bi treo, ep buoc kill!");
+            vTaskDelete(writer_task);
         }
     }
+    // -----------------------------------------
 
     gpio_set_level(SPEAKER_SD, 0);
     vTaskDelay(pdMS_TO_TICKS(50));
@@ -164,11 +208,4 @@ esp_err_t Speaker_Speak(const char *path)
 void Speaker_Stop(void)
 {
     audio_force_stop = true;
-
-    // HÀM NGẮT CHỈ CÓ TÁC DỤNG KHI LOA ĐANG BẬT
-    if (s_i2s_is_enabled)
-    {
-        i2s_channel_disable(speaker_handle);
-        s_i2s_is_enabled = false;
-    }
 }

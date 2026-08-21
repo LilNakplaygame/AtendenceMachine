@@ -18,6 +18,8 @@
 #include "esp_wifi.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
+#include "mbedtls/base64.h"
+#include "as608_service.h"
 
 #include "app_defs.h"
 #include "app_ui.h"
@@ -40,6 +42,9 @@
 #define BATT_RECOVER_THRESHOLD_MV 3500
 
 static const char *TAG = "APP_MANAGER";
+
+static volatile int s_restore_progress = 0;
+static volatile int s_restore_status = 0;
 
 static int s_current_battery_mv = 4000;
 
@@ -290,13 +295,17 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
         }
         strlcpy(current_user.card_uid, uid, sizeof(current_user.card_uid));
     }
-    else if (strcmp(enroll_type, "finger") == 0)
+    else if (strcmp(enroll_type, "finger1") == 0 || strcmp(enroll_type, "finger2") == 0)
     {
-        if (current_user.finger_uid != 0xFFFF)
+        bool is_finger_2 = (strcmp(enroll_type, "finger2") == 0);
+
+        // Kiểm tra xóa vân tay cũ nếu nạp đè
+        uint16_t old_fid = is_finger_2 ? current_user.finger_uid_2 : current_user.finger_uid;
+        if (old_fid != 0xFFFF)
         {
-            ESP_LOGI(TAG, "ID %s da co van tay (%d), xoa cu de dang ky moi...", current_user.user_id, current_user.finger_uid);
-            app_sensors_rollback_finger(current_user.finger_uid);
-            current_user.finger_uid = 0xFFFF; // Reset tạm thời
+            ESP_LOGI(TAG, "ID %s da co ngón %s (%d), xoa cu de dang ky moi...",
+                     current_user.user_id, is_finger_2 ? "2" : "1", old_fid);
+            app_sensors_rollback_finger(old_fid);
         }
 
         app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Please place finger...");
@@ -305,20 +314,23 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
         if (err_finger != ESP_OK)
         {
             if (err_finger == ESP_ERR_INVALID_STATE)
-            {
                 app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Fingerprint exists!");
-            }
             else if (err_finger == ESP_ERR_TIMEOUT)
-            {
                 app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Timeout!");
-            }
             else
-            {
                 app_ui_send_event(UI_EVT_ENROLL_FAIL, current_user.name, current_user.user_id, "Sensor Error!");
-            }
             return err_finger;
         }
-        current_user.finger_uid = fid;
+
+        // Lưu vào struct
+        if (is_finger_2)
+        {
+            current_user.finger_uid_2 = fid;
+        }
+        else
+        {
+            current_user.finger_uid = fid;
+        }
     }
     else
     {
@@ -475,7 +487,7 @@ esp_err_t app_user_delete(const char *user_id_to_delete)
     return Sheet_Delete(&target_user);
 }
 
-esp_err_t app_user_edit(User_Sheet_Object_t *updated_user, bool clear_finger, bool clear_card)
+esp_err_t app_user_edit(User_Sheet_Object_t *updated_user, bool clear_f1, bool clear_f2, bool clear_card)
 {
     User_Sheet_Object_t current_user;
     memset(&current_user, 0, sizeof(User_Sheet_Object_t));
@@ -485,28 +497,33 @@ esp_err_t app_user_edit(User_Sheet_Object_t *updated_user, bool clear_finger, bo
     if (Sheet_Search(&current_user) != ESP_OK)
         return ESP_ERR_NOT_FOUND;
 
-    // 1. Xử lý Vân tay
-    if (clear_finger && current_user.finger_uid != 0xFFFF)
+    // 1. Xóa ngón 1
+    if (clear_f1 && current_user.finger_uid != 0xFFFF)
     {
-        ESP_LOGI("APP", "Yeu cau xoa van tay ID: %d", current_user.finger_uid);
-        app_sensors_rollback_finger(current_user.finger_uid); // Xóa khỏi chip AS608
-        updated_user->finger_uid = 0xFFFF;                    // Cập nhật thẻ SD là chưa có vân tay
+        app_sensors_rollback_finger(current_user.finger_uid);
+        updated_user->finger_uid = 0xFFFF;
     }
     else
     {
-        updated_user->finger_uid = current_user.finger_uid; // Giữ nguyên
+        updated_user->finger_uid = current_user.finger_uid;
     }
 
-    // 2. Xử lý Thẻ RFID
-    if (clear_card)
+    // 2. Xóa ngón 2
+    if (clear_f2 && current_user.finger_uid_2 != 0xFFFF)
     {
-        ESP_LOGI("APP", "Yeu cau xoa the RFID");
-        memset(updated_user->card_uid, 0, sizeof(updated_user->card_uid)); // Xóa thẻ
+        app_sensors_rollback_finger(current_user.finger_uid_2);
+        updated_user->finger_uid_2 = 0xFFFF;
     }
     else
     {
-        memcpy(updated_user->card_uid, current_user.card_uid, sizeof(updated_user->card_uid)); // Giữ nguyên
+        updated_user->finger_uid_2 = current_user.finger_uid_2;
     }
+
+    // 3. Xử lý Thẻ RFID
+    if (clear_card)
+        memset(updated_user->card_uid, 0, sizeof(updated_user->card_uid));
+    else
+        memcpy(updated_user->card_uid, current_user.card_uid, sizeof(updated_user->card_uid));
 
     return Sheet_Update(updated_user);
 }
@@ -720,16 +737,23 @@ static void open_web_task(void *pvParameters)
         ESP_LOGI("WEB_TASK", "Đang mở Portal...");
         web_portal_open();
 
-        char ip_str[32] = "192.168.4.1";
-        esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-        if (netif)
+        char ip_str[32] = "192.168.4.1"; // Mặc định là IP của SoftAP nếu cúp mạng
+
+        // Nếu có mạng công ty, lấy IP thực tế
+        if (wifi_manager_is_connected())
         {
-            esp_netif_ip_info_t ip_info;
-            if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK && ip_info.ip.addr != 0)
+            esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+            if (netif)
             {
-                esp_ip4addr_ntoa(&ip_info.ip, ip_str, sizeof(ip_str));
+                esp_netif_ip_info_t ip_info;
+                if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK && ip_info.ip.addr != 0)
+                {
+                    esp_ip4addr_ntoa(&ip_info.ip, ip_str, sizeof(ip_str));
+                }
             }
         }
+
+        // Gửi IP vừa lấy được sang cho Màn hình TFT vẽ
         app_ui_send_event(UI_EVT_WEB_ON, NULL, NULL, ip_str);
     }
 
@@ -759,24 +783,35 @@ static void cb_btn_long(void)
 
     if (current == SYS_STATE_LOW_BATTERY)
     {
-        app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "Pin Yếu!");
+        app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "Pin Yeu!");
         return;
     }
 
-    // Nếu mạng đang tắt -> Bật lên (SoftAP)
-    if (!web_portal_is_open())
+    // 1. ĐANG RẢNH RỖI -> NHẤN GIỮ ĐỂ BẬT WEB
+    if (current == SYS_STATE_IDLE)
     {
-        ESP_LOGW("BUTTON", "Kích hoạt SoftAP khẩn cấp!");
-        web_portal_open(); // Bung sóng Wi-Fi ra
-
-        // Hiện IP lên màn hình 5 giây cho Sếp biết
-        app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "AP: 192.168.4.1 (5 Phút)");
+        if (app_set_state(SYS_STATE_WEB_ADMIN))
+        {
+            if (wifi_manager_is_connected())
+            {
+                // CÓ WI-FI -> Mở Web qua Wi-Fi công ty
+                ESP_LOGI("BUTTON", "Kich hoat Web Server tren Wi-Fi cong ty.");
+                xTaskCreate(open_web_task, "open_web", 8192, NULL, 5, NULL);
+            }
+            else
+            {
+                // MẤT WI-FI -> Bung SoftAP và Mở Web
+                ESP_LOGW("BUTTON", "Mat mang! Kich hoat SoftAP + Web Server.");
+                wifi_manager_retain(); // Lệnh bật sóng Wi-Fi từ ESP32
+                xTaskCreate(open_web_task, "open_softap", 8192, NULL, 5, NULL);
+            }
+        }
     }
-    else // Nếu mạng đang bật -> Tắt đi (Tiết kiệm pin)
+    // 2. ĐANG BẬT WEB -> NHẤN GIỮ LẦN NỮA ĐỂ TẮT WEB (Tắt thủ công trước 5 phút)
+    else if (current == SYS_STATE_WEB_ADMIN)
     {
-        ESP_LOGI("BUTTON", "Đóng SoftAP thủ công.");
-        web_portal_close();
-        app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "SoftAP Closed");
+        ESP_LOGI("BUTTON", "Dong Web Server/SoftAP thu cong.");
+        app_trigger_web_close(); // Gọi hàm dọn dẹp Web
     }
 }
 
@@ -790,26 +825,11 @@ static void cb_btn_short(void)
         return;
     }
 
-    // 1. Đánh thức màn hình
+    // NÚT NHẤN NHẢ GIỜ ĐÂY CHỈ LÀM ĐÚNG 1 VIỆC: Đánh thức màn hình khi nó bị tắt
+    // Không hiện mDNS, không làm phiền việc quẹt thẻ.
     if (!app_ui_is_screen_on())
     {
         app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
-        return;
-    }
-
-    // 2. Hiện IP mDNS
-    if (current == SYS_STATE_IDLE)
-    {
-        if (wifi_manager_is_connected() == false)
-        {
-            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "No Wi-Fi Connection!");
-        }
-        else
-        {
-            char mdns_msg[64];
-            snprintf(mdns_msg, sizeof(mdns_msg), "Web: attendance-%s.local", g_mac_str + 6);
-            app_ui_send_event(UI_EVT_IDLE, NULL, NULL, mdns_msg);
-        }
     }
 }
 
@@ -952,29 +972,23 @@ esp_err_t app_init(void)
     }
     ESP_ERROR_CHECK(ret);
 
-    app_set_crash_breadcrumb("Dang khoi tao Mang");
-    wifi_manager_init();
-    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-
-    uint8_t mac[6];
-    esp_wifi_get_mac(WIFI_IF_STA, mac);
-    snprintf(g_mac_str, sizeof(g_mac_str), "%02X%02X%02X%02X%02X%02X",
-             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    ESP_LOGI(TAG, ">>> MÃ MAC ĐỊNH DANH MÁY CHẤM CÔNG: %s <<<", g_mac_str);
-
-    app_set_crash_breadcrumb("Dang khoi tao Phan cung");
+    // BƯỚC 1: KHỞI TẠO BUS SPI VÀ THẺ NHỚ TRƯỚC (Bắt buộc vì TFT và Audio cần dùng)
+    app_set_crash_breadcrumb("Dang khoi tao Phan cung SPI/SD");
     data_spi_bus_init();
     W25Q_init();
     SDcard_Init();
     Sheet_Init_Folders();
-    // Sheet_ClearUnsynced();
-    // Sheet_DeleteAllUsers();
 
+    // BƯỚC 2: KHỞI TẠO QUEUE VÀ GIAO DIỆN MÀN HÌNH (Lắng nghe sự kiện)
+    app_set_crash_breadcrumb("Dang khoi tao Màn hình & Queue");
     q_attendance = xQueueCreate(10, sizeof(attendance_event_t));
     q_logging = xQueueCreate(10, sizeof(log_msg_t));
-    app_ui_init();
+    app_ui_init(); // Khởi tạo TFT & Mở khóa Audio
+
+    // BƯỚC 3: KHỞI TẠO CÁC CẢM BIẾN (Vân tay, RFID)
     app_sensors_init(q_attendance);
 
+    // BƯỚC 4: KHỞI TẠO CÁC NÚT BẤM
     app_button_config_t btn_cfg = {
         .gpio_num = BUTTON_GPIO_NUM,
         .active_level = BUTTON_ACTIVE_LEVEL,
@@ -984,12 +998,20 @@ esp_err_t app_init(void)
     app_button_set_long_press_cb(cb_btn_long);
     app_button_set_short_press_cb(cb_btn_short);
 
-    app_set_crash_breadcrumb("Dang khoi tao Dich vu Mang");
+    // BƯỚC 5: KHỞI TẠO WI-FI (Phát tín hiệu kết nối - LUÔN GỌI SAU CÙNG)
+    app_set_crash_breadcrumb("Dang khoi tao Mang Wi-Fi");
+    wifi_manager_init();
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+
+    uint8_t mac[6];
+    esp_wifi_get_mac(WIFI_IF_STA, mac);
+    snprintf(g_mac_str, sizeof(g_mac_str), "%02X%02X%02X%02X%02X%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    ESP_LOGI(TAG, ">>> MÃ MAC ĐỊNH DANH MÁY CHẤM CÔNG: %s <<<", g_mac_str);
+
     char mdns_hostname[32];
     snprintf(mdns_hostname, sizeof(mdns_hostname), "attendance-%s", g_mac_str + 6);
     app_mdns_init(mdns_hostname, mdns_hostname);
-    // http_client_init();
-    // http_client_update_url("https://hello-cd86c-default-rtdb.asia-southeast1.firebasedatabase.app");
 
     sync_service_init();
     sync_service_start();
@@ -997,21 +1019,17 @@ esp_err_t app_init(void)
     web_portal_init();
     esp_log_set_vprintf(web_vprintf);
 
-    uint8_t debug_mode = 0;
-    nvs_handle_t my_handle;
-    if (nvs_open("storage", NVS_READONLY, &my_handle) == ESP_OK)
-    {
-        if (nvs_get_u8(my_handle, "web_mode", &debug_mode) == ESP_ERR_NVS_NOT_FOUND)
-        {
-            ESP_LOGW("SYS", "Chưa có data NVS, áp dụng mặc định web_mode = 0");
-        }
-        nvs_close(my_handle);
-    }
-
-    if (debug_mode == 1)
-    {
-        xTaskCreate(open_web_task, "open_web_task", 8192, NULL, 5, NULL);
-    }
+    // uint8_t debug_mode = 0;
+    // nvs_handle_t my_handle;
+    // if (nvs_open("storage", NVS_READONLY, &my_handle) == ESP_OK)
+    // {
+    //     nvs_get_u8(my_handle, "web_mode", &debug_mode);
+    //     nvs_close(my_handle);
+    // }
+    // if (debug_mode == 1)
+    // {
+    //     xTaskCreate(open_web_task, "open_web_task", 8192, NULL, 5, NULL);
+    // }
 
     app_set_crash_breadcrumb("Dang tao Task Attendance & Logging");
     xTaskCreatePinnedToCore(task_attendance, "app_attendance", 4096, NULL, 15, NULL, 0);
@@ -1023,5 +1041,264 @@ esp_err_t app_init(void)
     app_set_state(SYS_STATE_IDLE);
     app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
 
+    return ESP_OK;
+}
+
+void app_get_restore_status(int *status, int *progress)
+{
+    *status = s_restore_status;
+    *progress = s_restore_progress;
+}
+
+esp_err_t app_backup_export_stream(httpd_req_t *req)
+{
+    // Đảm bảo hệ thống không bận
+    if (app_get_state() == SYS_STATE_ENROLLING || app_get_state() == SYS_STATE_RESTORING)
+    {
+        return ESP_FAIL;
+    }
+
+    uint32_t current_idx = 0;
+    uint16_t actual_count = 0;
+    User_Sheet_Object_t users[5]; // Đọc từng chunk 5 người
+
+    // GIẢI PHÁP STACK OVERFLOW: Đẩy các mảng bự lên Heap bằng malloc
+    uint8_t *fp_data = (uint8_t *)malloc(768);
+    unsigned char *base64_buf = (unsigned char *)malloc(1500);
+    char *line_buf = (char *)malloc(3000); // Tăng lên 3KB cho chắc ăn
+
+    // Kiểm tra xem malloc có thành công không
+    if (!fp_data || !base64_buf || !line_buf)
+    {
+        ESP_LOGE("BACKUP", "Het RAM! Khong the cap phat Heap.");
+        if (fp_data)
+            free(fp_data);
+        if (base64_buf)
+            free(base64_buf);
+        if (line_buf)
+            free(line_buf);
+        return ESP_ERR_NO_MEM;
+    }
+
+    size_t olen;
+
+    while (Sheet_List_GetChunk(current_idx, 5, users, &actual_count) == ESP_OK && actual_count > 0)
+    {
+        for (int i = 0; i < actual_count; i++)
+        {
+            cJSON *root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "id", users[i].user_id);
+            cJSON_AddStringToObject(root, "name", users[i].name);
+            cJSON_AddStringToObject(root, "dept", users[i].department);
+            cJSON_AddNumberToObject(root, "dob", (double)users[i].birthday);
+            cJSON_AddBoolToObject(root, "male", users[i].is_male);
+            cJSON_AddBoolToObject(root, "active", users[i].is_active);
+            cJSON_AddStringToObject(root, "card", users[i].card_uid);
+
+            // ==========================================
+            // XỬ LÝ NGÓN 1
+            // ==========================================
+            if (users[i].finger_uid != 0xFFFF)
+            {
+                uint16_t len = 0;
+                memset(fp_data, 0, 768);
+                memset(base64_buf, 0, 1500);
+
+                if (as608_service_load_from_flash(AS608_CHAR_BUFFER_1, users[i].finger_uid) == ESP_OK)
+                {
+                    if (as608_service_extract_template(AS608_CHAR_BUFFER_1, fp_data, &len) == ESP_OK)
+                    {
+                        if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, len) == 0)
+                        {
+                            base64_buf[olen] = '\0';
+                            cJSON_AddStringToObject(root, "f1", (char *)base64_buf);
+                        }
+                        else
+                        {
+                            ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 1 cua ID: %s", users[i].user_id);
+                        }
+                    }
+                    else
+                    {
+                        ESP_LOGE("BACKUP", "Loi Extract data AS608 ngon 1 cua ID: %s", users[i].user_id);
+                    }
+                }
+            }
+
+            // ==========================================
+            // XỬ LÝ NGÓN 2
+            // ==========================================
+            if (users[i].finger_uid_2 != 0xFFFF)
+            {
+                uint16_t len = 0;
+                memset(fp_data, 0, 768);
+                memset(base64_buf, 0, 1500);
+
+                if (as608_service_load_from_flash(AS608_CHAR_BUFFER_2, users[i].finger_uid_2) == ESP_OK)
+                {
+                    if (as608_service_extract_template(AS608_CHAR_BUFFER_2, fp_data, &len) == ESP_OK)
+                    {
+                        if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, len) == 0)
+                        {
+                            base64_buf[olen] = '\0';
+                            cJSON_AddStringToObject(root, "f2", (char *)base64_buf);
+                        }
+                        else
+                        {
+                            ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 2 cua ID: %s", users[i].user_id);
+                        }
+                    }
+                    else
+                    {
+                        ESP_LOGE("BACKUP", "Loi Extract data AS608 ngon 2 cua ID: %s", users[i].user_id);
+                    }
+                }
+            }
+
+            char *json_str = cJSON_PrintUnformatted(root);
+            snprintf(line_buf, 3000, "%s\n", json_str);
+
+            httpd_resp_send_chunk(req, line_buf, strlen(line_buf));
+
+            free(json_str);
+            cJSON_Delete(root);
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        current_idx += actual_count;
+    }
+
+    httpd_resp_send_chunk(req, NULL, 0);
+
+    // DỌN DẸP HEAP TRƯỚC KHI THOÁT (Rất quan trọng để tránh Memory Leak)
+    free(fp_data);
+    free(base64_buf);
+    free(line_buf);
+
+    return ESP_OK;
+}
+
+static void restore_worker_task(void *arg)
+{
+    ESP_LOGW(TAG, "BAT DAU RESTORE - XOA TRANG HE THONG...");
+
+    // Khóa Màn hình TFT (Hiện chữ Đang Restore)
+    app_ui_send_event(UI_EVT_ENROLL_PROCESSING, "SYSTEM", "RESTORE", "Restoring Data...");
+
+    // 1. FACTORY RESET (Xóa trắng)
+    Sheet_DeleteAllUsers();
+    as608_service_delete_all();
+
+    FILE *f = fopen("/sdcard/restore.tmp", "r");
+    if (!f)
+    {
+        s_restore_status = 3;
+        app_set_state(SYS_STATE_IDLE);
+        app_ui_send_event(UI_EVT_ENROLL_FAIL, "SYSTEM", "RESTORE", "SD Card Error");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    // 2. Đếm dòng tính %
+    int total_lines = 0;
+    char *line = malloc(4096);
+    while (fgets(line, 4096, f))
+        total_lines++;
+    fseek(f, 0, SEEK_SET);
+
+    int current_line = 0;
+    uint8_t fp_data[768];
+    size_t olen;
+
+    // 3. Tiến hành nạp
+    while (fgets(line, 4096, f))
+    {
+        current_line++;
+        s_restore_progress = (current_line * 100) / total_lines;
+
+        cJSON *root = cJSON_Parse(line);
+        if (!root)
+            continue;
+
+        User_Sheet_Object_t u;
+        memset(&u, 0, sizeof(User_Sheet_Object_t));
+        u.finger_uid = 0xFFFF;
+        u.finger_uid_2 = 0xFFFF;
+
+        cJSON *item;
+        if ((item = cJSON_GetObjectItem(root, "id")))
+            strlcpy(u.user_id, item->valuestring, sizeof(u.user_id));
+        if ((item = cJSON_GetObjectItem(root, "name")))
+            strlcpy(u.name, item->valuestring, sizeof(u.name));
+        if ((item = cJSON_GetObjectItem(root, "dept")))
+            strlcpy(u.department, item->valuestring, sizeof(u.department));
+        if ((item = cJSON_GetObjectItem(root, "dob")))
+            u.birthday = item->valuedouble;
+        if ((item = cJSON_GetObjectItem(root, "male")))
+            u.is_male = cJSON_IsTrue(item);
+        if ((item = cJSON_GetObjectItem(root, "active")))
+            u.is_active = cJSON_IsTrue(item);
+        if ((item = cJSON_GetObjectItem(root, "card")))
+            strlcpy(u.card_uid, item->valuestring, sizeof(u.card_uid));
+
+        // Nạp vân tay 1
+        if ((item = cJSON_GetObjectItem(root, "f1")) && cJSON_IsString(item) && strlen(item->valuestring) > 0)
+        {
+            mbedtls_base64_decode(fp_data, sizeof(fp_data), &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring));
+            if (as608_service_load_template(AS608_CHAR_BUFFER_1, fp_data, olen) == ESP_OK)
+            {
+                uint16_t new_id;
+                if (as608_get_next_free_id(&new_id) == ESP_OK && cmd_store(AS608_CHAR_BUFFER_1, new_id) == ESP_OK)
+                {
+                    u.finger_uid = new_id;
+                }
+            }
+        }
+
+        // Nạp vân tay 2
+        if ((item = cJSON_GetObjectItem(root, "f2")) && cJSON_IsString(item) && strlen(item->valuestring) > 0)
+        {
+            mbedtls_base64_decode(fp_data, sizeof(fp_data), &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring));
+            if (as608_service_load_template(AS608_CHAR_BUFFER_2, fp_data, olen) == ESP_OK)
+            {
+                uint16_t new_id;
+                if (as608_get_next_free_id(&new_id) == ESP_OK && cmd_store(AS608_CHAR_BUFFER_2, new_id) == ESP_OK)
+                {
+                    u.finger_uid_2 = new_id;
+                }
+            }
+        }
+
+        Sheet_Enroll(&u); // Lưu vào thẻ SD
+        cJSON_Delete(root);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    free(line);
+    fclose(f);
+    unlink("/sdcard/restore.tmp"); // Dọn rác
+
+    s_restore_status = 2; // HOÀN THÀNH
+    ESP_LOGI(TAG, "RESTORE HOAN TAT!");
+
+    // Mở khóa hệ thống
+    app_set_state(SYS_STATE_IDLE);
+    app_ui_send_event(UI_EVT_ENROLL_SUCCESS, "SYSTEM", "RESTORE", "Restore Success!");
+
+    vTaskDelete(NULL);
+}
+
+esp_err_t app_trigger_restore(void)
+{
+    // Cố gắng đổi State Machine sang RESTORING để chặn điểm danh và quẹt thẻ
+    if (!app_set_state(SYS_STATE_RESTORING))
+    {
+        ESP_LOGE(TAG, "Hệ thống đang bận, từ chối Restore!");
+        return ESP_FAIL;
+    }
+
+    s_restore_status = 1; // Đang chạy
+    s_restore_progress = 0;
+
+    xTaskCreatePinnedToCore(restore_worker_task, "restore_worker", 8192, NULL, 5, NULL, 1);
     return ESP_OK;
 }

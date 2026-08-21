@@ -128,8 +128,8 @@ esp_err_t pn532_init_io(pn532_io_handle_t io_handle)
     i2c_device_config_t dev_cfg;
     dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     dev_cfg.device_address = PN532_I2C_RAW_ADDRESS; // 7-bit address without RW flag
-    dev_cfg.scl_speed_hz = 100000;
-    dev_cfg.scl_wait_us = 200000;
+    dev_cfg.scl_speed_hz = 10000;
+    dev_cfg.scl_wait_us = 500000;
 
     if (i2c_master_bus_add_device(driver_config->i2c_bus_handle, &dev_cfg, &driver_config->i2c_dev_handle) != ESP_OK)
     {

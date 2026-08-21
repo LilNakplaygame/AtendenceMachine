@@ -210,3 +210,48 @@ esp_err_t as608_service_wake(void)
     AS608_UNLOCK();
     return ret;
 }
+
+esp_err_t as608_service_extract_template(uint8_t buffer_id, uint8_t *template_data, uint16_t *len)
+{
+    esp_err_t ret;
+    AS608_LOCK();
+    ESP_LOGI(TAG, "Đang trích xuất dữ liệu vân tay từ Buffer %d...", buffer_id);
+    ret = cmd_up_char(buffer_id, template_data, len);
+    if (ret == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Trích xuất thành công: %d bytes", *len);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Lỗi trích xuất: %d", ret);
+    }
+    AS608_UNLOCK();
+    return ret;
+}
+
+esp_err_t as608_service_load_template(uint8_t buffer_id, const uint8_t *template_data, uint16_t len)
+{
+    esp_err_t ret;
+    AS608_LOCK();
+    ESP_LOGI(TAG, "Đang nạp %d bytes vân tay vào Buffer %d...", len, buffer_id);
+    ret = cmd_down_char(buffer_id, template_data, len);
+    if (ret == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Nạp dữ liệu thành công. Có thể chạy cmd_store để lưu Flash.");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Lỗi nạp dữ liệu: %d", ret);
+    }
+    AS608_UNLOCK();
+    return ret;
+}
+
+esp_err_t as608_service_load_from_flash(uint8_t buffer_id, uint16_t finger_id)
+{
+    esp_err_t ret;
+    AS608_LOCK();
+    ret = cmd_load_char(buffer_id, finger_id);
+    AS608_UNLOCK();
+    return ret;
+}
