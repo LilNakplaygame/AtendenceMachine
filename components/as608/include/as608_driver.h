@@ -40,6 +40,7 @@ extern "C"
     esp_err_t cmd_up_char(uint8_t buffer_id, uint8_t *out_data, uint16_t *out_len);
     esp_err_t cmd_down_char(uint8_t buffer_id, const uint8_t *in_data, uint16_t len);
     esp_err_t cmd_load_char(uint8_t buffer_id, uint16_t page_id);
+    esp_err_t cmd_set_baudrate(uint8_t multiplier);
 
 #ifdef __cplusplus
 }

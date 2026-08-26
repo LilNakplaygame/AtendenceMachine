@@ -673,6 +673,18 @@ static esp_err_t members_delete_handler(httpd_req_t *req)
     return send_json_status(req, err == ESP_OK, err == ESP_OK ? NULL : "delete_failed");
 }
 
+static esp_err_t members_delete_all_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+
+    set_no_cache(req);
+
+    esp_err_t err = app_user_delete_all();
+
+    return send_json_status(req, err == ESP_OK, err == ESP_OK ? NULL : "delete_all_failed");
+}
+
 static esp_err_t members_edit_handler(httpd_req_t *req)
 {
     // 1. Kiểm tra phân quyền & chặn cache
@@ -965,6 +977,36 @@ static esp_err_t members_logs_list_handler(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Loi doc the nho SD");
     }
     return ESP_OK;
+}
+
+static esp_err_t members_logs_delete_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+
+    set_no_cache(req);
+
+    cJSON *root = NULL;
+    if (http_get_json_body(req, &root) != ESP_OK)
+        return ESP_FAIL;
+
+    char filename[32] = {0};
+    cJSON *item = cJSON_GetObjectItem(root, "filename");
+    if (cJSON_IsString(item))
+    {
+        strlcpy(filename, item->valuestring, sizeof(filename));
+    }
+
+    if (filename[0] == '\0')
+    {
+        cJSON_Delete(root);
+        return send_json_status(req, false, "missing_filename");
+    }
+
+    esp_err_t err = Sheet_DeleteLogFile(filename);
+
+    cJSON_Delete(root);
+    return send_json_status(req, err == ESP_OK, err == ESP_OK ? NULL : "delete_failed");
 }
 
 static esp_err_t members_logs_download_handler(httpd_req_t *req)
@@ -1429,6 +1471,7 @@ esp_err_t start_webserver(void)
         {"/wifi_manager/cfgwifi", HTTP_POST, cfgwifi_handler, NULL},
         {"/add", HTTP_POST, members_add_handler, NULL},
         {"/delete", HTTP_POST, members_delete_handler, NULL},
+        {"/delete_all", HTTP_POST, members_delete_all_handler, NULL},
         {"/edit", HTTP_POST, members_edit_handler, NULL},
         {"/enroll", HTTP_POST, members_enroll_handler, NULL},
         {"/settings/change_password", HTTP_POST, settings_change_password_handler, NULL},
@@ -1444,6 +1487,7 @@ esp_err_t start_webserver(void)
         {"/debug/sysinfo", HTTP_GET, sysinfo_get_handler, NULL},
         {"/common.js", HTTP_GET, common_js_get_handler, NULL},
         {"/logs_data", HTTP_GET, members_logs_list_handler, NULL},
+        {"/logs_delete", HTTP_POST, members_logs_delete_handler, NULL},
         {"/logs_view", HTTP_GET, members_logs_view_handler, NULL},
         {"/download_logs", HTTP_GET, members_logs_download_handler, NULL},
         {"/api/backup", HTTP_GET, backup_download_handler, NULL},

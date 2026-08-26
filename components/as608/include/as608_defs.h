@@ -21,7 +21,7 @@ extern "C"
 #define AS608_PIN_TX 17       // Chân TX của ESP nối RX của AS608
 #define AS608_PIN_RX 16       // Chân RX của ESP nối TX của AS608
 #define AS608_PIN_IRQ 5       // Chân WAK/Touch
-#define AS608_BAUD_RATE 57600 // Mặc định module R307 là 57600 (hoặc 115200 nếu đã set)
+#define AS608_BAUD_RATE 115200 // Tốc độ mục tiêu. Code sẽ tự auto-upgrade AS608 lên tốc độ này!
 #define AS608_DEVICE_ADDR 0xFFFFFFFF
 
 /* =========================================================================

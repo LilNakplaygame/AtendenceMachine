@@ -38,8 +38,8 @@
 #include "W25Q.h"
 #include "Battery.h"
 
-#define BATT_LOW_THRESHOLD_MV 3300
-#define BATT_RECOVER_THRESHOLD_MV 3500
+#define BATT_LOW_THRESHOLD_MV 3900
+#define BATT_RECOVER_THRESHOLD_MV 4150
 
 static const char *TAG = "APP_MANAGER";
 
@@ -134,6 +134,13 @@ static void battery_monitor_task(void *arg)
             s_current_battery_mv = raw_mv;
         }
 
+        // ===== THEO DÕI RAM ĐỂ TÌM BUG RESET MÁY =====
+        uint32_t free_ram = esp_get_free_heap_size();
+        uint32_t min_free_ram = esp_get_minimum_free_heap_size();
+        ESP_LOGI(TAG, "Battery: %dmV | Free RAM: %lu bytes | Min Free: %lu bytes", 
+                 s_current_battery_mv, free_ram, min_free_ram);
+        // =============================================
+
         app_state_t state = app_get_state();
 
         // 1. NẾU PIN YẾU -> ĐÓNG BĂNG HỆ THỐNG
@@ -143,6 +150,10 @@ static void battery_monitor_task(void *arg)
             {
                 ESP_LOGE(TAG, "!!! WARNING: PIN YEU (%d mV) !!! DONG BANG HE THONG", s_current_battery_mv);
                 s_current_state = SYS_STATE_LOW_BATTERY; // Ép vào trạng thái Pin Yếu
+                
+                // Tắt Wi-Fi để tiết kiệm năng lượng tối đa và chống sụt áp
+                wifi_manager_stop();
+                
                 app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "PLEASE RECHARGE");
             }
         }
@@ -152,6 +163,10 @@ static void battery_monitor_task(void *arg)
             if (state == SYS_STATE_LOW_BATTERY)
             {
                 ESP_LOGI(TAG, "PIN DA HOI PHUC (%d mV). KHOI DONG LAI HE THONG!", s_current_battery_mv);
+                
+                // Bật lại Wi-Fi
+                wifi_manager_start();
+
                 app_set_state(SYS_STATE_IDLE); // Mở khóa hệ thống
                 app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "POWER RESTORED");
             }
@@ -487,6 +502,13 @@ esp_err_t app_user_delete(const char *user_id_to_delete)
     return Sheet_Delete(&target_user);
 }
 
+esp_err_t app_user_delete_all(void)
+{
+    Sheet_DeleteAllUsers();
+    as608_service_delete_all();
+    return ESP_OK;
+}
+
 esp_err_t app_user_edit(User_Sheet_Object_t *updated_user, bool clear_f1, bool clear_f2, bool clear_card)
 {
     User_Sheet_Object_t current_user;
@@ -554,9 +576,10 @@ static void task_attendance(void *arg)
     {
         if (xQueueReceive(q_attendance, &evt, portMAX_DELAY) == pdPASS)
         {
-            if (app_get_state() != SYS_STATE_IDLE)
+            app_state_t cur_state = app_get_state();
+            if (cur_state != SYS_STATE_IDLE && cur_state != SYS_STATE_WEB_ADMIN)
             {
-                ESP_LOGW("APP", "Dang ban (Web/Enroll), bo qua the/van tay nay!");
+                ESP_LOGW("APP", "Dang ban (Enroll), bo qua the/van tay nay!");
                 continue;
             }
             esp_err_t ret = find_in_db(&evt, &user_info);

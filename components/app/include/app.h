@@ -30,6 +30,8 @@ esp_err_t app_user_edit(User_Sheet_Object_t *updated_user, bool clear_f1, bool c
 
 esp_err_t app_user_delete(const char *user_id_to_delete);
 
+esp_err_t app_user_delete_all(void);
+
 void app_trigger_enroll_async(const char *id, const char *type);
 
 int app_get_enroll_status(char *out_msg, size_t max_len);
