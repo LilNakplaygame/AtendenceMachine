@@ -11,10 +11,14 @@
 #define SPEAKER_WS 35
 #define SPEAKER_SD 47
 
+#include "nvs_flash.h"
+#include "nvs.h"
+
 #define READ_BUF_SIZE 4096
 #define RING_BUF_SIZE (16 * 1024)
 
-#define GLOBAL_VOLUME_DIVIDER 16
+static uint8_t g_volume_level = 5;
+static const uint8_t vol_dividers[11] = { 255, 64, 48, 32, 24, 16, 12, 8, 4, 2, 1 };
 
 static i2s_chan_handle_t speaker_handle;
 static const char *TAG = "SPEAKER";
@@ -62,6 +66,15 @@ esp_err_t Speaker_Init()
     esp_err_t err = i2s_new_channel(&speaker_chan_cfg, &speaker_handle, NULL);
     if (err != ESP_OK)
         return err;
+
+    nvs_handle_t my_handle;
+    if (nvs_open("storage", NVS_READONLY, &my_handle) == ESP_OK) {
+        uint8_t vol = 5;
+        if (nvs_get_u8(my_handle, "volume", &vol) == ESP_OK) {
+            g_volume_level = vol > 10 ? 10 : vol;
+        }
+        nvs_close(my_handle);
+    }
 
     i2s_std_config_t speaker_i2s_config = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
@@ -130,7 +143,12 @@ esp_err_t Speaker_Speak(const char *path)
         for (int i = 0; i < num_samples; i++)
         {
             int32_t current_sample = samples[i];
-            current_sample = current_sample / GLOBAL_VOLUME_DIVIDER;
+            
+            if (g_volume_level == 0) {
+                current_sample = 0;
+            } else {
+                current_sample = current_sample / vol_dividers[g_volume_level];
+            }
 
             if (is_first_chunk)
             {
@@ -208,4 +226,9 @@ esp_err_t Speaker_Speak(const char *path)
 void Speaker_Stop(void)
 {
     audio_force_stop = true;
+}
+
+void audio_set_volume(uint8_t vol)
+{
+    g_volume_level = (vol > 10) ? 10 : vol;
 }

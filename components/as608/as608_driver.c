@@ -337,7 +337,10 @@ esp_err_t as608_driver_init(as608_config_t *config)
     CHECK(gpio_config(&io_conf));
     // CHECK(gpio_wakeup_enable(s_cfg.irq_pin, GPIO_INTR_HIGH_LEVEL));
     // CHECK(esp_sleep_enable_gpio_wakeup());
+    esp_log_level_set("gpio", ESP_LOG_NONE);
     esp_err_t err = gpio_install_isr_service(0);
+    esp_log_level_set("gpio", ESP_LOG_INFO);
+    
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
     {
         return err;
@@ -443,6 +446,9 @@ esp_err_t as608_wait_for_touch(uint32_t timeout_ms)
         // Chờ tín hiệu từ hàm ngắt ISR
         if (xSemaphoreTake(s_irq_sem, tick_timeout) == pdTRUE)
         {
+            // NGAY LẬP TỨC: Tắt bão ngắt Level nếu máy vừa tỉnh từ Light Sleep
+            gpio_set_intr_type(s_cfg.irq_pin, GPIO_INTR_POSEDGE);
+
             // DEBOUNCE (LỌC NHIỄU):
             // Ngay khi vừa nhận tín hiệu ngắt, chờ 20ms để tín hiệu ổn định
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -639,4 +645,12 @@ esp_err_t cmd_load_char(uint8_t buffer_id, uint16_t page_id)
 
     uint8_t buf[16];
     return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
+}
+
+void as608_driver_force_wakeup(void)
+{
+    if (s_irq_sem)
+    {
+        xSemaphoreGive(s_irq_sem);
+    }
 }

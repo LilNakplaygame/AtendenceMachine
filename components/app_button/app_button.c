@@ -66,6 +66,9 @@ static void button_task(void *arg)
     {
         xTaskNotifyWait(0, UINT32_MAX, &events, portMAX_DELAY);
 
+        // NGAY LẬP TỨC: Tắt bão ngắt Level nếu máy vừa tỉnh từ Light Sleep
+        gpio_set_intr_type(s_config.gpio_num, GPIO_INTR_ANYEDGE);
+
         // 1. ƯU TIÊN XỬ LÝ NHIỄU TRƯỚC
         if (events & EVT_PIN_CHANGE)
         {
@@ -145,18 +148,10 @@ esp_err_t app_button_init(app_button_config_t *config)
     xTaskCreate(button_task, "btn_task", 3072, NULL, 10, &s_task_handle);
 
     // 4. Cài đặt ISR
+    esp_log_level_set("gpio", ESP_LOG_NONE);
     gpio_install_isr_service(0);
+    esp_log_level_set("gpio", ESP_LOG_INFO);
     gpio_isr_handler_add(s_config.gpio_num, gpio_isr_handler, NULL);
-
-    // Enable Wakeup nếu cần
-    if (s_config.active_level == 0)
-    {
-        esp_sleep_enable_ext0_wakeup(s_config.gpio_num, 0);
-    }
-    else
-    {
-        esp_sleep_enable_ext0_wakeup(s_config.gpio_num, 1);
-    }
 
     ESP_LOGI(TAG, "Button initialized on GPIO %d", s_config.gpio_num);
     return ESP_OK;

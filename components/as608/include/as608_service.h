@@ -33,6 +33,7 @@ extern "C"
     esp_err_t as608_service_extract_template(uint8_t buffer_id, uint8_t *template_data, uint16_t *len);
     esp_err_t as608_service_load_template(uint8_t buffer_id, const uint8_t *template_data, uint16_t len);
     esp_err_t as608_service_load_from_flash(uint8_t buffer_id, uint16_t finger_id);
+    void as608_service_force_wakeup(void);
 
 #ifdef __cplusplus
 }

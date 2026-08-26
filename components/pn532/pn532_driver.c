@@ -61,10 +61,17 @@ esp_err_t pn532_init(pn532_io_handle_t io_handle)
         io_handle->IRQQueue = xQueueCreate(1, sizeof(gpio_num_t));
 
         // install IRQ handler
+        esp_log_level_set("gpio", ESP_LOG_NONE);
         esp_err_t isr_err = gpio_install_isr_service(0);
-        if (isr_err != ESP_OK && isr_err != ESP_ERR_INVALID_STATE)
+        esp_log_level_set("gpio", ESP_LOG_INFO);
+        
+        if (isr_err == ESP_OK || isr_err == ESP_ERR_INVALID_STATE)
         {
-            ESP_LOGE(TAG, "Loi cai dat ISR Service: %s", esp_err_to_name(isr_err));
+            ESP_LOGD(TAG, "ISR service installed");
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Loi cai isr: %s", esp_err_to_name(isr_err));
         }
 
         // Thêm chân IRQ của PN532 vào dịch vụ Ngắt
@@ -353,6 +360,8 @@ esp_err_t pn532_wait_ready(pn532_io_handle_t io_handle, int32_t timeout)
 
     if (res)
     {
+        // NGAY LẬP TỨC: Tắt bão ngắt Level nếu máy vừa tỉnh từ Light Sleep
+        gpio_set_intr_type(io_handle->irq, GPIO_INTR_NEGEDGE);
         return ESP_OK;
     }
     ESP_LOGE(TAG, "loi 4.1.2.1");
@@ -547,4 +556,15 @@ esp_err_t pn532_hard_wake_up(pn532_io_handle_t io_handle)
     }
 
     return err;
+}
+
+void pn532_force_wakeup(pn532_io_handle_t io_handle)
+{
+#ifdef CONFIG_ENABLE_IRQ_ISR
+    if (io_handle && io_handle->IRQQueue != NULL)
+    {
+        gpio_num_t dummy = GPIO_NUM_NC;
+        xQueueSend(io_handle->IRQQueue, &dummy, 0);
+    }
+#endif
 }

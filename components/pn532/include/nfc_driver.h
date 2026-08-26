@@ -54,6 +54,7 @@ extern "C"
     esp_err_t nfc_driver_write_block(uint8_t block_num, const nfc_block_data_t *in_data);
     esp_err_t nfc_driver_sleep(void);
     esp_err_t nfc_driver_wake(void);
+    void nfc_driver_force_wakeup(void);
 #ifdef __cplusplus
 }
 #endif

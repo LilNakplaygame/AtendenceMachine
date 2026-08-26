@@ -99,3 +99,8 @@ esp_err_t nfc_service_wake(void)
 {
     return nfc_driver_wake();
 }
+
+void nfc_service_force_wakeup(void)
+{
+    nfc_driver_force_wakeup();
+}

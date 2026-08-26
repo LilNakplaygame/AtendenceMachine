@@ -131,6 +131,7 @@ extern "C"
     esp_err_t pn532_read_ack(pn532_io_handle_t io_handle);
     esp_err_t pn532_hard_power_down(pn532_io_handle_t io_handle);
     esp_err_t pn532_hard_wake_up(pn532_io_handle_t io_handle);
+    void pn532_force_wakeup(pn532_io_handle_t io_handle);
 #ifdef __cplusplus
 }
 #endif

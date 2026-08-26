@@ -27,6 +27,7 @@ extern "C"
     esp_err_t nfc_service_verify_and_read(nfc_tag_info_t *tag, uint8_t block, uint8_t *key, uint8_t *out_data);
     esp_err_t nfc_service_sleep(void);
     esp_err_t nfc_service_wake(void);
+    void nfc_service_force_wakeup(void);
 #ifdef __cplusplus
 }
 #endif

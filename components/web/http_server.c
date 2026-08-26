@@ -23,7 +23,7 @@
 #include "http_client.h"
 #include "app_mdns.h"
 #include "Sheet.h"
-
+#include "audio.h"
 #define IP_LOCK_TIMEOUT_SEC 300
 #define MAX_JSON_BODY_SIZE 4096
 
@@ -859,41 +859,6 @@ static esp_err_t enroll_master_handler(httpd_req_t *req)
     return send_json_status(req, true, "Waiting for card");
 }
 
-static void deep_sleep_timer_cb(void *arg)
-{
-    ESP_LOGW(TAG, "Entering Deep Sleep now...");
-}
-
-static esp_err_t deep_sleep_handler(httpd_req_t *req)
-{
-    if (check_permissions(req, false) != ESP_OK)
-        return ESP_OK;
-    http_drain_body(req);
-
-    send_json_status(req, true, "sleeping_in_500ms");
-
-    esp_timer_create_args_t args = {
-        .callback = deep_sleep_timer_cb,
-        .name = "ds_timer"};
-
-    esp_timer_handle_t timer = NULL;
-    esp_err_t err = esp_timer_create(&args, &timer);
-    if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "esp_timer_create failed: %s", esp_err_to_name(err));
-        return send_json_status(req, false, "timer_create_failed");
-    }
-
-    err = esp_timer_start_once(timer, 500000);
-    if (err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "esp_timer_start_once failed: %s", esp_err_to_name(err));
-        esp_timer_delete(timer);
-        return send_json_status(req, false, "timer_start_failed");
-    }
-
-    return ESP_OK;
-}
 
 static esp_err_t enroll_status_handler(httpd_req_t *req)
 {
@@ -1433,6 +1398,63 @@ static esp_err_t restore_status_handler(httpd_req_t *req)
     return httpd_resp_sendstr(req, resp);
 }
 
+static esp_err_t api_volume_get_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+        
+    uint8_t vol = 5;
+    nvs_handle_t my_handle;
+    if (nvs_open("storage", NVS_READONLY, &my_handle) == ESP_OK)
+    {
+        nvs_get_u8(my_handle, "volume", &vol);
+        nvs_close(my_handle);
+    }
+    
+    char res[64];
+    snprintf(res, sizeof(res), "{\"volume\": %d}", vol);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, res);
+}
+
+static esp_err_t api_volume_post_handler(httpd_req_t *req)
+{
+    if (check_permissions(req, true) != ESP_OK)
+        return ESP_OK;
+
+    char content[128] = {0};
+    int ret = httpd_req_recv(req, content, MIN(req->content_len, sizeof(content) - 1));
+    if (ret <= 0) return ESP_FAIL;
+
+    cJSON *json = cJSON_Parse(content);
+    if (!json) return ESP_FAIL;
+
+    cJSON *vol_json = cJSON_GetObjectItem(json, "volume");
+    if (vol_json && cJSON_IsNumber(vol_json))
+    {
+        uint8_t vol = (uint8_t)vol_json->valueint;
+        if (vol > 10) vol = 10;
+        
+        nvs_handle_t my_handle;
+        if (nvs_open("storage", NVS_READWRITE, &my_handle) == ESP_OK)
+        {
+            nvs_set_u8(my_handle, "volume", vol);
+            nvs_commit(my_handle);
+            nvs_close(my_handle);
+        }
+        
+        audio_set_volume(vol);
+        
+        cJSON_Delete(json);
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(req, "{\"status\":\"success\"}");
+    }
+    
+    cJSON_Delete(json);
+    httpd_resp_set_status(req, "400 Bad Request");
+    return httpd_resp_sendstr(req, "{\"status\":\"error\"}");
+}
+
 esp_err_t start_webserver(void)
 {
     if (s_server)
@@ -1477,7 +1499,7 @@ esp_err_t start_webserver(void)
         {"/settings/change_password", HTTP_POST, settings_change_password_handler, NULL},
         // {"/settings/master_status", HTTP_GET, master_status_handler, NULL},
         // {"/settings/enroll_master", HTTP_POST, enroll_master_handler, NULL},
-        {"/settings/deep_sleep", HTTP_POST, deep_sleep_handler, NULL},
+
         {"/debug/update", HTTP_POST, ota_update_handler, NULL},
         {"/enroll_status", HTTP_GET, enroll_status_handler, NULL},
         {"/ping", HTTP_GET, ping_handler, NULL},
@@ -1492,7 +1514,10 @@ esp_err_t start_webserver(void)
         {"/download_logs", HTTP_GET, members_logs_download_handler, NULL},
         {"/api/backup", HTTP_GET, backup_download_handler, NULL},
         {"/api/restore", HTTP_POST, backup_upload_handler, NULL},
-        {"/api/restore_status", HTTP_GET, restore_status_handler, NULL}};
+        {"/api/restore_status", HTTP_GET, restore_status_handler, NULL},
+        {"/api/volume", HTTP_GET, api_volume_get_handler, NULL},
+        {"/api/volume", HTTP_POST, api_volume_post_handler, NULL}
+    };
 
     int num_uris = sizeof(uris) / sizeof(uris[0]);
     for (int i = 0; i < num_uris; i++)

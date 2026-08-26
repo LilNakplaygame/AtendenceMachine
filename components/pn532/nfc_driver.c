@@ -335,3 +335,11 @@ esp_err_t nfc_driver_wake(void)
     }
     return pn532_hard_wake_up(pn532_handle);
 }
+
+void nfc_driver_force_wakeup(void)
+{
+    if (pn532_handle)
+    {
+        pn532_force_wakeup(pn532_handle);
+    }
+}

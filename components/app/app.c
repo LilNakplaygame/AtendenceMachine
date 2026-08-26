@@ -20,6 +20,7 @@
 #include "esp_crt_bundle.h"
 #include "mbedtls/base64.h"
 #include "as608_service.h"
+#include "nfc_service.h"
 
 #include "app_defs.h"
 #include "app_ui.h"
@@ -33,6 +34,7 @@
 #include "web_portal.h"
 #include "time_sync.h"
 #include "web_debug.h"
+#include "http_server.h"
 #include <stdio.h>
 #include "web_auth.h"
 #include "W25Q.h"
@@ -288,7 +290,7 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
 
     if (strcmp(enroll_type, "card") == 0) // <--- Fix thành "rfid" thay vì "card" cho khớp với web
     {
-        app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Please scan card...");
+        app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "");
         esp_err_t err_card = app_sensors_wait_for_card(uid, sizeof(uid));
 
         if (err_card != ESP_OK)
@@ -323,7 +325,7 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
             app_sensors_rollback_finger(old_fid);
         }
 
-        app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "Please place finger...");
+        app_ui_send_event(UI_EVT_ENROLL_START, current_user.name, current_user.user_id, "");
         esp_err_t err_finger = app_sensors_wait_for_finger(&fid);
 
         if (err_finger != ESP_OK)
@@ -370,43 +372,6 @@ esp_err_t app_user_enroll(const char *user_id, const char *enroll_type)
     return ESP_OK;
 }
 
-static void enroll_master_task(void *arg)
-{
-    app_ui_send_event(UI_EVT_ENROLL_START, "SYSTEM", "MASTER", "Please scan card...");
-
-    char uid[21] = {0};
-    if (app_sensors_wait_for_card(uid, sizeof(uid)) == ESP_OK)
-    {
-        nvs_handle_t h;
-        if (nvs_open("storage", NVS_READWRITE, &h) == ESP_OK)
-        {
-            nvs_set_str(h, "master_card", uid);
-            nvs_commit(h);
-            nvs_close(h);
-            ESP_LOGI(TAG, "Master Card saved to NVS: %s", uid);
-            app_ui_send_event(UI_EVT_ENROLL_SUCCESS, "SYSTEM", "MASTER", "Card Saved!");
-        }
-        else
-        {
-            app_ui_send_event(UI_EVT_ENROLL_FAIL, "SYSTEM", "MASTER", "NVS Error!");
-        }
-    }
-    else
-    {
-        app_ui_send_event(UI_EVT_ENROLL_FAIL, "SYSTEM", "MASTER", "Timeout / Error!");
-    }
-
-    app_set_state(SYS_STATE_IDLE);
-    vTaskDelete(NULL);
-}
-
-void app_trigger_enroll_master(void)
-{
-    if (app_set_state(SYS_STATE_ENROLLING))
-    {
-        xTaskCreate(enroll_master_task, "enroll_master", 4096, NULL, 5, NULL);
-    }
-}
 
 static void enroll_async_worker_task(void *pvParameters)
 {
@@ -479,6 +444,9 @@ void app_trigger_enroll_async(const char *id, const char *type)
         xSemaphoreGive(s_enroll_mutex);
     }
     xTaskCreate(enroll_async_worker_task, "enroll_worker", 8192, NULL, 5, NULL);
+
+    as608_service_force_wakeup();
+    nfc_service_force_wakeup();
 }
 
 esp_err_t app_user_delete(const char *user_id_to_delete)
@@ -974,7 +942,9 @@ esp_err_t app_init(void)
             wifi_manager_retain(); // Kích hoạt sóng SoftAP
         }
 
-        web_portal_init();                // Bật Web Server
+        web_portal_init();                // Bật Timer Portal
+        start_webserver();                // Ép bật Web Server để nhận OTA
+        app_mdns_advertise_web(80);
         esp_log_set_vprintf(web_vprintf); // Chuyển log lên Web
 
         // Chặn luồng: Nằm im ở đây chờ nạp OTA, máy không chạy bất cứ task nào khác để tránh Crash lại.
@@ -1023,6 +993,14 @@ esp_err_t app_init(void)
 
     // BƯỚC 5: KHỞI TẠO WI-FI (Phát tín hiệu kết nối - LUÔN GỌI SAU CÙNG)
     app_set_crash_breadcrumb("Dang khoi tao Mang Wi-Fi");
+
+    esp_pm_config_t pm_config = {
+        .max_freq_mhz = 240,
+        .min_freq_mhz = 40,
+        .light_sleep_enable = true
+    };
+    esp_pm_configure(&pm_config);
+
     wifi_manager_init();
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
 
@@ -1042,17 +1020,19 @@ esp_err_t app_init(void)
     web_portal_init();
     esp_log_set_vprintf(web_vprintf);
 
-    // uint8_t debug_mode = 0;
-    // nvs_handle_t my_handle;
-    // if (nvs_open("storage", NVS_READONLY, &my_handle) == ESP_OK)
-    // {
-    //     nvs_get_u8(my_handle, "web_mode", &debug_mode);
-    //     nvs_close(my_handle);
-    // }
-    // if (debug_mode == 1)
-    // {
-    //     xTaskCreate(open_web_task, "open_web_task", 8192, NULL, 5, NULL);
-    // }
+    uint8_t debug_mode = 0;
+    nvs_handle_t my_handle;
+    if (nvs_open("storage", NVS_READWRITE, &my_handle) == ESP_OK)
+    {
+        nvs_get_u8(my_handle, "web_mode", &debug_mode);
+        if (debug_mode == 1)
+        {
+            nvs_set_u8(my_handle, "web_mode", 0);
+            nvs_commit(my_handle);
+            ESP_LOGI(TAG, "Đã quét thấy cờ web_mode=1 -> Bật Web Server & Đặt lại cờ về 0.");
+        }
+        nvs_close(my_handle);
+    }
 
     app_set_crash_breadcrumb("Dang tao Task Attendance & Logging");
     xTaskCreatePinnedToCore(task_attendance, "app_attendance", 4096, NULL, 15, NULL, 0);
@@ -1061,8 +1041,17 @@ esp_err_t app_init(void)
 
     ESP_LOGI(TAG, "Application Ready!");
     app_set_crash_breadcrumb("Khoi tao hoan tat. Dang chay Task...");
-    app_set_state(SYS_STATE_IDLE);
-    app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
+    
+    if (debug_mode == 1)
+    {
+        app_set_state(SYS_STATE_WEB_ADMIN);
+        xTaskCreate(open_web_task, "open_web_task", 8192, NULL, 5, NULL);
+    }
+    else
+    {
+        app_set_state(SYS_STATE_IDLE);
+        app_ui_send_event(UI_EVT_IDLE, NULL, NULL, NULL);
+    }
 
     return ESP_OK;
 }

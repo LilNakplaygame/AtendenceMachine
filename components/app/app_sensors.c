@@ -3,6 +3,8 @@
 #include "esp_log.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
+#include "esp_sleep.h"
+#include "driver/gpio.h"
 
 #include "nfc_service.h"
 #include "as608_service.h"
@@ -72,7 +74,7 @@ static void task_rfid(void *arg)
             last_activity_time = xTaskGetTickCount(); // Reset lại thời gian rảnh
         }
 
-        esp_err_t ret = nfc_service_check_card(&tag, 1000);
+        esp_err_t ret = nfc_service_check_card(&tag, portMAX_DELAY);
 
         if (ret == ESP_OK)
         {
@@ -146,10 +148,6 @@ static void task_rfid(void *arg)
                 nfc_service_sleep();
                 is_sleeping = true;
                 vTaskDelay(pdMS_TO_TICKS(1000));
-            }
-            else
-            {
-                vTaskDelay(pdMS_TO_TICKS(50));
             }
         }
     }
@@ -245,7 +243,7 @@ static void task_finger(void *arg)
 
         else if (state == SYS_STATE_IDLE || state == SYS_STATE_WEB_ADMIN)
         {
-            if (as608_service_scan(AS608_CHAR_BUFFER_1, 200) == ESP_OK)
+            if (as608_service_scan(AS608_CHAR_BUFFER_1, 500) == ESP_OK)
             {
                 attendance_event_t evt;
                 memset(&evt, 0, sizeof(attendance_event_t));
@@ -282,8 +280,6 @@ static void task_finger(void *arg)
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
-
-        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
 
@@ -293,6 +289,7 @@ esp_err_t app_sensors_wait_for_card(char *out_uid, size_t max_len)
     xQueueReset(s_rfid_enroll_queue);
 
     s_wait_card_enroll = true;
+    app_ui_send_event(UI_EVT_ENROLL_CARD, NULL, NULL, "Tap your card");
     char rx_uid[21] = {0};
     esp_err_t ret = ESP_ERR_TIMEOUT;
 
@@ -349,6 +346,9 @@ void app_sensors_rollback_finger(uint16_t fid)
 void app_sensors_init(QueueHandle_t main_attendance_queue)
 {
     ESP_LOGI(TAG, "Initializing Hardware Sensors...");
+    
+    // Cấu hình wakeup sẽ được bật/tắt linh hoạt khi màn hình tắt/mở để tránh Bão Ngắt (Interrupt Storm)
+    esp_sleep_enable_gpio_wakeup();
 
     s_main_attendance_queue = main_attendance_queue;
 

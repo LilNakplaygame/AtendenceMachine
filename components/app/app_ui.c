@@ -14,8 +14,13 @@
 #include "wifi_manager.h"
 #include "spiffs_mgr.h"
 #include "bsp_data_spi_bus.h"
+#include "esp_pm.h"
+#include "app_defs.h"
+#include "driver/gpio.h"
 
 static const char *TAG = "UI_MODULE";
+
+static esp_pm_lock_handle_t s_lcd_pm_lock = NULL;
 
 extern char g_mac_str[13];
 extern volatile bool audio_force_stop;
@@ -41,6 +46,44 @@ static TaskHandle_t TFT_task_handle = NULL;
 static TaskHandle_t audio_task_handle = NULL;
 
 extern int app_get_battery_mv(void);
+
+static void ui_enter_sleep_mode(void)
+{
+    if (s_is_screen_on)
+    {
+        TFT_ShutDown();
+        if (s_lcd_pm_lock)
+        {
+            gpio_wakeup_enable(AS608_IRQ_GPIO_NUM, GPIO_INTR_HIGH_LEVEL);
+            gpio_wakeup_enable(PN532_IRQ_GPIO_NUM, GPIO_INTR_LOW_LEVEL);
+            gpio_wakeup_enable(BUTTON_GPIO_NUM, GPIO_INTR_LOW_LEVEL);
+            esp_pm_lock_release(s_lcd_pm_lock);
+        }
+        s_is_screen_on = false;
+    }
+}
+
+static void ui_exit_sleep_mode(void)
+{
+    if (!s_is_screen_on)
+    {
+        TFT_Unsleep();
+        gpio_wakeup_disable(AS608_IRQ_GPIO_NUM);
+        gpio_set_intr_type(AS608_IRQ_GPIO_NUM, GPIO_INTR_POSEDGE);
+        
+        gpio_wakeup_disable(PN532_IRQ_GPIO_NUM);
+        gpio_set_intr_type(PN532_IRQ_GPIO_NUM, GPIO_INTR_NEGEDGE);
+        
+        gpio_wakeup_disable(BUTTON_GPIO_NUM);
+        gpio_set_intr_type(BUTTON_GPIO_NUM, GPIO_INTR_ANYEDGE);
+
+        if (s_lcd_pm_lock)
+        {
+            esp_pm_lock_acquire(s_lcd_pm_lock);
+        }
+        s_is_screen_on = true;
+    }
+}
 
 static void send_audio_safe(const char *path)
 {
@@ -239,11 +282,15 @@ static void ui_draw_popup(const char *id, const char *name, const char *msg, boo
     }
 }
 
-static void ui_draw_enroll_layout(void)
+static void ui_draw_enroll_layout(const char *msg)
 {
     TFT_FillScreen(COLOR_BG_ENROLL);
     TFT_FillRectangle(0, 0, 320, 40, TFT_ORANGE);
     TFT_PrintCentered(10, "ENROLL", Font_11x18, TFT_BLACK, TFT_ORANGE);
+    
+    if (msg && strlen(msg) > 0) {
+        TFT_PrintCentered(110, msg, Font_11x18, TFT_WHITE, COLOR_BG_ENROLL);
+    }
 }
 
 static void ui_update_enroll_step(const char *step_msg, uint16_t text_color)
@@ -335,8 +382,7 @@ static void TFT_task(void *pvParameters)
 
             if (!s_is_screen_on && cmd.event != UI_EVT_SLEEP && cmd.event != UI_EVT_WIFI_STATE_CHANGED)
             {
-                TFT_Unsleep();
-                s_is_screen_on = true;
+                ui_exit_sleep_mode();
             }
 
             ui_event_t previous_state = current_state;
@@ -440,15 +486,7 @@ static void TFT_task(void *pvParameters)
                 break;
 
             case UI_EVT_ENROLL_START:
-                send_audio_safe("/sdcard/audio/enr_start.wav");
-                if (strcmp(cmd.user_id, "ADMIN") == 0)
-                {
-                    ui_draw_master_card_prompt();
-                }
-                else
-                {
-                    ui_draw_enroll_layout();
-                }
+                ui_draw_enroll_layout(cmd.msg);
                 wait_time = portMAX_DELAY;
                 break;
 
@@ -586,8 +624,7 @@ static void TFT_task(void *pvParameters)
                 break;
 
             case UI_EVT_SLEEP:
-                TFT_ShutDown();
-                s_is_screen_on = false;
+                ui_enter_sleep_mode();
                 wait_time = portMAX_DELAY;
                 break;
 
@@ -605,16 +642,14 @@ static void TFT_task(void *pvParameters)
             if (current_state == UI_EVT_LOW_BATTERY_WARNING)
             {
                 current_state = UI_EVT_SLEEP;
-                TFT_ShutDown();
-                s_is_screen_on = false;
+                ui_enter_sleep_mode();
                 wait_time = portMAX_DELAY;
             }
             else if (current_state == UI_EVT_WEB_ON)
             {
                 // Chỉ tắt màn hình cho đỡ tốn pin, giữ nguyên trạng thái WEB_ON ngầm
                 current_state = UI_EVT_SLEEP;
-                TFT_ShutDown();
-                s_is_screen_on = false;
+                ui_enter_sleep_mode();
                 wait_time = portMAX_DELAY;
             }
             else if (current_state == UI_EVT_ACCESS_GRANTED || current_state == UI_EVT_ACCESS_DENIED ||
@@ -643,8 +678,7 @@ static void TFT_task(void *pvParameters)
                 if (idle_time_counter >= SLEEP_TIMEOUT_MS)
                 {
                     current_state = UI_EVT_SLEEP;
-                    TFT_ShutDown();
-                    s_is_screen_on = false;
+                    ui_enter_sleep_mode();
                     wait_time = portMAX_DELAY;
                 }
                 else
@@ -659,6 +693,11 @@ static void TFT_task(void *pvParameters)
 void app_ui_init(void)
 {
     ESP_LOGI(TAG, "Khoi tao phan cung UI (Man hinh, Loa)...");
+
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "lcd_lock", &s_lcd_pm_lock);
+    if (s_lcd_pm_lock) {
+        esp_pm_lock_acquire(s_lcd_pm_lock);
+    }
 
     if (SPIFFS_Manager_Mount() != ESP_OK)
     {

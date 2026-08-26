@@ -255,3 +255,8 @@ esp_err_t as608_service_load_from_flash(uint8_t buffer_id, uint16_t finger_id)
     AS608_UNLOCK();
     return ret;
 }
+
+void as608_service_force_wakeup(void)
+{
+    as608_driver_force_wakeup();
+}

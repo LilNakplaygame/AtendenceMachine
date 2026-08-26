@@ -21,8 +21,9 @@ static void ap_timeout_callback(void *arg)
     if (!s_ap_is_open)
         return;
 
-    ESP_LOGW(TAG, "⏰ Hết %d phút! Tự động đánh sập SoftAP tiết kiệm Pin.", AP_TIMEOUT_MINUTES);
+    ESP_LOGW(TAG, "⏰ Hết %d phút! Tự động đánh sập SoftAP và Web Server để tiết kiệm Pin.", AP_TIMEOUT_MINUTES);
 
+    stop_webserver();
     wifi_manager_release();
     s_ap_is_open = false;
 
@@ -34,14 +35,6 @@ esp_err_t web_portal_init(void)
     if (s_web_is_initialized)
         return ESP_OK;
 
-    if (start_webserver() != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Lỗi không thể khởi động Web Server ngầm!");
-        return ESP_FAIL;
-    }
-    app_mdns_advertise_web(80);
-    s_web_is_initialized = true;
-
     const esp_timer_create_args_t targs = {
         .callback = ap_timeout_callback,
         .arg = NULL,
@@ -49,12 +42,22 @@ esp_err_t web_portal_init(void)
         .skip_unhandled_events = true};
     esp_timer_create(&targs, &s_timeout_timer);
 
-    ESP_LOGI(TAG, "✅ Web Server chạy ngầm 24/24 thành công!");
+    s_web_is_initialized = true;
+    ESP_LOGI(TAG, "✅ Web Portal Initialized (Web Server is OFF by default)!");
     return ESP_OK;
 }
 
 esp_err_t web_portal_open(void)
 {
+    if (start_webserver() != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Lỗi không thể bật Web Server!");
+    }
+    else
+    {
+        app_mdns_advertise_web(80);
+    }
+
     if (s_ap_is_open)
     {
         web_portal_kick();
@@ -89,9 +92,10 @@ esp_err_t web_portal_close(void)
     if (s_timeout_timer)
         esp_timer_stop(s_timeout_timer);
 
+    stop_webserver();
     wifi_manager_release();
     s_ap_is_open = false;
-    ESP_LOGI(TAG, "Đã đóng SoftAP thủ công.");
+    ESP_LOGI(TAG, "Đã đóng SoftAP và Web Server thủ công.");
     return ESP_OK;
 }
 

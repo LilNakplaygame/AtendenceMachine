@@ -36,28 +36,6 @@
             background-color: #003359;
         }
 
-        .btn-deep-sleep {
-            background-color: #c62828;
-            color: white;
-            padding: 10px 24px;
-            border: none;
-            border-radius: 4px;
-            cursor: pointer;
-            font-size: 16px;
-            font-weight: normal;
-            transition: background 0.3s;
-        }
-
-        .btn-deep-sleep:hover {
-            background-color: #8e0000;
-        }
-
-        .deep-sleep-wrap {
-            text-align: center;
-            margin-top: 30px;
-            margin-bottom: 20px;
-        }
-
         .btn-show-qr {
             background-color: #1282a2;
             color: white;
@@ -199,11 +177,23 @@
                 </div>
             </div>
 
-            <div class="deep-sleep-wrap">
-                <button id="btn-deep-sleep" type="button" class="btn-deep-sleep">
-                    Enter Deep Sleep
-                </button>
+            <div class="card-grid" style="margin-top: 20px;">
+                <!-- 3. VOLUME CONTROL CARD -->
+                <div class="card-wifi">
+                    <h3 style="color: #004a80; margin-top: 0; margin-bottom: 15px; text-align: center;">🔊 Speaker Volume</h3>
+                    <div style="text-align: center; padding: 10px;">
+                        <input type="range" id="volumeSlider" min="0" max="10" value="5" oninput="document.getElementById('volValue').innerText=this.value" style="width: 100%; margin: 15px 0; cursor: pointer;">
+                        <div style="font-size: 18px; font-weight: bold; color: #004a80;">
+                            Level: <span id="volValue">5</span>
+                        </div>
+                        <button onclick="saveVolume()" class="btn-show-qr" style="background-color: #034078; margin-top: 15px;">
+                            💾 Save Volume
+                        </button>
+                    </div>
+                </div>
             </div>
+
+
 
         </div>
     </section>
@@ -223,6 +213,43 @@
         // =========================================================
         // 1. CHANGE PASSWORD
         // =========================================================
+        
+        window.addEventListener('load', () => {
+            loadVolume();
+        });
+
+        function loadVolume() {
+            fetch('/api/volume')
+                .then(r => r.json())
+                .then(data => {
+                    if (data && data.volume !== undefined) {
+                        document.getElementById('volumeSlider').value = data.volume;
+                        document.getElementById('volValue').innerText = data.volume;
+                    }
+                })
+                .catch(err => console.error("Error loading volume:", err));
+        }
+
+        function saveVolume() {
+            const vol = parseInt(document.getElementById('volumeSlider').value);
+            showLoader(true);
+            fetch('/api/volume', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ volume: vol })
+            })
+            .then(r => r.json())
+            .then(data => {
+                showLoader(false);
+                if(data.status === 'success') showToast("Đã lưu âm lượng thành công!");
+                else showToast("Lỗi khi lưu âm lượng!");
+            })
+            .catch(err => {
+                showLoader(false);
+                showToast("Lỗi kết nối!");
+            });
+        }
+
         document.getElementById('changePassForm')?.addEventListener('submit', function (e) {
             e.preventDefault();
             const oldPass = document.getElementById('oldPass').value;
@@ -345,16 +372,7 @@
             }, 1000); // Cứ 1 giây hỏi ESP32 một lần
         }
 
-        // =========================================================
-        // 3. DEEP SLEEP
-        // =========================================================
-        document.getElementById('btn-deep-sleep')?.addEventListener('click', function () {
-            if (confirm("Shut down device to Deep Sleep?")) {
-                const req = new XMLHttpRequest();
-                req.open("POST", "/settings/deep_sleep", true);
-                req.send("{}");
-            }
-        });
+
     </script>
     <script src="/common.js"></script>
 </body>
