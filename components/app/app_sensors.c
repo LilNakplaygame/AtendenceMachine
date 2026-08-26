@@ -110,9 +110,9 @@ static void task_rfid(void *arg)
                 // Đang ở chế độ thêm thẻ mới
                 xQueueOverwrite(s_rfid_enroll_queue, uid_str);
             }
-            else if (state == SYS_STATE_IDLE)
+            else if (state == SYS_STATE_IDLE || state == SYS_STATE_WEB_ADMIN)
             {
-                // Đang rảnh rỗi -> Cho phép điểm danh
+                // Đang rảnh rỗi hoặc mở Web -> Cho phép điểm danh
                 attendance_event_t new_event;
                 memset(&new_event, 0, sizeof(attendance_event_t));
                 new_event.type = RFID;
@@ -215,7 +215,7 @@ static void task_finger(void *arg)
 
             app_ui_send_event(UI_EVT_ENROLL_STEP_REMOVE, NULL, NULL, "Remove finger...");
             as608_service_resume();
-            vTaskDelay(pdMS_TO_TICKS(1500));
+            vTaskDelay(pdMS_TO_TICKS(300)); // Đã giảm từ 1500ms xuống 300ms (đủ để giao diện cập nhật và người dùng chuẩn bị nhấn lại)
 
             app_ui_send_event(UI_EVT_ENROLL_STEP_2, NULL, NULL, "Place again (2/2)");
             if (as608_service_scan(AS608_CHAR_BUFFER_2, 10000) != ESP_OK)
@@ -243,7 +243,7 @@ static void task_finger(void *arg)
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
 
-        else if (state == SYS_STATE_IDLE)
+        else if (state == SYS_STATE_IDLE || state == SYS_STATE_WEB_ADMIN)
         {
             if (as608_service_scan(AS608_CHAR_BUFFER_1, 200) == ESP_OK)
             {
@@ -268,7 +268,8 @@ static void task_finger(void *arg)
                 }
 
                 as608_service_resume();
-                vTaskDelay(pdMS_TO_TICKS(1000));
+                // Giảm thời gian chờ sau khi quét thành công từ 1000ms xuống 500ms để tăng tốc độ điểm danh liên tục
+                vTaskDelay(pdMS_TO_TICKS(500));
             }
             else
             {

@@ -389,3 +389,28 @@ esp_err_t Sheet_DeleteAllUsers(void)
         return ESP_FAIL;
     }
 }
+
+esp_err_t Sheet_DeleteLogFile(const char* filename)
+{
+    if (filename == NULL || strstr(filename, "..") != NULL || strchr(filename, '/') != NULL || strchr(filename, '\\') != NULL)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    char full_path[64];
+    snprintf(full_path, sizeof(full_path), "%s/%s", DIR_LOGS, filename);
+
+    SDCard_Lock();
+    if (unlink(full_path) == 0)
+    {
+        ESP_LOGI(TAG, "Đã xóa log file: %s", full_path);
+        SDcard_Unlock();
+        return ESP_OK;
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Lỗi xóa log file %s! Errno: %d", full_path, errno);
+        SDcard_Unlock();
+        return ESP_FAIL;
+    }
+}

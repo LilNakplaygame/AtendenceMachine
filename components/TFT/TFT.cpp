@@ -549,7 +549,7 @@ void TFT_DrawBattery(float v_battery, uint16_t bg_color)
     const uint16_t bat_w = 26;
     const uint16_t bat_h = 12;
 
-    float percentage = (v_battery - 3.4f) / (4.15f - 3.4f);
+    float percentage = (v_battery - 3.9f) / (4.2f - 3.9f);
     if (percentage > 1.0f)
         percentage = 1.0f;
     if (percentage < 0.0f)

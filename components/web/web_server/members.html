@@ -235,6 +235,7 @@
                     <p><a href="javascript:void(0)" onclick="openAddModal()">Add Member</a></p>
                     <p><a href="javascript:void(0)" onclick="openImportModal()">Import CSV</a></p>
                     <p><a href="javascript:void(0)" onclick="openLogModal()">Logs Data</a></p>
+                    <p><a href="javascript:void(0)" onclick="deleteAllMembers()" style="color: #dc3545;">Delete All</a></p>
                 </div>
             </div>
         </div>
@@ -374,10 +375,16 @@
                             <option value="">Loading...</option>
                         </select>
                     </div>
-                    <button onclick="downloadCSVLog()"
-                        style="background-color: #28a745; color: white; border: none; padding: 10px 15px; border-radius: 4px; cursor: pointer; font-weight: bold;">
-                        ⬇ Download CSV
-                    </button>
+                    <div>
+                        <button onclick="deleteCSVLog()"
+                            style="background-color: #dc3545; color: white; border: none; padding: 10px 15px; border-radius: 4px; cursor: pointer; font-weight: bold; margin-right: 10px;">
+                            ✖ Delete Log
+                        </button>
+                        <button onclick="downloadCSVLog()"
+                            style="background-color: #28a745; color: white; border: none; padding: 10px 15px; border-radius: 4px; cursor: pointer; font-weight: bold;">
+                            ⬇ Download CSV
+                        </button>
+                    </div>
                 </div>
 
                 <p style="margin: 0 0 10px 0; color: #888; font-size: 0.9rem;">* Displaying the most recent 50 records
@@ -691,6 +698,17 @@
             } catch (err) { showToast("Connection Error!"); } finally { showLoader(false); }
         }
 
+        async function deleteAllMembers() {
+            if (!confirm(`WARNING: Permanently delete ALL members and their fingerprint/card data?\nThis action cannot be undone!`)) return;
+            showLoader(true);
+            try {
+                const response = await fetch('/delete_all', { method: 'POST', headers: { 'Content-Type': 'application/json' }});
+                const resData = await response.json();
+                if (resData.status === 'success') { showToast("All Members Deleted!"); loadMembersList(); }
+                else { showToast("Error deleting members!"); }
+            } catch (err) { showToast("Connection Error!"); } finally { showLoader(false); }
+        }
+
         // --- MODAL CONTROLS ---
         function openAddModal() { document.getElementById("addMemberModal").classList.remove('hidden'); }
         function closeAddModal() { document.getElementById("addMemberModal").classList.add('hidden'); document.getElementById("addMemberForm").reset(); }
@@ -837,6 +855,36 @@
             }
             showToast("Starting download...");
             window.location.href = '/download_logs?file=' + filename;
+        }
+
+        async function deleteCSVLog() {
+            const filename = document.getElementById("logMonthSelect").value;
+            if (!filename) {
+                showToast("Please select a month to delete!");
+                return;
+            }
+            
+            if (!confirm(`Are you sure you want to PERMANENTLY DELETE the log file: ${filename}?`)) return;
+            
+            showLoader(true);
+            try {
+                const response = await fetch('/logs_delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ filename: filename })
+                });
+                const resData = await response.json();
+                if (resData.status === 'success') {
+                    showToast(`Deleted ${filename} successfully!`);
+                    fetchLogMonthList(); // Refresh the list
+                } else {
+                    showToast("Failed to delete log file.");
+                }
+            } catch (err) {
+                showToast("Connection Error!");
+            } finally {
+                showLoader(false);
+            }
         }
 
         window.addEventListener('load', loadMembersList);

@@ -56,13 +56,16 @@ static esp_pm_lock_handle_t s_pm_lock = NULL;
 
 static void IRAM_ATTR as608_isr_handler(void *arg)
 {
-    // Tạm thời tắt ngắt để không bị dội thêm lệnh
-    gpio_intr_disable((gpio_num_t)s_cfg.irq_pin);
+    // KHÔNG GỌI gpio_intr_disable() ở đây vì hàm này nằm trên Flash.
+    // Gọi trong ISR dễ gây Crash (Panic) nếu Flash Cache đang bị tắt.
+    // Dùng GPIO_INTR_POSEDGE kết hợp debounce bằng software là đủ an toàn.
     if (s_irq_sem)
     {
         BaseType_t hp = pdFALSE;
         xSemaphoreGiveFromISR(s_irq_sem, &hp);
-        portYIELD_FROM_ISR(hp);
+        if (hp == pdTRUE) {
+            portYIELD_FROM_ISR();
+        }
     }
 }
 
@@ -301,6 +304,18 @@ esp_err_t cmd_empty(void)
     return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
 }
 
+esp_err_t cmd_set_baudrate(uint8_t multiplier)
+{
+    uint8_t data[2];
+    data[0] = 0x04; // Register 4 is for Baud Rate
+    data[1] = multiplier;
+
+    CHECK(send_packet(AS608_CMD_WRITE_REG, data, 2));
+
+    uint8_t buf[16];
+    return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
+}
+
 esp_err_t as608_driver_init(as608_config_t *config)
 {
     if (config == NULL)
@@ -347,10 +362,58 @@ esp_err_t as608_driver_init(as608_config_t *config)
     uart_flush(s_cfg.uart_port);
 
     s_is_initialized = true;
+    esp_pm_lock_create(ESP_PM_APB_FREQ_MAX, 0, "as608_lock", &s_pm_lock);
+
+    // ==========================================
+    // AUTO-BAUDRATE DETECTION & UPGRADE
+    // ==========================================
+    uint8_t dummy_table[32];
+    ESP_LOGI(TAG, "Kiem tra module AS608 o baudrate %d...", s_cfg.baud_rate);
+    
+    // Thử giao tiếp với baudrate mục tiêu (ví dụ 115200)
+    err = cmd_read_index_table(0, dummy_table);
+    
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Giao tiep AS608 OK o baudrate %d", s_cfg.baud_rate);
+    } 
+    else 
+    {
+        ESP_LOGW(TAG, "Khong the ket noi o baudrate %d, thu fallback ve 57600...", s_cfg.baud_rate);
+        uart_set_baudrate(s_cfg.uart_port, 57600);
+        vTaskDelay(pdMS_TO_TICKS(50));
+        
+        err = cmd_read_index_table(0, dummy_table);
+        if (err == ESP_OK) {
+            ESP_LOGW(TAG, "AS608 dang o toc do cu (57600). Bat dau gui lenh upgrade...");
+            
+            // Tính số nhân N: ví dụ 115200 / 9600 = 12
+            uint8_t multiplier = s_cfg.baud_rate / 9600; 
+            if (cmd_set_baudrate(multiplier) == ESP_OK) {
+                ESP_LOGI(TAG, "AS608 da luu baudrate moi (%d). Doi ESP32 theo...", s_cfg.baud_rate);
+            } else {
+                ESP_LOGE(TAG, "Loi khi gui lenh set baudrate! Giu nguyen 57600.");
+                s_cfg.baud_rate = 57600; // Không đổi được thì chấp nhận chạy 57600
+            }
+            
+            // Đổi lại ESP32 về baudrate mục tiêu
+            uart_set_baudrate(s_cfg.uart_port, s_cfg.baud_rate);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            
+            // Xác nhận lại lần cuối
+            if (cmd_read_index_table(0, dummy_table) == ESP_OK) {
+                ESP_LOGI(TAG, "Auto-Baudrate thanh cong! Dang chay o %d", s_cfg.baud_rate);
+            } else {
+                ESP_LOGE(TAG, "Mat ket noi hoan toan voi AS608 sau khi doi baudrate!");
+                return ESP_FAIL;
+            }
+        } else {
+            ESP_LOGE(TAG, "Khong tim thay AS608 o ca 115200 va 57600! Kiem tra lai day cable.");
+            return ESP_FAIL;
+        }
+    }
+
     ESP_LOGI(TAG, "Initialized on UART%d, TX:%d RX:%d IRQ:%d",
              s_cfg.uart_port, s_cfg.tx_pin, s_cfg.rx_pin, s_cfg.irq_pin);
-
-    esp_pm_lock_create(ESP_PM_APB_FREQ_MAX, 0, "as608_lock", &s_pm_lock);
 
     return ESP_OK;
 }
@@ -384,6 +447,9 @@ esp_err_t as608_wait_for_touch(uint32_t timeout_ms)
             // Ngay khi vừa nhận tín hiệu ngắt, chờ 20ms để tín hiệu ổn định
             vTaskDelay(pdMS_TO_TICKS(20));
 
+            // Xóa các tín hiệu ngắt (bounces) dư thừa tích tụ trong lúc đợi 20ms
+            xSemaphoreTake(s_irq_sem, 0);
+
             // Sau 20ms, đọc lại trạng thái chân IRQ.
             // Nếu nó thực sự CÓ NGƯỜI ĐANG GIỮ TAY (Mức 1 - CAO) thì mới tính là hợp lệ.
             if (gpio_get_level(s_cfg.irq_pin) == 1)
@@ -395,12 +461,6 @@ esp_err_t as608_wait_for_touch(uint32_t timeout_ms)
                 // Nếu sau 20ms mà nó rớt về 0 -> ĐÂY LÀ XUNG NHIỄU (Spike).
                 // Bỏ qua và quay lại vòng while để chờ lần chạm thật sự tiếp theo.
                 ESP_LOGD(TAG, "Bo qua xung nhiễu IRQ");
-
-                // Mở lại ngắt để hứng lần tiếp theo
-                gpio_set_intr_type(s_cfg.irq_pin, GPIO_INTR_POSEDGE);
-                gpio_intr_enable(s_cfg.irq_pin);
-
-                // Trừ đi thời gian đã đợi (nếu timeout không phải là vô hạn)
                 // (Đoạn trừ time này bạn có thể làm kỹ hơn nếu cần strict timeout, còn nôm na là bỏ qua nhiễu)
             }
         }
@@ -415,13 +475,15 @@ void as608_resume_irq(void)
 {
     if (!s_is_initialized)
         return;
+    
+    // Đợi người dùng nhấc ngón tay ra khỏi cảm biến
     while (gpio_get_level(s_cfg.irq_pin) == 1)
     {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 
-    gpio_set_intr_type(s_cfg.irq_pin, GPIO_INTR_POSEDGE);
-    gpio_intr_enable(s_cfg.irq_pin);
+    // Xóa tất cả các tín hiệu ngắt rác tích tụ trong quá trình giữ ngón tay
+    xSemaphoreTake(s_irq_sem, 0);
 }
 
 esp_err_t cmd_sleep(void)
