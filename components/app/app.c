@@ -1099,8 +1099,18 @@ void app_get_restore_status(int *status, int *progress)
 esp_err_t app_backup_export_stream(httpd_req_t *req)
 {
     // Đảm bảo hệ thống không bận
-    if (app_get_state() == SYS_STATE_ENROLLING || app_get_state() == SYS_STATE_RESTORING)
+    if (app_get_state() == SYS_STATE_ENROLLING ||
+        app_get_state() == SYS_STATE_RESTORING ||
+        app_get_state() == SYS_STATE_BACKUP)
     {
+        ESP_LOGW("BACKUP", "Tu choi Backup: He thong dang ban!");
+        return ESP_FAIL;
+    }
+
+    // Chuyển sang trạng thái BACKUP để task_finger tạm dừng quét, tránh xung đột bus UART
+    if (!app_set_state(SYS_STATE_BACKUP))
+    {
+        ESP_LOGE("BACKUP", "Khong the chuyen sang SYS_STATE_BACKUP!");
         return ESP_FAIL;
     }
 
@@ -1123,6 +1133,7 @@ esp_err_t app_backup_export_stream(httpd_req_t *req)
             free(base64_buf);
         if (line_buf)
             free(line_buf);
+        app_set_state(SYS_STATE_IDLE);
         return ESP_ERR_NO_MEM;
     }
 
@@ -1150,24 +1161,25 @@ esp_err_t app_backup_export_stream(httpd_req_t *req)
                 memset(fp_data, 0, 768);
                 memset(base64_buf, 0, 1500);
 
-                if (as608_service_load_from_flash(AS608_CHAR_BUFFER_1, users[i].finger_uid) == ESP_OK)
+                esp_err_t err_f1 = as608_service_get_template_by_id(users[i].finger_uid, fp_data, &len);
+                if (err_f1 == ESP_OK && len > 0)
                 {
-                    if (as608_service_extract_template(AS608_CHAR_BUFFER_1, fp_data, &len) == ESP_OK)
+                    if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, len) == 0)
                     {
-                        if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, len) == 0)
-                        {
-                            base64_buf[olen] = '\0';
-                            cJSON_AddStringToObject(root, "f1", (char *)base64_buf);
-                        }
-                        else
-                        {
-                            ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 1 cua ID: %s", users[i].user_id);
-                        }
+                        base64_buf[olen] = '\0';
+                        cJSON_AddStringToObject(root, "f1", (char *)base64_buf);
+                        ESP_LOGI("BACKUP", "Backup thanh cong ngon 1 cua ID: %s (FID: %d, %d bytes)",
+                                 users[i].user_id, users[i].finger_uid, len);
                     }
                     else
                     {
-                        ESP_LOGE("BACKUP", "Loi Extract data AS608 ngon 1 cua ID: %s", users[i].user_id);
+                        ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 1 cua ID: %s", users[i].user_id);
                     }
+                }
+                else
+                {
+                    ESP_LOGE("BACKUP", "Loi Extract data AS608 ngon 1 cua ID: %s (FID: %d, err: %s)",
+                             users[i].user_id, users[i].finger_uid, esp_err_to_name(err_f1));
                 }
             }
 
@@ -1180,24 +1192,25 @@ esp_err_t app_backup_export_stream(httpd_req_t *req)
                 memset(fp_data, 0, 768);
                 memset(base64_buf, 0, 1500);
 
-                if (as608_service_load_from_flash(AS608_CHAR_BUFFER_2, users[i].finger_uid_2) == ESP_OK)
+                esp_err_t err_f2 = as608_service_get_template_by_id(users[i].finger_uid_2, fp_data, &len);
+                if (err_f2 == ESP_OK && len > 0)
                 {
-                    if (as608_service_extract_template(AS608_CHAR_BUFFER_2, fp_data, &len) == ESP_OK)
+                    if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, len) == 0)
                     {
-                        if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, len) == 0)
-                        {
-                            base64_buf[olen] = '\0';
-                            cJSON_AddStringToObject(root, "f2", (char *)base64_buf);
-                        }
-                        else
-                        {
-                            ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 2 cua ID: %s", users[i].user_id);
-                        }
+                        base64_buf[olen] = '\0';
+                        cJSON_AddStringToObject(root, "f2", (char *)base64_buf);
+                        ESP_LOGI("BACKUP", "Backup thanh cong ngon 2 cua ID: %s (FID: %d, %d bytes)",
+                                 users[i].user_id, users[i].finger_uid_2, len);
                     }
                     else
                     {
-                        ESP_LOGE("BACKUP", "Loi Extract data AS608 ngon 2 cua ID: %s", users[i].user_id);
+                        ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 2 cua ID: %s", users[i].user_id);
                     }
+                }
+                else
+                {
+                    ESP_LOGE("BACKUP", "Loi Extract data AS608 ngon 2 cua ID: %s (FID: %d, err: %s)",
+                             users[i].user_id, users[i].finger_uid_2, esp_err_to_name(err_f2));
                 }
             }
 
@@ -1215,24 +1228,20 @@ esp_err_t app_backup_export_stream(httpd_req_t *req)
 
     httpd_resp_send_chunk(req, NULL, 0);
 
-    // DỌN DẸP HEAP TRƯỚC KHI THOÁT (Rất quan trọng để tránh Memory Leak)
+    // DỌN DẸP HEAP TRƯỚC KHI THOÁT
     free(fp_data);
     free(base64_buf);
     free(line_buf);
+
+    // Trả lại trạng thái IDLE
+    app_set_state(SYS_STATE_IDLE);
 
     return ESP_OK;
 }
 
 static void restore_worker_task(void *arg)
 {
-    ESP_LOGW(TAG, "BAT DAU RESTORE - XOA TRANG HE THONG...");
-
-    // Khóa Màn hình TFT (Hiện chữ Đang Restore)
-    app_ui_send_event(UI_EVT_ENROLL_PROCESSING, "SYSTEM", "RESTORE", "Restoring Data...");
-
-    // 1. FACTORY RESET (Xóa trắng)
-    Sheet_DeleteAllUsers();
-    as608_service_delete_all();
+    ESP_LOGW(TAG, "BAT DAU RESTORE - KIEM TRA FILE BACKUP TRUOC KHI XOA TRANG...");
 
     FILE *f = fopen("/sdcard/restore.tmp", "r");
     if (!f)
@@ -1244,12 +1253,45 @@ static void restore_worker_task(void *arg)
         return;
     }
 
-    // 2. Đếm dòng tính %
+    // 2. Đếm dòng tính % và kiểm tra tính hợp lệ của file trước khi xóa trắng
     int total_lines = 0;
     char *line = malloc(4096);
+    if (!line)
+    {
+        fclose(f);
+        s_restore_status = 3;
+        app_set_state(SYS_STATE_IDLE);
+        vTaskDelete(NULL);
+        return;
+    }
+
     while (fgets(line, 4096, f))
-        total_lines++;
+    {
+        if (strlen(line) > 10)
+            total_lines++;
+    }
+
+    if (total_lines == 0)
+    {
+        ESP_LOGE(TAG, "File Restore rong hoac loi format! Huy bo de tranh xoa trang he thong.");
+        free(line);
+        fclose(f);
+        unlink("/sdcard/restore.tmp");
+        s_restore_status = 3;
+        app_set_state(SYS_STATE_IDLE);
+        app_ui_send_event(UI_EVT_ENROLL_FAIL, "SYSTEM", "RESTORE", "Empty File!");
+        vTaskDelete(NULL);
+        return;
+    }
+
     fseek(f, 0, SEEK_SET);
+
+    // Khóa Màn hình TFT (Hiện chữ Đang Restore)
+    app_ui_send_event(UI_EVT_ENROLL_PROCESSING, "SYSTEM", "RESTORE", "Restoring Data...");
+
+    // 1. FACTORY RESET (Chỉ xóa khi file thực sự có dữ liệu hợp lệ)
+    Sheet_DeleteAllUsers();
+    as608_service_delete_all();
 
     int current_line = 0;
     uint8_t fp_data[768];
@@ -1258,12 +1300,12 @@ static void restore_worker_task(void *arg)
     // 3. Tiến hành nạp
     while (fgets(line, 4096, f))
     {
-        current_line++;
-        s_restore_progress = (current_line * 100) / total_lines;
-
         cJSON *root = cJSON_Parse(line);
         if (!root)
             continue;
+
+        current_line++;
+        s_restore_progress = (current_line * 100) / total_lines;
 
         User_Sheet_Object_t u;
         memset(&u, 0, sizeof(User_Sheet_Object_t));
@@ -1289,13 +1331,35 @@ static void restore_worker_task(void *arg)
         // Nạp vân tay 1
         if ((item = cJSON_GetObjectItem(root, "f1")) && cJSON_IsString(item) && strlen(item->valuestring) > 0)
         {
-            mbedtls_base64_decode(fp_data, sizeof(fp_data), &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring));
-            if (as608_service_load_template(AS608_CHAR_BUFFER_1, fp_data, olen) == ESP_OK)
+            if (mbedtls_base64_decode(fp_data, sizeof(fp_data), &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring)) == 0)
             {
-                uint16_t new_id;
-                if (as608_get_next_free_id(&new_id) == ESP_OK && cmd_store(AS608_CHAR_BUFFER_1, new_id) == ESP_OK)
+                ESP_LOGI(TAG, "Giai ma f1 ID %s: %d bytes", u.user_id, (int)olen);
+                bool is_all_zero = true;
+                for (size_t b = 0; b < olen; b++)
                 {
-                    u.finger_uid = new_id;
+                    if (fp_data[b] != 0x00)
+                    {
+                        is_all_zero = false;
+                        break;
+                    }
+                }
+
+                if (is_all_zero)
+                {
+                    ESP_LOGW(TAG, "Du lieu f1 ID %s bi rong (toan 0x00), bo qua khong nap vao AS608!", u.user_id);
+                }
+                else
+                {
+                    uint16_t saved_id = 0xFFFF;
+                    if (as608_service_store_template(AS608_CHAR_BUFFER_1, fp_data, olen, &saved_id) == ESP_OK)
+                    {
+                        u.finger_uid = saved_id;
+                        ESP_LOGI(TAG, "Restore thanh cong ngon 1 cho ID %s -> FID: %d", u.user_id, saved_id);
+                    }
+                    else
+                    {
+                        ESP_LOGE(TAG, "Restore that bai ngon 1 cho ID %s", u.user_id);
+                    }
                 }
             }
         }
@@ -1303,13 +1367,35 @@ static void restore_worker_task(void *arg)
         // Nạp vân tay 2
         if ((item = cJSON_GetObjectItem(root, "f2")) && cJSON_IsString(item) && strlen(item->valuestring) > 0)
         {
-            mbedtls_base64_decode(fp_data, sizeof(fp_data), &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring));
-            if (as608_service_load_template(AS608_CHAR_BUFFER_2, fp_data, olen) == ESP_OK)
+            if (mbedtls_base64_decode(fp_data, sizeof(fp_data), &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring)) == 0)
             {
-                uint16_t new_id;
-                if (as608_get_next_free_id(&new_id) == ESP_OK && cmd_store(AS608_CHAR_BUFFER_2, new_id) == ESP_OK)
+                ESP_LOGI(TAG, "Giai ma f2 ID %s: %d bytes", u.user_id, (int)olen);
+                bool is_all_zero = true;
+                for (size_t b = 0; b < olen; b++)
                 {
-                    u.finger_uid_2 = new_id;
+                    if (fp_data[b] != 0x00)
+                    {
+                        is_all_zero = false;
+                        break;
+                    }
+                }
+
+                if (is_all_zero)
+                {
+                    ESP_LOGW(TAG, "Du lieu f2 ID %s bi rong (toan 0x00), bo qua khong nap vao AS608!", u.user_id);
+                }
+                else
+                {
+                    uint16_t saved_id = 0xFFFF;
+                    if (as608_service_store_template(AS608_CHAR_BUFFER_1, fp_data, olen, &saved_id) == ESP_OK)
+                    {
+                        u.finger_uid_2 = saved_id;
+                        ESP_LOGI(TAG, "Restore thanh cong ngon 2 cho ID %s -> FID: %d", u.user_id, saved_id);
+                    }
+                    else
+                    {
+                        ESP_LOGE(TAG, "Restore that bai ngon 2 cho ID %s", u.user_id);
+                    }
                 }
             }
         }

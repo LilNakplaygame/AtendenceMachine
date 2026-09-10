@@ -256,6 +256,74 @@ esp_err_t as608_service_load_from_flash(uint8_t buffer_id, uint16_t finger_id)
     return ret;
 }
 
+esp_err_t as608_service_get_template_by_id(uint16_t finger_id, uint8_t *template_data, uint16_t *len)
+{
+    if (template_data == NULL || len == NULL)
+        return ESP_ERR_INVALID_ARG;
+
+    esp_err_t ret;
+    AS608_LOCK();
+    ESP_LOGI(TAG, "Load template ID %d from Flash to Buffer 1...", finger_id);
+    ret = cmd_load_char(AS608_CHAR_BUFFER_1, finger_id);
+    if (ret == ESP_OK)
+    {
+        ESP_LOGI(TAG, "Upload template ID %d from Buffer 1 to UART...", finger_id);
+        ret = cmd_up_char(AS608_CHAR_BUFFER_1, template_data, len);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "cmd_load_char ID %d fail: %d", finger_id, ret);
+    }
+    AS608_UNLOCK();
+    return ret;
+}
+
+esp_err_t as608_service_store_template(uint8_t buffer_id, const uint8_t *template_data, uint16_t len, uint16_t *out_saved_id)
+{
+    if (template_data == NULL || len == 0 || out_saved_id == NULL)
+        return ESP_ERR_INVALID_ARG;
+
+    esp_err_t ret;
+    AS608_LOCK();
+
+    // 1. Tìm trước ID trống trong thư viện Flash
+    uint16_t new_id = 0;
+    ret = as608_get_next_free_id(&new_id);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "as608_get_next_free_id fail (bo nho day hoac loi): %d", ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+
+    // 2. Nạp dữ liệu template vào Buffer của AS608
+    ESP_LOGI(TAG, "Đang nạp %d bytes vân tay vào Buffer %d...", len, buffer_id);
+    ret = cmd_down_char(buffer_id, template_data, len);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "cmd_down_char fail: %d", ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+
+    // Nghỉ đủ lâu để AS608 chốt dữ liệu vào RAM (rất quan trọng để tránh lỗi Store)
+    vTaskDelay(pdMS_TO_TICKS(150));
+    // 3. Ngay lập tức ghi Buffer vào Page Flash đã tìm
+    ret = cmd_store(buffer_id, new_id);
+    if (ret == ESP_OK)
+    {
+        *out_saved_id = new_id;
+        ESP_LOGI(TAG, "Stored template successfully at ID: %d (%d bytes)", new_id, len);
+    }
+    else
+    {
+        ESP_LOGE(TAG, "cmd_store fail at ID: %d (ret: %d)", new_id, ret);
+    }
+
+    AS608_UNLOCK();
+    return ret;
+}
+
 void as608_service_force_wakeup(void)
 {
     as608_driver_force_wakeup();

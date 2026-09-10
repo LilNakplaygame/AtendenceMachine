@@ -102,6 +102,13 @@ void app_ui_send_event(ui_event_t event, const char *user_name, const char *user
     if (event == UI_EVT_ACCESS_GRANTED ||
         event == UI_EVT_ACCESS_DENIED ||
         event == UI_EVT_ENROLL_START ||
+        event == UI_EVT_ENROLL_STEP_1 ||
+        event == UI_EVT_ENROLL_STEP_REMOVE ||
+        event == UI_EVT_ENROLL_STEP_2 ||
+        event == UI_EVT_ENROLL_CARD ||
+        event == UI_EVT_ENROLL_PROCESSING ||
+        event == UI_EVT_ENROLL_SUCCESS ||
+        event == UI_EVT_ENROLL_FAIL ||
         event == UI_EVT_LOW_BATTERY_WARNING ||
         event == UI_EVT_WEB_ON)
     {

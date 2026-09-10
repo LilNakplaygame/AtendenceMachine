@@ -15,7 +15,8 @@ typedef enum
     SYS_STATE_WEB_ADMIN,
     SYS_STATE_SAFE_MODE,
     SYS_STATE_LOW_BATTERY,
-    SYS_STATE_RESTORING
+    SYS_STATE_RESTORING,
+    SYS_STATE_BACKUP
 } app_state_t;
 
 esp_err_t app_init(void);

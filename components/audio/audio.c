@@ -32,7 +32,7 @@ esp_err_t Speaker_Init()
     gpio_set_level(SPEAKER_SD, 0);
 
     i2s_chan_config_t speaker_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
-    speaker_chan_cfg.dma_desc_num = 8;
+    speaker_chan_cfg.dma_desc_num = 16; // Nâng từ 8 lên 16 để chống đói DMA khi SD card bận ghi log
     speaker_chan_cfg.dma_frame_num = 512;
 
     esp_err_t err = i2s_new_channel(&speaker_chan_cfg, &speaker_handle, NULL);
@@ -117,6 +117,11 @@ esp_err_t Speaker_Speak(const char *path)
         s_i2s_is_enabled = true;
     }
     gpio_set_level(SPEAKER_SD, 1);
+
+    // Bỏ qua 44 bytes Header RIFF/WAVE chuẩn để tránh DAC phát tiếng "bụp" do giải mã meta-data
+    SDCard_Lock();
+    fseek(file, 44, SEEK_SET);
+    SDcard_Unlock();
 
     bool is_first_chunk = true;
 

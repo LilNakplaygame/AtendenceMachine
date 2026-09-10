@@ -228,9 +228,10 @@ static void task_finger(void *arg)
                 goto enroll_cleanup;
             }
 
-            app_ui_send_event(UI_EVT_ENROLL_SUCCESS, NULL, NULL, "Processing...");
+            app_ui_send_event(UI_EVT_ENROLL_PROCESSING, NULL, NULL, "Processing...");
             if (as608_service_enroll(&target_id) == ESP_OK)
             {
+                app_ui_send_event(UI_EVT_ENROLL_SUCCESS, NULL, NULL, "Enroll Success!");
                 result_msg = target_id;
                 ESP_LOGI(TAG, "Enroll success, ID: %d", target_id);
             }
@@ -248,6 +249,16 @@ static void task_finger(void *arg)
 
         else if (state == SYS_STATE_IDLE || state == SYS_STATE_WEB_ADMIN)
         {
+            static uint16_t s_last_finger_id = 0xFFFF;
+            static TickType_t s_last_finger_time = 0;
+            const TickType_t FINGER_COOLDOWN_TICKS = pdMS_TO_TICKS(3000);
+
+            // Tự động reset bộ đệm Cooldown sau 3 giây
+            if (s_last_finger_id != 0xFFFF && (xTaskGetTickCount() - s_last_finger_time) > FINGER_COOLDOWN_TICKS)
+            {
+                s_last_finger_id = 0xFFFF;
+            }
+
             if (as608_service_scan(AS608_CHAR_BUFFER_1, 500) == ESP_OK)
             {
                 attendance_event_t evt;
@@ -258,10 +269,32 @@ static void task_finger(void *arg)
                 as608_finger_data_t result;
                 if (as608_service_search(&result, AS608_CHAR_BUFFER_1, 0) == ESP_OK)
                 {
+                    // Chống quẹt kép (Double Trigger) cho cùng một ngón tay trong 3 giây
+                    if (result.id == s_last_finger_id && (xTaskGetTickCount() - s_last_finger_time) < FINGER_COOLDOWN_TICKS)
+                    {
+                        ESP_LOGW(TAG, "Finger ID %d dang trong thoi gian Cooldown (3s), bo qua!", result.id);
+                        as608_service_resume();
+                        vTaskDelay(pdMS_TO_TICKS(500));
+                        continue;
+                    }
+
+                    s_last_finger_id = result.id;
+                    s_last_finger_time = xTaskGetTickCount();
                     evt.finger_id = result.id;
                 }
                 else
                 {
+                    // Lọc nhiễu ngón tay đang nhấc ra dở (Jitter filter):
+                    // Nếu vừa mới nhận diện thành công trong vòng 1.5s mà ngay sau đó quét ra không thấy (0xFFFF),
+                    // thì bỏ qua không gửi sự kiện FAIL để không phát âm thanh thất bại đè lên thành công!
+                    if ((xTaskGetTickCount() - s_last_finger_time) < pdMS_TO_TICKS(1500))
+                    {
+                        ESP_LOGW(TAG, "Bo qua fail do ngon tay dang nhac ra do (Jitter)");
+                        as608_service_resume();
+                        vTaskDelay(pdMS_TO_TICKS(300));
+                        continue;
+                    }
+
                     evt.finger_id = 0xFFFF;
                 }
 
@@ -271,8 +304,8 @@ static void task_finger(void *arg)
                 }
 
                 as608_service_resume();
-                // Giảm thời gian chờ sau khi quét thành công từ 1000ms xuống 500ms để tăng tốc độ điểm danh liên tục
-                vTaskDelay(pdMS_TO_TICKS(500));
+                // Chờ người dùng nhấc tay ra và giữ khoảng cách giữa các lần quét
+                vTaskDelay(pdMS_TO_TICKS(800));
             }
             else
             {

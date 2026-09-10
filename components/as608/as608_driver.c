@@ -358,7 +358,7 @@ esp_err_t as608_driver_init(as608_config_t *config)
     };
     CHECK(uart_param_config(s_cfg.uart_port, &uart_conf));                                                    // <--- CONFIG
     CHECK(uart_set_pin(s_cfg.uart_port, s_cfg.tx_pin, s_cfg.rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE)); // <--- CONFIG
-    CHECK(uart_driver_install(s_cfg.uart_port, 256, 256, 10, &s_uart_queue, 0));                              // <--- CONFIG
+    CHECK(uart_driver_install(s_cfg.uart_port, 1024, 1024, 10, &s_uart_queue, 0));                             // <--- CONFIG (Nang RX 1024, TX 1024 bytes tranh tran template)
 
     // Clear initial garbage
     xSemaphoreTake(s_irq_sem, 0);
@@ -482,10 +482,12 @@ void as608_resume_irq(void)
     if (!s_is_initialized)
         return;
     
-    // Đợi người dùng nhấc ngón tay ra khỏi cảm biến
-    while (gpio_get_level(s_cfg.irq_pin) == 1)
+    // Đợi người dùng nhấc ngón tay ra khỏi cảm biến (Timeout 1500ms bảo vệ theo Zero-Hang Policy)
+    int wait_cycles = 0;
+    while (gpio_get_level(s_cfg.irq_pin) == 1 && wait_cycles < 30)
     {
         vTaskDelay(pdMS_TO_TICKS(50));
+        wait_cycles++;
     }
 
     // Xóa tất cả các tín hiệu ngắt rác tích tụ trong quá trình giữ ngón tay
@@ -515,6 +517,25 @@ esp_err_t cmd_wake_up(void)
     return ESP_OK;
 }
 
+static esp_err_t uart_read_exact(uint8_t *dst, size_t count, uint32_t timeout_ms)
+{
+    size_t read_bytes = 0;
+    uint64_t start = esp_timer_get_time() / 1000;
+    while (read_bytes < count)
+    {
+        if ((esp_timer_get_time() / 1000) - start > timeout_ms)
+        {
+            return ESP_ERR_TIMEOUT;
+        }
+        int len = uart_read_bytes(s_cfg.uart_port, dst + read_bytes, count - read_bytes, pdMS_TO_TICKS(10));
+        if (len > 0)
+        {
+            read_bytes += len;
+        }
+    }
+    return ESP_OK;
+}
+
 esp_err_t cmd_up_char(uint8_t buffer_id, uint8_t *out_data, uint16_t *out_len)
 {
     if (out_data == NULL || out_len == NULL)
@@ -530,48 +551,87 @@ esp_err_t cmd_up_char(uint8_t buffer_id, uint8_t *out_data, uint16_t *out_len)
     if (code != AS608_OK)
         return ESP_FAIL;
 
+    if (s_pm_lock)
+        esp_pm_lock_acquire(s_pm_lock);
+
     // Sau gói ACK, AS608 sẽ gửi các gói tin Dữ liệu (Data Packets)
-    // Mỗi gói tối đa 128 bytes. Packet ID: 0x02 (Data) hoặc 0x08 (End of Data)
+    // Mỗi gói tối đa 128 bytes dữ liệu + 2 bytes checksum = 130 bytes.
+    // Packet ID: 0x02 (Data) hoặc 0x08 (End of Data)
     uint16_t total_received = 0;
     bool is_end_packet = false;
     uint64_t start = esp_timer_get_time() / 1000;
+    esp_err_t ret = ESP_OK;
 
     while (!is_end_packet)
     {
         if ((esp_timer_get_time() / 1000) - start > 3000)
-            return ESP_ERR_TIMEOUT;
+        {
+            ret = ESP_ERR_TIMEOUT;
+            break;
+        }
 
-        // Đọc Header 9 bytes của Data Packet
+        // Đọc chính xác 9 bytes Header của Data Packet
         uint8_t header[9];
-        int len = uart_read_bytes(s_cfg.uart_port, header, 9, pdMS_TO_TICKS(100));
-        if (len < 9)
-            continue;
+        ret = uart_read_exact(header, 9, 1000);
+        if (ret != ESP_OK)
+            break;
 
         if (header[0] != 0xEF || header[1] != 0x01)
-            return ESP_ERR_INVALID_RESPONSE;
+        {
+            ret = ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
 
         uint8_t packet_id = header[6];
         uint16_t packet_len = ((uint16_t)header[7] << 8) | header[8];
+        if (packet_len < 2 || packet_len > 150)
+        {
+            ret = ESP_ERR_INVALID_SIZE;
+            break;
+        }
+
         uint16_t data_len = packet_len - 2; // Trừ 2 bytes checksum
 
         if (packet_id == 0x08)
             is_end_packet = true; // Gói cuối cùng
         else if (packet_id != 0x02)
-            return ESP_ERR_INVALID_RESPONSE;
+        {
+            ret = ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
 
-        // Đọc phần dữ liệu (Payload + Checksum)
-        uint8_t payload[130];
-        len = uart_read_bytes(s_cfg.uart_port, payload, packet_len, pdMS_TO_TICKS(100));
-        if (len != packet_len)
-            return ESP_FAIL;
+        // Đọc chính xác phần dữ liệu (Payload + Checksum)
+        uint8_t payload[160];
+        ret = uart_read_exact(payload, packet_len, 1000);
+        if (ret != ESP_OK)
+            break;
 
-        // Copy dữ liệu vào buffer đích
-        memcpy(&out_data[total_received], payload, data_len);
-        total_received += data_len;
+        // Kiểm tra Checksum gói tin nhận được từ AS608
+        uint16_t received_sum = ((uint16_t)payload[data_len] << 8) | payload[data_len + 1];
+        uint16_t calc_sum = calc_checksum(header, 6, 9) + calc_checksum(payload, 0, data_len);
+        if (received_sum != calc_sum)
+        {
+            ESP_LOGE(TAG, "UpChar Checksum fail: recv=0x%04X, calc=0x%04X", received_sum, calc_sum);
+            ret = ESP_ERR_INVALID_CRC;
+            break;
+        }
+
+        // Copy dữ liệu vào buffer đích (tối đa 768 bytes)
+        if (total_received + data_len <= 768)
+        {
+            memcpy(&out_data[total_received], payload, data_len);
+            total_received += data_len;
+        }
     }
 
-    *out_len = total_received;
-    return ESP_OK;
+    if (s_pm_lock)
+        esp_pm_lock_release(s_pm_lock);
+
+    if (ret == ESP_OK)
+    {
+        *out_len = total_received;
+    }
+    return ret;
 }
 
 esp_err_t cmd_down_char(uint8_t buffer_id, const uint8_t *in_data, uint16_t len)
@@ -623,12 +683,26 @@ esp_err_t cmd_down_char(uint8_t buffer_id, const uint8_t *in_data, uint16_t len)
         pkt[idx++] = (uint8_t)(sum >> 8);
         pkt[idx++] = (uint8_t)(sum & 0xFF);
 
-        uart_write_bytes(s_cfg.uart_port, (const char *)pkt, idx);
-        offset += chunk;
+        int written = uart_write_bytes(s_cfg.uart_port, (const char *)pkt, idx);
+        if (written != idx)
+        {
+            ESP_LOGE(TAG, "UART write packet fail (wrote %d / %d)", written, idx);
+            if (s_pm_lock)
+                esp_pm_lock_release(s_pm_lock);
+            return ESP_FAIL;
+        }
 
-        // Cần delay nhỏ để chip AS608 ghi vào RAM
-        vTaskDelay(pdMS_TO_TICKS(10));
+        // Đợi UART phần cứng truyền xong trọn vẹn khung 139 bytes ra dây
+        uart_wait_tx_done(s_cfg.uart_port, pdMS_TO_TICKS(100));
+
+        // Nghỉ 25ms giữa các gói tin để MCU AS608 kịp ghi RAM và không bị tràn RX FIFO
+        vTaskDelay(pdMS_TO_TICKS(25));
+
+        offset += chunk;
     }
+
+    // Nghỉ thêm 50ms cho AS608 hoàn tất chốt dữ liệu CharBuffer
+    vTaskDelay(pdMS_TO_TICKS(50));
 
     if (s_pm_lock)
         esp_pm_lock_release(s_pm_lock);
