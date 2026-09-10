@@ -1,8 +1,9 @@
 #include "audio.h"
 #include <string.h>
+#include <errno.h>
+#include <dirent.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/ringbuf.h"
 #include "esp_log.h"
 
 #define SAMPLE_RATE 16000
@@ -14,51 +15,22 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 
-#define READ_BUF_SIZE 4096
-#define RING_BUF_SIZE (16 * 1024)
-
 static uint8_t g_volume_level = 5;
 static const uint8_t vol_dividers[11] = { 255, 64, 48, 32, 24, 16, 12, 8, 4, 2, 1 };
 
 static i2s_chan_handle_t speaker_handle;
 static const char *TAG = "SPEAKER";
-static RingbufHandle_t audio_rb = NULL;
-static volatile bool is_eof = false;
 volatile bool audio_force_stop = false;
-
 static volatile bool s_i2s_is_enabled = false;
 
-static void i2s_writer_task(void *pvParameters)
-{
-    size_t item_size;
-    while (1)
-    {
-        // 1. NGAY KHI CÓ LỆNH DỪNG -> THOÁT NGAY LẬP TỨC ĐỂ TRẢ LẠI MÁY
-        if (audio_force_stop)
-            break;
-
-        uint8_t *item = (uint8_t *)xRingbufferReceive(audio_rb, &item_size, pdMS_TO_TICKS(20));
-        if (item != NULL)
-        {
-            if (!audio_force_stop)
-            {
-                size_t bytes_written;
-                // 2. TRẢ LẠI portMAX_DELAY: Đảm bảo ghi trọn vẹn gói âm thanh, không làm rách sóng âm gây tiếng "è è"
-                i2s_channel_write(speaker_handle, item, item_size, &bytes_written, portMAX_DELAY);
-            }
-            vRingbufferReturnItem(audio_rb, (void *)item);
-        }
-        else
-        {
-            if (is_eof)
-                break;
-        }
-    }
-    vTaskDelete(NULL);
-}
+// Buffer tinh cho playback theo chuan MISRA C, tranh malloc/free trong runtime loop
+static uint8_t s_audio_read_buf[2048];
 
 esp_err_t Speaker_Init()
 {
+    gpio_set_direction(SPEAKER_SD, GPIO_MODE_OUTPUT);
+    gpio_set_level(SPEAKER_SD, 0);
+
     i2s_chan_config_t speaker_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     speaker_chan_cfg.dma_desc_num = 8;
     speaker_chan_cfg.dma_frame_num = 512;
@@ -94,38 +66,58 @@ esp_err_t Speaker_Init()
 esp_err_t Speaker_Speak(const char *path)
 {
     audio_force_stop = false;
-    if (s_i2s_is_enabled)
-    {
-        i2s_channel_disable(speaker_handle);
-        s_i2s_is_enabled = false;
-    }
 
+    SDCard_Lock();
     FILE *file = fopen(path, "rb");
+    int open_err = (file == NULL) ? errno : 0;
+    SDcard_Unlock();
+
     if (!file)
     {
-        ESP_LOGE(TAG, "Khong mo duoc file: %s", path);
+        ESP_LOGW(TAG, "Khong mo duoc file: %s (errno: %d - %s). Thu phuc hoi SD card qua remount...",
+                 path, open_err, strerror(open_err));
+        if (SDcard_Remount() == ESP_OK)
+        {
+            SDCard_Lock();
+            file = fopen(path, "rb");
+            open_err = (file == NULL) ? errno : 0;
+            SDcard_Unlock();
+        }
+    }
+
+    if (!file)
+    {
+        ESP_LOGE(TAG, "Khong mo duoc file: %s (errno: %d - %s)", path, open_err, strerror(open_err));
+
+        SDCard_Lock();
+        DIR *dir = opendir("/sdcard/audio");
+        if (dir != NULL)
+        {
+            struct dirent *ent;
+            ESP_LOGI(TAG, "=== Danh sach file thuc te trong /sdcard/audio: ===");
+            while ((ent = readdir(dir)) != NULL)
+            {
+                ESP_LOGI(TAG, "  -> [%s]", ent->d_name);
+            }
+            closedir(dir);
+        }
+        else
+        {
+            ESP_LOGE(TAG, "Khong the opendir /sdcard/audio (errno: %d - %s)", errno, strerror(errno));
+        }
+        SDcard_Unlock();
+
         return ESP_FAIL;
     }
 
-    audio_rb = xRingbufferCreate(RING_BUF_SIZE, RINGBUF_TYPE_BYTEBUF);
-    if (audio_rb == NULL)
-    {
-        fclose(file);
-        return ESP_ERR_NO_MEM;
-    }
-
-    is_eof = false;
-
     // BẬT LOA LÊN VÀ ĐÁNH DẤU LÀ ĐANG BẬT
-    i2s_channel_enable(speaker_handle);
-    s_i2s_is_enabled = true;
-
+    if (!s_i2s_is_enabled)
+    {
+        i2s_channel_enable(speaker_handle);
+        s_i2s_is_enabled = true;
+    }
     gpio_set_level(SPEAKER_SD, 1);
 
-    TaskHandle_t writer_task = NULL;
-    xTaskCreate(i2s_writer_task, "i2s_writer", 4096, NULL, configMAX_PRIORITIES - 1, &writer_task);
-
-    uint8_t *read_buf = malloc(READ_BUF_SIZE);
     bool is_first_chunk = true;
 
     while (true)
@@ -133,11 +125,21 @@ esp_err_t Speaker_Speak(const char *path)
         if (audio_force_stop)
             break;
 
-        size_t read_size = fread(read_buf, 1, READ_BUF_SIZE, file);
-        if (read_size == 0)
-            break;
+        SDCard_Lock();
+        size_t read_size = fread(s_audio_read_buf, 1, sizeof(s_audio_read_buf), file);
+        SDcard_Unlock();
 
-        int16_t *samples = (int16_t *)read_buf;
+        if (read_size == 0)
+        {
+            if (ferror(file))
+            {
+                ESP_LOGE(TAG, "Loi doc fread tren the SD! Kich hoat phuc hoi remount...");
+                SDcard_Remount();
+            }
+            break;
+        }
+
+        int16_t *samples = (int16_t *)s_audio_read_buf;
         int num_samples = read_size / 2;
 
         for (int i = 0; i < num_samples; i++)
@@ -158,66 +160,28 @@ esp_err_t Speaker_Speak(const char *path)
         }
         is_first_chunk = false;
 
-        // 3. SỬA CHỖ NÀY: Dùng vòng lặp timeout nhỏ để đẩy data.
-        // Nếu ngắt ngang quẹt thẻ, nó sẽ lập tức thoát, không bị kẹt portMAX_DELAY
-        while (xRingbufferSend(audio_rb, read_buf, read_size, pdMS_TO_TICKS(50)) != pdTRUE)
+        size_t bytes_written = 0;
+        esp_err_t write_err = i2s_channel_write(speaker_handle, s_audio_read_buf, read_size, &bytes_written, pdMS_TO_TICKS(500));
+        if (write_err != ESP_OK)
         {
-            if (audio_force_stop)
-                break;
+            ESP_LOGW(TAG, "i2s write warning: %s", esp_err_to_name(write_err));
+            break;
         }
     }
 
-    // 4. Đoạn kết thúc (Fail-safe)
-    is_eof = true;
-
-    if (writer_task != NULL)
-    {
-        int wait_timeout = 50; // Chờ tối đa 1 giây cho task dọn dẹp
-        while (eTaskGetState(writer_task) != eDeleted && wait_timeout > 0)
-        {
-            vTaskDelay(pdMS_TO_TICKS(20));
-            wait_timeout--;
-        }
-    }
-
-    memset(read_buf, 0, READ_BUF_SIZE);
-    for (int i = 0; i < 2; i++)
-    {
-        xRingbufferSend(audio_rb, read_buf, 1024, portMAX_DELAY);
-    }
-
-    is_eof = true;
-
-    if (writer_task != NULL)
-    {
-        int wait_timeout = 50; // Chờ tối đa 1 giây (50 * 20ms)
-        while (eTaskGetState(writer_task) != eDeleted && wait_timeout > 0)
-        {
-            vTaskDelay(pdMS_TO_TICKS(20));
-            wait_timeout--;
-        }
-        // Fail-safe: Nếu vì lý do gì đó task vẫn treo, ép buộc tiêu diệt task
-        if (wait_timeout == 0)
-        {
-            ESP_LOGE(TAG, "Writer task bi treo, ep buoc kill!");
-            vTaskDelete(writer_task);
-        }
-    }
-    // -----------------------------------------
-
+    // TẮT AMPLY VÀ DỪNG I2S
     gpio_set_level(SPEAKER_SD, 0);
-    vTaskDelay(pdMS_TO_TICKS(50));
+    vTaskDelay(pdMS_TO_TICKS(20));
 
-    // HÁT XONG THÌ TẮT LOA VÀ ĐÁNH DẤU TẮT
     if (s_i2s_is_enabled)
     {
         i2s_channel_disable(speaker_handle);
         s_i2s_is_enabled = false;
     }
 
-    vRingbufferDelete(audio_rb);
-    free(read_buf);
+    SDCard_Lock();
     fclose(file);
+    SDcard_Unlock();
 
     ESP_LOGI(TAG, "Da phat xong: %s", path);
     return ESP_OK;

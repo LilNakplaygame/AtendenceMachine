@@ -142,6 +142,11 @@ static void task_rfid(void *arg)
                     last_uid_str[0] = '\0';
                 }
             }
+            else
+            {
+                // Hardware error, delay to prevent WDT starvation
+                vTaskDelay(pdMS_TO_TICKS(500));
+            }
 
             if ((xTaskGetTickCount() - last_activity_time) > IDLE_TIMEOUT_TICKS)
             {
@@ -272,6 +277,7 @@ static void task_finger(void *arg)
             else
             {
                 as608_service_resume();
+                vTaskDelay(pdMS_TO_TICKS(100));
             }
         }
         else
@@ -346,9 +352,6 @@ void app_sensors_rollback_finger(uint16_t fid)
 void app_sensors_init(QueueHandle_t main_attendance_queue)
 {
     ESP_LOGI(TAG, "Initializing Hardware Sensors...");
-    
-    // Cấu hình wakeup sẽ được bật/tắt linh hoạt khi màn hình tắt/mở để tránh Bão Ngắt (Interrupt Storm)
-    esp_sleep_enable_gpio_wakeup();
 
     s_main_attendance_queue = main_attendance_queue;
 

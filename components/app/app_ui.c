@@ -54,12 +54,11 @@ static void ui_enter_sleep_mode(void)
         TFT_ShutDown();
         if (s_lcd_pm_lock)
         {
-            gpio_wakeup_enable(AS608_IRQ_GPIO_NUM, GPIO_INTR_HIGH_LEVEL);
-            gpio_wakeup_enable(PN532_IRQ_GPIO_NUM, GPIO_INTR_LOW_LEVEL);
-            gpio_wakeup_enable(BUTTON_GPIO_NUM, GPIO_INTR_LOW_LEVEL);
+            // Nhả lock xung nhịp để CPU tự động hạ về 40MHz khi màn hình tắt (tiết kiệm điện)
             esp_pm_lock_release(s_lcd_pm_lock);
         }
         s_is_screen_on = false;
+        ESP_LOGI(TAG, "Màn hình đã tắt (Screen OFF) - Hạ xung CPU về 40MHz");
     }
 }
 
@@ -68,15 +67,6 @@ static void ui_exit_sleep_mode(void)
     if (!s_is_screen_on)
     {
         TFT_Unsleep();
-        gpio_wakeup_disable(AS608_IRQ_GPIO_NUM);
-        gpio_set_intr_type(AS608_IRQ_GPIO_NUM, GPIO_INTR_POSEDGE);
-        
-        gpio_wakeup_disable(PN532_IRQ_GPIO_NUM);
-        gpio_set_intr_type(PN532_IRQ_GPIO_NUM, GPIO_INTR_NEGEDGE);
-        
-        gpio_wakeup_disable(BUTTON_GPIO_NUM);
-        gpio_set_intr_type(BUTTON_GPIO_NUM, GPIO_INTR_ANYEDGE);
-
         if (s_lcd_pm_lock)
         {
             esp_pm_lock_acquire(s_lcd_pm_lock);
@@ -694,7 +684,7 @@ void app_ui_init(void)
 {
     ESP_LOGI(TAG, "Khoi tao phan cung UI (Man hinh, Loa)...");
 
-    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "lcd_lock", &s_lcd_pm_lock);
+    esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "lcd_cpu_lock", &s_lcd_pm_lock);
     if (s_lcd_pm_lock) {
         esp_pm_lock_acquire(s_lcd_pm_lock);
     }

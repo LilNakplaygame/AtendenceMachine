@@ -14,7 +14,10 @@
 #include "freertos/semphr.h"
 #include <errno.h>
 
-#define SDCARD_CS 36
+#define SDCARD_CS   36
+#define SDCARD_MOSI 37
+#define SDCARD_SCLK 38
+#define SDCARD_MISO 39
 
 typedef struct
 {
@@ -24,6 +27,8 @@ typedef struct
 } converter_data_t;
 
 esp_err_t SDcard_Init(void);
+
+esp_err_t SDcard_Remount(void);
 
 void SDCard_Lock();
 

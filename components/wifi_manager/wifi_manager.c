@@ -222,7 +222,10 @@ static void wifi_init_softap(void)
     strlcpy((char *)wifi_config.ap.ssid, ap_ssid_mac, sizeof(wifi_config.ap.ssid));
     wifi_config.ap.ssid_len = strlen(ap_ssid_mac);
 
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &wifi_config);
+    if (err != ESP_OK) {
+        WIFI_LOGE("Failed to set AP config: %s", esp_err_to_name(err));
+    }
 }
 
 static void wifi_init_sta(void)
@@ -240,36 +243,42 @@ static void wifi_init_sta(void)
         strcpy((char *)wifi_config.sta.password, DEFAULT_STA_PASS);
         wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
     }
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
+    if (err != ESP_OK) {
+        WIFI_LOGE("Failed to set STA config: %s", esp_err_to_name(err));
+    }
 }
 
 void wifi_manager_init(void)
 {
     esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
+    if (ret != ESP_OK)
     {
-        ESP_ERROR_CHECK(nvs_flash_erase());
+        WIFI_LOGW("NVS Init failed: %s, erasing...", esp_err_to_name(ret));
+        nvs_flash_erase();
         ret = nvs_flash_init();
+        if (ret != ESP_OK) {
+            WIFI_LOGE("NVS Init failed twice: %s", esp_err_to_name(ret));
+        }
     }
-    ESP_ERROR_CHECK(ret);
 
     s_wifi_mutex = xSemaphoreCreateMutex();
     s_wifi_user_count = 0;
     s_wifi_event_group = xEventGroupCreate();
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_init();
+    esp_event_loop_create_default();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    esp_wifi_init(&cfg);
 
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, NULL, NULL));
+    esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, NULL);
+    esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, NULL, NULL);
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
     wifi_init_softap();
     wifi_init_sta();
 
-    ESP_ERROR_CHECK(esp_wifi_start());
+    esp_wifi_start();
     esp_wifi_set_mode(WIFI_MODE_STA);
 }
 

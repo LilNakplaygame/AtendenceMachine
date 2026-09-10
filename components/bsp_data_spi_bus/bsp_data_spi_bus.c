@@ -1,12 +1,15 @@
 #include <stdio.h>
 #include "bsp_data_spi_bus.h"
 #include <driver/spi_master.h>
+#include "driver/gpio.h"
 #include "esp_log.h"
 
 #define DATA_MOSI 37
 #define DATA_MISO 39
 #define DATA_SCLK 38
 #define DATA_MAX_TRANSFER_SIZE 51200
+
+#define SDCARD_CS_PIN 36
 
 static const char *TAG = "DATA_BUS_INIT";
 
@@ -31,6 +34,23 @@ const char *EVENT_NAME_MESSAGE[EVENT_NUM] = {
 
 esp_err_t data_spi_bus_init(void)
 {
+    // 1. Khởi tạo chân SDCARD_CS ở mức HIGH (Inactive)
+    gpio_config_t cs_conf = {
+        .pin_bit_mask = (1ULL << SDCARD_CS_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&cs_conf);
+    gpio_set_level(SDCARD_CS_PIN, 1);
+
+    // 2. Kéo trở Pull-up nội cho đường MISO, MOSI và chân CS chống trôi nổi tín hiệu
+    gpio_pullup_en(DATA_MISO);
+    gpio_pullup_en(DATA_MOSI);
+    gpio_pullup_en(SDCARD_CS_PIN);
+
+    // 3. Khởi tạo bus SPI2 dành riêng cho thẻ nhớ SD
     spi_bus_config_t cfg = {
         .mosi_io_num = DATA_MOSI,
         .miso_io_num = DATA_MISO,
@@ -45,5 +65,13 @@ esp_err_t data_spi_bus_init(void)
         ESP_LOGE(TAG, "bus init failed");
         return err;
     }
+
+    // Đảm bảo Pull-up cho MISO và nâng Drive Strength tối đa (Level 3) chống suy hao xung trên PCB
+    gpio_pullup_en(DATA_MISO);
+    gpio_set_drive_capability(DATA_MOSI, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(DATA_SCLK, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(SDCARD_CS_PIN, GPIO_DRIVE_CAP_3);
+
     return ESP_OK;
 }
+

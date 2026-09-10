@@ -1,0 +1,15 @@
+# Flash Configuration
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
+# Partition Table Configuration
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+
+# HTTP Server Configuration
+CONFIG_HTTPD_WS_SUPPORT=y
+
+# FATFS Long Filenames Support (LFN) - Bắt buộc cho tên file > 8 ký tự (sys_ready.wav, v.v.)
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255

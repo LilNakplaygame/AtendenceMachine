@@ -343,7 +343,6 @@ esp_err_t pn532_wait_ready(pn532_io_handle_t io_handle, int32_t timeout)
         {
             err = pn532_poll_ready(io_handle, timeout);
         }
-        ESP_LOGE(TAG, "loi 4.1.2.2");
         return err;
     }
 

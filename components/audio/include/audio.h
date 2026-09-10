@@ -5,7 +5,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "semaphore.h"
-#include "driver/i2s.h"
 #include "driver/gpio.h"
 #include "SDcard.h"
 #include "esp_log.h"

@@ -8,4 +8,4 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 set(EXTRA_COMPONENT_DIRS components)
 
-project(TFT_SD)
+project(Attendance_Firmware)

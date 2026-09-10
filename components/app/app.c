@@ -37,11 +37,13 @@
 #include "http_server.h"
 #include <stdio.h>
 #include "web_auth.h"
-#include "W25Q.h"
+#include "TFT.h"
 #include "Battery.h"
 
-#define BATT_LOW_THRESHOLD_MV 3900
-#define BATT_RECOVER_THRESHOLD_MV 4150
+#define BATT_LOW_THRESHOLD_MV     3800
+#define BATT_RECOVER_THRESHOLD_MV 3825
+#define BATT_SAMPLES_COUNT        8
+#define BATT_DEBOUNCE_CONFIRM     3
 
 static const char *TAG = "APP_MANAGER";
 
@@ -126,14 +128,28 @@ static void battery_monitor_task(void *arg)
     adc_voltage_dev_t battery_adc;
     adc_voltage_init(&battery_adc, ADC_UNIT_1, ADC_CHANNEL_1, ADC_ATTEN_DB_12);
 
+    int low_batt_counter = 0;
+    int recover_counter = 0;
+
     while (1)
     {
-        int raw_mv = adc_voltage_read_mv(&battery_adc);
-
-        if (raw_mv > 0)
+        // 1. Lấy mẫu trung bình chống sụt áp ảo do Wi-Fi/Audio
+        int sum_mv = 0;
+        int valid_samples = 0;
+        for (int i = 0; i < BATT_SAMPLES_COUNT; i++)
         {
-            raw_mv = raw_mv * 2;
-            s_current_battery_mv = raw_mv;
+            int sample = adc_voltage_read_mv(&battery_adc);
+            if (sample > 0)
+            {
+                sum_mv += (sample * 2);
+                valid_samples++;
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+
+        if (valid_samples > 0)
+        {
+            s_current_battery_mv = sum_mv / valid_samples;
         }
 
         // ===== THEO DÕI RAM ĐỂ TÌM BUG RESET MÁY =====
@@ -143,15 +159,40 @@ static void battery_monitor_task(void *arg)
                  s_current_battery_mv, free_ram, min_free_ram);
         // =============================================
 
+        // Bộ đếm 60s xóa số lần reset cứu hộ (thay thế task riêng để tiết kiệm RAM và tránh vTaskDelete crash)
+        static int s_recovery_timer_sec = 0;
+        if (s_recovery_timer_sec < 60)
+        {
+            s_recovery_timer_sec += 10;
+            if (s_recovery_timer_sec >= 60)
+            {
+                if (s_button_reset_count > 0 || s_panic_reset_count > 0)
+                {
+                    ESP_LOGI("RECOVERY", "Hệ thống sống sót qua 60s. Xóa bộ đếm cứu hộ về 0.");
+                    s_button_reset_count = 0;
+                    s_panic_reset_count = 0;
+                }
+            }
+        }
+
         app_state_t state = app_get_state();
 
-        // 1. NẾU PIN YẾU -> ĐÓNG BĂNG HỆ THỐNG
+        // 2. Xử lý Logic Pin Yếu có xác nhận chống nhảy áp ảo
         if (s_current_battery_mv > 0 && s_current_battery_mv < BATT_LOW_THRESHOLD_MV)
         {
-            if (state != SYS_STATE_LOW_BATTERY)
+            recover_counter = 0;
+            low_batt_counter++;
+            if (low_batt_counter > BATT_DEBOUNCE_CONFIRM)
             {
-                ESP_LOGE(TAG, "!!! WARNING: PIN YEU (%d mV) !!! DONG BANG HE THONG", s_current_battery_mv);
-                s_current_state = SYS_STATE_LOW_BATTERY; // Ép vào trạng thái Pin Yếu
+                low_batt_counter = BATT_DEBOUNCE_CONFIRM;
+            }
+
+            if (low_batt_counter >= BATT_DEBOUNCE_CONFIRM && state != SYS_STATE_LOW_BATTERY)
+            {
+                ESP_LOGE(TAG, "!!! WARNING: PIN YEU THUC SU (%d mV) !!! DONG BANG HE THONG", s_current_battery_mv);
+                
+                // Đồng bộ Thread-safe qua app_set_state
+                app_set_state(SYS_STATE_LOW_BATTERY);
                 
                 // Tắt Wi-Fi để tiết kiệm năng lượng tối đa và chống sụt áp
                 wifi_manager_stop();
@@ -159,10 +200,16 @@ static void battery_monitor_task(void *arg)
                 app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "PLEASE RECHARGE");
             }
         }
-        // 2. NẾU ĐANG PIN YẾU MÀ CẮM SẠC ĐẦY LÊN LẠI -> PHỤC HỒI HỆ THỐNG
         else if (s_current_battery_mv >= BATT_RECOVER_THRESHOLD_MV)
         {
-            if (state == SYS_STATE_LOW_BATTERY)
+            low_batt_counter = 0;
+            recover_counter++;
+            if (recover_counter > BATT_DEBOUNCE_CONFIRM)
+            {
+                recover_counter = BATT_DEBOUNCE_CONFIRM;
+            }
+
+            if (recover_counter >= BATT_DEBOUNCE_CONFIRM && state == SYS_STATE_LOW_BATTERY)
             {
                 ESP_LOGI(TAG, "PIN DA HOI PHUC (%d mV). KHOI DONG LAI HE THONG!", s_current_battery_mv);
                 
@@ -173,8 +220,22 @@ static void battery_monitor_task(void *arg)
                 app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "POWER RESTORED");
             }
         }
+        else
+        {
+            // Nằm trong vùng trễ Hysteresis (Deadband 3800 - 3824mV)
+            low_batt_counter = 0;
+            recover_counter = 0;
+        }
 
-        vTaskDelay(pdMS_TO_TICKS(10000)); // Cứ 10 giây đo pin 1 lần
+        // 3. Chu kỳ thích ứng: Đang pin yếu thì kiểm tra mỗi 2 giây để nhạy với sạc; bình thường thì 10 giây
+        if (state == SYS_STATE_LOW_BATTERY)
+        {
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+        else
+        {
+            vTaskDelay(pdMS_TO_TICKS(10000));
+        }
     }
 }
 
@@ -185,18 +246,6 @@ const char *app_get_last_step() { return s_last_step; }
 void app_set_crash_breadcrumb(const char *step_name)
 {
     strlcpy(s_last_step, step_name, sizeof(s_last_step));
-}
-
-static void clear_boot_count_task(void *arg)
-{
-    vTaskDelay(pdMS_TO_TICKS(60000));
-    if (s_button_reset_count > 0 || s_panic_reset_count > 0)
-    {
-        ESP_LOGI("RECOVERY", "Hệ thống sống sót qua 15s. Xóa bộ đếm cứu hộ về 0.");
-        s_button_reset_count = 0;
-        s_panic_reset_count = 0;
-    }
-    vTaskDelete(NULL);
 }
 
 app_state_t app_get_state(void)
@@ -874,16 +923,10 @@ esp_err_t app_init(void)
         web_auth_init();
         web_auth_reset_password(); // Chỉ xóa duy nhất Mật Khẩu Web
 
-        extern void TFT_Init(void);
-        extern void TFT_FillScreen(uint32_t color);
-        extern void TFT_PrintCentered(uint16_t y, const char *str, const void *font, uint16_t fg, uint16_t bg);
-        extern const void *Font_16x26;
-        extern const void *Font_11x18;
-
         TFT_Init();
-        TFT_FillScreen(0x07E0); // Màn hình XANH LÁ
-        TFT_PrintCentered(100, "PASSWORD RESET!", Font_16x26, 0x0000, 0x07E0);
-        TFT_PrintCentered(140, "Password: Default", Font_11x18, 0xFFFF, 0x07E0);
+        TFT_FillScreen(TFT_GREEN); // Màn hình XANH LÁ
+        TFT_PrintCentered(100, "PASSWORD RESET!", Font_16x26, TFT_BLACK, TFT_GREEN);
+        TFT_PrintCentered(140, "Password: Default", Font_11x18, TFT_WHITE, TFT_GREEN);
 
         vTaskDelay(pdMS_TO_TICKS(3000)); // Dừng 3 giây cho sếp nhìn
 
@@ -895,16 +938,10 @@ esp_err_t app_init(void)
     {
         ESP_LOGE("RECOVERY", "⚠️ CRASH LIÊN TỤC 5 LẦN -> VÀO CHẾ ĐỘ SAFE MODE (CHỜ NẠP OTA)!");
 
-        extern void TFT_Init(void);
-        extern void TFT_FillScreen(uint32_t color);
-        extern void TFT_PrintCentered(uint16_t y, const char *str, const void *font, uint16_t fg, uint16_t bg);
-        extern const void *Font_16x26;
-        extern const void *Font_11x18;
-
         TFT_Init();
-        TFT_FillScreen(0xF800); // Màn hình ĐỎ
-        TFT_PrintCentered(80, "SAFE MODE!", Font_16x26, 0xFFFF, 0xF800);
-        TFT_PrintCentered(120, "Connecting WiFi...", Font_11x18, 0xFFFF, 0xF800);
+        TFT_FillScreen(TFT_RED); // Màn hình ĐỎ
+        TFT_PrintCentered(80, "SAFE MODE!", Font_16x26, TFT_WHITE, TFT_RED);
+        TFT_PrintCentered(120, "Connecting WiFi...", Font_11x18, TFT_WHITE, TFT_RED);
 
         nvs_flash_init(); // Init NVS để bật Wi-Fi
         wifi_manager_init();
@@ -954,8 +991,6 @@ esp_err_t app_init(void)
         }
     }
 
-    xTaskCreate(clear_boot_count_task, "clear_boot_task", 2048, NULL, 5, NULL);
-
     app_set_crash_breadcrumb("Dang khoi tao NVS");
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
@@ -968,7 +1003,6 @@ esp_err_t app_init(void)
     // BƯỚC 1: KHỞI TẠO BUS SPI VÀ THẺ NHỚ TRƯỚC (Bắt buộc vì TFT và Audio cần dùng)
     app_set_crash_breadcrumb("Dang khoi tao Phan cung SPI/SD");
     data_spi_bus_init();
-    W25Q_init();
     SDcard_Init();
     Sheet_Init_Folders();
 
@@ -997,7 +1031,7 @@ esp_err_t app_init(void)
     esp_pm_config_t pm_config = {
         .max_freq_mhz = 240,
         .min_freq_mhz = 40,
-        .light_sleep_enable = true
+        .light_sleep_enable = false
     };
     esp_pm_configure(&pm_config);
 
