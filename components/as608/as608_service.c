@@ -296,18 +296,71 @@ esp_err_t as608_service_store_template(uint8_t buffer_id, const uint8_t *templat
         return ret;
     }
 
-    // 2. Nạp dữ liệu template vào Buffer của AS608
-    ESP_LOGI(TAG, "Đang nạp %d bytes vân tay vào Buffer %d...", len, buffer_id);
-    ret = cmd_down_char(buffer_id, template_data, len);
-    if (ret != ESP_OK)
+    if (len == 768)
     {
-        ESP_LOGE(TAG, "cmd_down_char fail: %d", ret);
-        AS608_UNLOCK();
-        return ret;
+        // Nửa 1 (384 bytes đầu): Nạp vào CharBuffer1
+        ESP_LOGI(TAG, "Restore 768B: Nap 384B dau vao CharBuffer1...");
+        ret = cmd_down_char(AS608_CHAR_BUFFER_1, template_data, 384);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "cmd_down_char CharBuffer1 fail: %d", ret);
+            AS608_UNLOCK();
+            return ret;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(50));
+
+        // Nửa 2 (384 bytes sau): Nạp vào CharBuffer2
+        ESP_LOGI(TAG, "Restore 768B: Nap 384B sau vao CharBuffer2...");
+        ret = cmd_down_char(AS608_CHAR_BUFFER_2, template_data + 384, 384);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "cmd_down_char CharBuffer2 fail: %d", ret);
+            AS608_UNLOCK();
+            return ret;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(50));
+        
+        // QUAN TRỌNG: KHÔNG ĐƯỢC GỌI RegModel!
+        // Template tải xuống đã được hợp nhất từ trước.
+        // Chỉ cần gọi Store(Buffer1), cảm biến sẽ tự động gộp Buffer1 và Buffer2 lưu vào Flash.
+        buffer_id = AS608_CHAR_BUFFER_1;
+    }
+    else if (len == 512)
+    {
+        ESP_LOGI(TAG, "Restore 512B: Nap 256B vao CharBuffer1...");
+        ret = cmd_down_char(AS608_CHAR_BUFFER_1, template_data, 256);
+        if (ret == ESP_OK)
+        {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            ESP_LOGI(TAG, "Restore 512B: Nap 256B vao CharBuffer2...");
+            ret = cmd_down_char(AS608_CHAR_BUFFER_2, template_data + 256, 256);
+        }
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "cmd_down_char 512B fail: %d", ret);
+            AS608_UNLOCK();
+            return ret;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+        buffer_id = AS608_CHAR_BUFFER_1;
+    }
+    else
+    {
+        ESP_LOGI(TAG, "Đang nạp %d bytes vân tay vào Buffer %d...", len, buffer_id);
+        ret = cmd_down_char(buffer_id, template_data, len);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "cmd_down_char fail: %d", ret);
+            AS608_UNLOCK();
+            return ret;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 
-    // Nghỉ đủ lâu để AS608 chốt dữ liệu vào RAM (rất quan trọng để tránh lỗi Store)
-    vTaskDelay(pdMS_TO_TICKS(150));
+    // Nghỉ đủ lâu để AS608 chốt dữ liệu vào RAM
+    vTaskDelay(pdMS_TO_TICKS(100));
     // 3. Ngay lập tức ghi Buffer vào Page Flash đã tìm
     ret = cmd_store(buffer_id, new_id);
     if (ret == ESP_OK)
