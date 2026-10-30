@@ -16,5 +16,6 @@ esp_err_t Speaker_Init();
 esp_err_t Speaker_Speak(const char *path);
 void Speaker_Stop(void);
 void audio_set_volume(uint8_t vol);
+bool audio_is_playing(void);
 
 #endif

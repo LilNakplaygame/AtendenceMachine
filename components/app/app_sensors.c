@@ -10,6 +10,7 @@
 #include "as608_service.h"
 #include "app_ui.h"
 #include "app.h"
+#include "SDcard.h"
 
 static const char *TAG = "SENSORS";
 
@@ -31,6 +32,9 @@ static volatile bool s_wait_finger_enroll = false;
 static QueueHandle_t s_rfid_enroll_queue = NULL;
 static QueueHandle_t s_fp_enroll_queue = NULL;
 static QueueHandle_t s_main_attendance_queue = NULL;
+
+// Buffer tĩnh lưu template vân tay theo MISRA C (tránh malloc trong runtime loop)
+static uint8_t s_fp_char_files[1024];
 
 static void task_rfid(void *arg)
 {
@@ -109,12 +113,17 @@ static void task_rfid(void *arg)
 
             if (s_wait_card_enroll && state == SYS_STATE_ENROLLING)
             {
+                // Ngắt loa hướng dẫn ngay khi nhận được thẻ
+                app_ui_stop_audio();
                 // Đang ở chế độ thêm thẻ mới
                 xQueueOverwrite(s_rfid_enroll_queue, uid_str);
             }
             else if (state == SYS_STATE_IDLE || state == SYS_STATE_WEB_ADMIN)
             {
-                // Đang rảnh rỗi hoặc mở Web -> Cho phép điểm danh
+                // NGẮT LOA LẬP TỨC: Nếu loa đang phát câu của người trước, ngắt ngay không chờ đợi!
+                app_ui_stop_audio();
+
+                // Đang rảnh rỗi hoặc mở Web -> Cho phép điểm danh ngay lập tức
                 attendance_event_t new_event;
                 memset(&new_event, 0, sizeof(attendance_event_t));
                 new_event.type = RFID;
@@ -131,7 +140,7 @@ static void task_rfid(void *arg)
                 ESP_LOGW(TAG, "He thong dang ban (State: %d), bo qua the RFID!", state);
             }
 
-            vTaskDelay(pdMS_TO_TICKS(1000));
+            vTaskDelay(pdMS_TO_TICKS(200));
         }
         else
         {
@@ -191,6 +200,7 @@ static void task_finger(void *arg)
         {
             uint16_t target_id = 0;
             uint16_t result_msg = ERR_FP_PROCESS_FAIL;
+            uint16_t cf_len = 0;
 
             if (as608_get_next_free_id(&target_id) != ESP_OK)
             {
@@ -200,6 +210,9 @@ static void task_finger(void *arg)
             }
 
             app_ui_send_event(UI_EVT_ENROLL_STEP_1, NULL, NULL, "Place finger (1/2)");
+            // Chờ loa phát xong câu hướng dẫn 1 mới mở cảm biến cho quét
+            app_ui_wait_for_audio_finish(3000);
+
             if (as608_service_scan(AS608_CHAR_BUFFER_1, 10000) != ESP_OK)
             {
                 app_ui_send_event(UI_EVT_ENROLL_FAIL, NULL, NULL, "Timeout!");
@@ -217,10 +230,14 @@ static void task_finger(void *arg)
             }
 
             app_ui_send_event(UI_EVT_ENROLL_STEP_REMOVE, NULL, NULL, "Remove finger...");
+            // Chờ loa phát xong câu nhắc nhấc tay
+            app_ui_wait_for_audio_finish(3000);
             as608_service_resume();
-            vTaskDelay(pdMS_TO_TICKS(300)); // Đã giảm từ 1500ms xuống 300ms (đủ để giao diện cập nhật và người dùng chuẩn bị nhấn lại)
 
             app_ui_send_event(UI_EVT_ENROLL_STEP_2, NULL, NULL, "Place again (2/2)");
+            // Chờ loa phát xong câu hướng dẫn 2 mới mở cảm biến cho quét lại
+            app_ui_wait_for_audio_finish(3000);
+
             if (as608_service_scan(AS608_CHAR_BUFFER_2, 10000) != ESP_OK)
             {
                 app_ui_send_event(UI_EVT_ENROLL_FAIL, NULL, NULL, "Timeout!");
@@ -231,7 +248,29 @@ static void task_finger(void *arg)
             app_ui_send_event(UI_EVT_ENROLL_PROCESSING, NULL, NULL, "Processing...");
             if (as608_service_enroll(&target_id) == ESP_OK)
             {
-                app_ui_send_event(UI_EVT_ENROLL_SUCCESS, NULL, NULL, "Enroll Success!");
+                // EXTRACT MERGED TEMPLATE (From Buffer 1)
+                if (as608_service_get_char_buffer(AS608_CHAR_BUFFER_1, s_fp_char_files, &cf_len) != ESP_OK || cf_len == 0)
+                {
+                    ESP_LOGE(TAG, "Extract Merged Template Fail!");
+                }
+                else
+                {
+                    // Lưu template xuống SD card có Mutex bảo vệ
+                    char fp_path[64];
+                    snprintf(fp_path, sizeof(fp_path), "/sdcard/sheets/fp/%d.bin", target_id);
+                    SDCard_Lock();
+                    FILE *f = fopen(fp_path, "wb");
+                    if (f) {
+                        fwrite(s_fp_char_files, 1, cf_len, f);
+                        fclose(f);
+                        ESP_LOGI(TAG, "Saved merged template to %s (size: %u)", fp_path, cf_len);
+                    } else {
+                        ESP_LOGE(TAG, "Fail to save %s", fp_path);
+                    }
+                    SDcard_Unlock();
+                }
+
+                // Không gửi UI_EVT_ENROLL_SUCCESS ở đây vì app.c sẽ gửi sau khi Sheet_Update hoàn tất
                 result_msg = target_id;
                 ESP_LOGI(TAG, "Enroll success, ID: %d", target_id);
             }
@@ -249,6 +288,8 @@ static void task_finger(void *arg)
 
         else if (state == SYS_STATE_IDLE || state == SYS_STATE_WEB_ADMIN)
         {
+            // BỎ HOÀN TOÀN cờ chặn app_ui_is_audio_playing() để cảm biến vân tay luôn sẵn sàng quét tức thì!
+
             static uint16_t s_last_finger_id = 0xFFFF;
             static TickType_t s_last_finger_time = 0;
             const TickType_t FINGER_COOLDOWN_TICKS = pdMS_TO_TICKS(3000);
@@ -261,6 +302,9 @@ static void task_finger(void *arg)
 
             if (as608_service_scan(AS608_CHAR_BUFFER_1, 500) == ESP_OK)
             {
+                // NGẮT LOA LẬP TỨC: Có ngón tay chạm cảm biến -> Ngắt câu thoại cũ ngay tích tắc!
+                app_ui_stop_audio();
+
                 attendance_event_t evt;
                 memset(&evt, 0, sizeof(attendance_event_t));
                 evt.type = FINGER;
@@ -274,7 +318,7 @@ static void task_finger(void *arg)
                     {
                         ESP_LOGW(TAG, "Finger ID %d dang trong thoi gian Cooldown (3s), bo qua!", result.id);
                         as608_service_resume();
-                        vTaskDelay(pdMS_TO_TICKS(500));
+                        vTaskDelay(pdMS_TO_TICKS(300));
                         continue;
                     }
 
@@ -291,7 +335,7 @@ static void task_finger(void *arg)
                     {
                         ESP_LOGW(TAG, "Bo qua fail do ngon tay dang nhac ra do (Jitter)");
                         as608_service_resume();
-                        vTaskDelay(pdMS_TO_TICKS(300));
+                        vTaskDelay(pdMS_TO_TICKS(200));
                         continue;
                     }
 
@@ -304,13 +348,13 @@ static void task_finger(void *arg)
                 }
 
                 as608_service_resume();
-                // Chờ người dùng nhấc tay ra và giữ khoảng cách giữa các lần quét
-                vTaskDelay(pdMS_TO_TICKS(800));
+                // Giảm delay sau khi quét thành công để hệ thống phản hồi cực nhanh
+                vTaskDelay(pdMS_TO_TICKS(200));
             }
             else
             {
                 as608_service_resume();
-                vTaskDelay(pdMS_TO_TICKS(100));
+                vTaskDelay(pdMS_TO_TICKS(50));
             }
         }
         else
@@ -419,7 +463,7 @@ void app_sensors_init(QueueHandle_t main_attendance_queue)
     s_fp_enroll_queue = xQueueCreate(1, sizeof(uint16_t));
 
     xTaskCreatePinnedToCore(task_rfid, "app_rfid", 4096, NULL, 15, NULL, 1);
-    xTaskCreatePinnedToCore(task_finger, "app_finger", 4096, NULL, 5, NULL, 1);
+    xTaskCreatePinnedToCore(task_finger, "app_finger", 4096, NULL, 13, NULL, 1);
 
     ESP_LOGI(TAG, "Sensors initialized and running!");
 }

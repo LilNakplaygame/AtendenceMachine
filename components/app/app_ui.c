@@ -91,6 +91,48 @@ bool app_ui_is_screen_on(void)
     return s_is_screen_on;
 }
 
+bool app_ui_is_audio_playing(void)
+{
+    if (audio_is_playing())
+    {
+        return true;
+    }
+    if (QueuetoSpeaker != NULL && uxQueueMessagesWaiting(QueuetoSpeaker) > 0)
+    {
+        return true;
+    }
+    return false;
+}
+
+void app_ui_wait_for_audio_finish(uint32_t max_wait_ms)
+{
+    TickType_t start = xTaskGetTickCount();
+    TickType_t max_ticks = pdMS_TO_TICKS(max_wait_ms);
+    while (app_ui_is_audio_playing())
+    {
+        if ((xTaskGetTickCount() - start) >= max_ticks)
+        {
+            ESP_LOGW(TAG, "Timeout cho loa phat xong (%lu ms)", max_wait_ms);
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
+void app_ui_stop_audio(void)
+{
+    TFT_StopGIF();
+    Speaker_Stop();
+    if (QueuetoSpeaker != NULL)
+    {
+        char dummy[64];
+        while (xQueueReceive(QueuetoSpeaker, dummy, 0) == pdTRUE)
+        {
+            // Xả sạch mọi bản tin âm thanh cũ trong hàng đợi
+        }
+    }
+}
+
 void app_ui_send_event(ui_event_t event, const char *user_name, const char *user_id, const char *msg)
 {
     if (!QueuetoTFT)
@@ -408,8 +450,10 @@ static void TFT_task(void *pvParameters)
                 // Nếu KHÔNG có sự kiện lễ hội thì mới gọi chk_success.wav
                 if (strncmp(cmd.msg, "HOLI:", 5) == 0)
                 {
-                    ui_draw_popup(cmd.user_id, cmd.user_name, "SUCCESS", true);
                     int gif_idx = atoi(cmd.msg + 5);
+                    // BẬT ÂM THANH NGAY LẬP TỨC TRƯỚC TIÊN: Loa cất tiếng nói trước khi vẽ giao diện
+                    send_audio_safe(GIF_infor_array[gif_idx].audio_path);
+                    ui_draw_popup(cmd.user_id, cmd.user_name, "SUCCESS", true);
 
                     if (xQueueReceive(QueuetoTFT, &cmd, pdMS_TO_TICKS(1500)) == pdPASS)
                     {
@@ -426,9 +470,6 @@ static void TFT_task(void *pvParameters)
                         gif_path = "/spiffs/2010.gif";
                     else if (gif_idx == 3)
                         gif_path = "/spiffs/83.gif";
-
-                    // Gọi bài hát đặc biệt
-                    send_audio_safe(GIF_infor_array[gif_idx].audio_path);
 
                     // Phát GIF, nếu đang phát mà có người quẹt thẻ thì break ngay
                     TFT_ShowGIFFromSPIFFS(gif_path, 3);
@@ -512,7 +553,7 @@ static void TFT_task(void *pvParameters)
                 break;
 
             case UI_EVT_ENROLL_PROCESSING:
-                send_audio_safe("/sdcard/audio/enr_processing.wav");
+                // Chi cap nhat TFT, khong phat audio de giai phong bus the nho cho ghi template va update sheet
                 ui_update_enroll_step("Processing...", TFT_ORANGE);
                 wait_time = portMAX_DELAY;
                 break;
@@ -708,9 +749,6 @@ void app_ui_init(void)
     QueuetoTFT = xQueueCreate(10, sizeof(ui_cmd_t));
     QueuetoSpeaker = xQueueCreate(5, 64 * sizeof(char));
 
+    xTaskCreatePinnedToCore(audio_task, "audio_task", 8192, NULL, 13, &audio_task_handle, 1);
     xTaskCreatePinnedToCore(TFT_task, "TFT_task", 4096, NULL, 12, &TFT_task_handle, 1);
-
-    // Đã xóa hoàn toàn cái Task cản đường kia đi!!!
-
-    xTaskCreatePinnedToCore(audio_task, "audio_task", 8192, NULL, 11, &audio_task_handle, 1);
 }

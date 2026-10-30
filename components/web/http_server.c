@@ -872,10 +872,8 @@ static esp_err_t enroll_status_handler(httpd_req_t *req)
 
     char response[128];
     snprintf(response, sizeof(response), "{\"status\":%d, \"msg\":\"%s\"}", status, msg_buf);
-    app_reset_enroll_status();
-    // LƯU Ý: Ở code cũ bạn có logic reset status về 0 khi đọc xong 2 hoặc 3.
-    // Nếu Frontend của bạn yêu cầu phải reset về 0, bạn cần tạo thêm 1 hàm app_reset_enroll_status()
-    // bên file app.c để gọi ở đây. Nếu Frontend tự biết ngắt polling thì không cần.
+    // Removed app_reset_enroll_status() to prevent race condition.
+    // Frontend will stop polling when it sees 2 or 3.
 
     return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
 }

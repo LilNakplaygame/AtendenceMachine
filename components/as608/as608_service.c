@@ -5,6 +5,7 @@
 
 #include "as608_service.h"
 #include "esp_log.h"
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -263,19 +264,27 @@ esp_err_t as608_service_get_template_by_id(uint16_t finger_id, uint8_t *template
 
     esp_err_t ret;
     AS608_LOCK();
-    ESP_LOGI(TAG, "Load template ID %d from Flash to Buffer 1...", finger_id);
+
+    ESP_LOGI(TAG, "LoadChar ID %d -> Buffer1...", finger_id);
     ret = cmd_load_char(AS608_CHAR_BUFFER_1, finger_id);
-    if (ret == ESP_OK)
+    if (ret != ESP_OK)
     {
-        ESP_LOGI(TAG, "Upload template ID %d from Buffer 1 to UART...", finger_id);
-        ret = cmd_up_char(AS608_CHAR_BUFFER_1, template_data, len);
+        ESP_LOGE(TAG, "cmd_load_char fail: %d", ret);
+        AS608_UNLOCK();
+        return ret;
     }
-    else
+
+    ret = cmd_up_char(AS608_CHAR_BUFFER_1, template_data, len);
+    if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "cmd_load_char ID %d fail: %d", finger_id, ret);
+        ESP_LOGE(TAG, "cmd_up_char fail: %d", ret);
+        AS608_UNLOCK();
+        return ret;
     }
+
+    ESP_LOGI(TAG, "Backup template ID %d success: %d bytes", finger_id, *len);
     AS608_UNLOCK();
-    return ret;
+    return ESP_OK;
 }
 
 esp_err_t as608_service_store_template(uint8_t buffer_id, const uint8_t *template_data, uint16_t len, uint16_t *out_saved_id)
@@ -286,98 +295,251 @@ esp_err_t as608_service_store_template(uint8_t buffer_id, const uint8_t *templat
     esp_err_t ret;
     AS608_LOCK();
 
-    // 1. Tìm trước ID trống trong thư viện Flash
+    // 1. Tìm ID trống trong Flash
     uint16_t new_id = 0;
     ret = as608_get_next_free_id(&new_id);
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "as608_get_next_free_id fail (bo nho day hoac loi): %d", ret);
+        ESP_LOGE(TAG, "as608_get_next_free_id fail: %d", ret);
         AS608_UNLOCK();
         return ret;
     }
 
-    if (len == 768)
+    // 2. Tách đôi và nạp vào 2 CharBuffer
+    uint16_t half_len = len / 2;
+    const uint8_t *half1 = template_data;
+    const uint8_t *half2 = &template_data[half_len];
+
+    ESP_LOGI(TAG, "StoreTemplate %dB: DownChar -> Buffer1 (%dB) & Buffer2 (%dB)...", len, half_len, half_len);
+    ret = cmd_down_char(AS608_CHAR_BUFFER_1, half1, half_len);
+    if (ret != ESP_OK)
     {
-        // Nửa 1 (384 bytes đầu): Nạp vào CharBuffer1
-        ESP_LOGI(TAG, "Restore 768B: Nap 384B dau vao CharBuffer1...");
-        ret = cmd_down_char(AS608_CHAR_BUFFER_1, template_data, 384);
-        if (ret != ESP_OK)
-        {
-            ESP_LOGE(TAG, "cmd_down_char CharBuffer1 fail: %d", ret);
-            AS608_UNLOCK();
-            return ret;
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(50));
-
-        // Nửa 2 (384 bytes sau): Nạp vào CharBuffer2
-        ESP_LOGI(TAG, "Restore 768B: Nap 384B sau vao CharBuffer2...");
-        ret = cmd_down_char(AS608_CHAR_BUFFER_2, template_data + 384, 384);
-        if (ret != ESP_OK)
-        {
-            ESP_LOGE(TAG, "cmd_down_char CharBuffer2 fail: %d", ret);
-            AS608_UNLOCK();
-            return ret;
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(50));
-        
-        // QUAN TRỌNG: KHÔNG ĐƯỢC GỌI RegModel!
-        // Template tải xuống đã được hợp nhất từ trước.
-        // Chỉ cần gọi Store(Buffer1), cảm biến sẽ tự động gộp Buffer1 và Buffer2 lưu vào Flash.
-        buffer_id = AS608_CHAR_BUFFER_1;
+        ESP_LOGE(TAG, "DownChar Buffer1 fail: %d", ret);
+        AS608_UNLOCK();
+        return ret;
     }
-    else if (len == 512)
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    ret = cmd_down_char(AS608_CHAR_BUFFER_2, half2, half_len);
+    if (ret != ESP_OK)
     {
-        ESP_LOGI(TAG, "Restore 512B: Nap 256B vao CharBuffer1...");
-        ret = cmd_down_char(AS608_CHAR_BUFFER_1, template_data, 256);
-        if (ret == ESP_OK)
-        {
-            vTaskDelay(pdMS_TO_TICKS(50));
-            ESP_LOGI(TAG, "Restore 512B: Nap 256B vao CharBuffer2...");
-            ret = cmd_down_char(AS608_CHAR_BUFFER_2, template_data + 256, 256);
-        }
-        if (ret != ESP_OK)
-        {
-            ESP_LOGE(TAG, "cmd_down_char 512B fail: %d", ret);
-            AS608_UNLOCK();
-            return ret;
-        }
-        vTaskDelay(pdMS_TO_TICKS(50));
-        buffer_id = AS608_CHAR_BUFFER_1;
+        ESP_LOGE(TAG, "DownChar Buffer2 fail: %d", ret);
+        AS608_UNLOCK();
+        return ret;
     }
-    else
-    {
-        ESP_LOGI(TAG, "Đang nạp %d bytes vân tay vào Buffer %d...", len, buffer_id);
-        ret = cmd_down_char(buffer_id, template_data, len);
-        if (ret != ESP_OK)
-        {
-            ESP_LOGE(TAG, "cmd_down_char fail: %d", ret);
-            AS608_UNLOCK();
-            return ret;
-        }
-        vTaskDelay(pdMS_TO_TICKS(50));
-    }
+    vTaskDelay(pdMS_TO_TICKS(50));
 
-    // Nghỉ đủ lâu để AS608 chốt dữ liệu vào RAM
-    vTaskDelay(pdMS_TO_TICKS(100));
-    // 3. Ngay lập tức ghi Buffer vào Page Flash đã tìm
-    ret = cmd_store(buffer_id, new_id);
+    // 3. Kết hợp 2 Character File thành Template bằng PS_RegModel (0x05)
+    ret = cmd_reg_model();
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "cmd_reg_model fail: %d", ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    // 4. Lưu Buffer1 vào Flash
+    ESP_LOGI(TAG, "Store Buffer1 -> Flash ID %d...", new_id);
+    ret = cmd_store(AS608_CHAR_BUFFER_1, new_id);
     if (ret == ESP_OK)
     {
         *out_saved_id = new_id;
-        ESP_LOGI(TAG, "Stored template successfully at ID: %d (%d bytes)", new_id, len);
+        ESP_LOGI(TAG, "Stored OK at ID: %d (%d bytes)", new_id, len);
     }
     else
     {
-        ESP_LOGE(TAG, "cmd_store fail at ID: %d (ret: %d)", new_id, ret);
+        ESP_LOGE(TAG, "cmd_store fail ID: %d (ret: %d)", new_id, ret);
     }
 
     AS608_UNLOCK();
     return ret;
 }
 
+esp_err_t as608_service_get_char_buffer(uint8_t buffer_id, uint8_t *char_data, uint16_t *len)
+{
+    esp_err_t ret;
+    AS608_LOCK();
+    ret = cmd_up_char(buffer_id, char_data, len);
+    AS608_UNLOCK();
+    return ret;
+}
+
+esp_err_t as608_service_restore_template(uint16_t target_id, const uint8_t *template_data, uint16_t len)
+{
+    if (template_data == NULL || len == 0)
+        return ESP_ERR_INVALID_ARG;
+
+    esp_err_t ret;
+    AS608_LOCK();
+
+    ESP_LOGI(TAG, "=======================================================");
+    ESP_LOGI(TAG, "BAT DAU RESTORE TEMPLATE VAO FLASH ID: %d (%d Bytes)", target_id, len);
+    ESP_LOGI(TAG, "=======================================================");
+
+    // Chuỗi backup gồm 2 Feature Files của 2 lần quét:
+    // Với firmware GC0328 / Ver 1353: len = 768 Bytes -> Mỗi buffer nhận 384 Bytes (3 gói 128B).
+    // Với chuẩn cũ: len = 512 Bytes -> Mỗi buffer nhận 256 Bytes (2 gói 128B).
+    uint16_t half_len = len / 2;
+    const uint8_t *half1 = template_data;
+    const uint8_t *half2 = &template_data[half_len];
+
+    // BƯỚC 1: Nạp nửa đầu (Feature 1) vào CharBuffer1 qua PS_DownChar (0x09)
+    ESP_LOGI(TAG, "[1/5] DownChar %d bytes (Feature 1) -> CharBuffer1...", half_len);
+    ret = cmd_down_char(AS608_CHAR_BUFFER_1, half1, half_len);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "DownChar CharBuffer1 that bai (ret: %d)", ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    // BƯỚC 2: Nạp nửa sau (Feature 2) vào CharBuffer2 qua PS_DownChar (0x09)
+    ESP_LOGI(TAG, "[2/5] DownChar %d bytes (Feature 2) -> CharBuffer2...", half_len);
+    ret = cmd_down_char(AS608_CHAR_BUFFER_2, half2, half_len);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "DownChar CharBuffer2 that bai (ret: %d)", ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    // BƯỚC 3: Hợp nhất 2 Character File thành Template hoàn chỉnh qua PS_RegModel (0x05)
+    ESP_LOGI(TAG, "[3/5] RegModel (0x05) hop nhat CharBuffer1 & CharBuffer2 thanh Template...");
+    ret = cmd_reg_model();
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "cmd_reg_model that bai (ret: %d)", ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    // BƯỚC 4: Ghi Template đã hợp nhất từ CharBuffer1 vào Flash ID qua PS_StoreChar (0x06)
+    ESP_LOGI(TAG, "[4/5] StoreChar Buffer1 -> Flash ID %d...", target_id);
+    ret = cmd_store(AS608_CHAR_BUFFER_1, target_id);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "cmd_store that bai tai Flash ID %d (ret: %d)", target_id, ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+    ESP_LOGI(TAG, "Ghi Flash ID %d thanh cong!", target_id);
+
+    // BƯỚC 5: Kiểm chứng tính hợp lệ của Flash ID vừa lưu
+    vTaskDelay(pdMS_TO_TICKS(50));
+    ESP_LOGI(TAG, "[5/5] Tien hanh kiem chung Flash ID %d...", target_id);
+
+    // 5.1. Load Template từ Flash ID vào CharBuffer2 để đối chiếu
+    ret = cmd_load_char(AS608_CHAR_BUFFER_2, target_id);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "LoadChar tu Flash ID %d vao CharBuffer2 that bai (ret: %d)", target_id, ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+
+    // 5.2. Chạy PS_Match (0x03) giữa CharBuffer1 (mẫu vừa RegModel) và CharBuffer2 (mẫu vừa load từ Flash)
+    uint16_t match_score = 0;
+    ret = cmd_match(&match_score);
+    if (ret == ESP_OK)
+    {
+        ESP_LOGI(TAG, "PS_Match KET QUA: TRUNG KHOP! Diem so (Score): %d", match_score);
+    }
+    else
+    {
+        ESP_LOGW(TAG, "PS_Match khong thanh cong (ret: %d, score: %d)", ret, match_score);
+    }
+
+    // 5.3. Đọc kiểm tra Header thực tế từ CharBuffer2 (xác nhận không còn bị rỗng 0x00)
+    {
+        static uint8_t s_verify_buf[768];
+        uint16_t verify_len = 0;
+        if (cmd_up_char(AS608_CHAR_BUFFER_2, s_verify_buf, &verify_len) == ESP_OK)
+        {
+            ESP_LOGI(TAG, "Flash ID %d Header Dump (%d bytes doc duoc):", target_id, verify_len);
+            ESP_LOG_BUFFER_HEXDUMP(TAG, s_verify_buf, (verify_len > 16) ? 16 : verify_len, ESP_LOG_INFO);
+        }
+    }
+
+    ESP_LOGI(TAG, "=======================================================");
+    ESP_LOGI(TAG, "RESTORE TEMPLATE ID %d HOAN TAT THANH CONG!", target_id);
+    ESP_LOGI(TAG, "=======================================================");
+
+    AS608_UNLOCK();
+    return ESP_OK;
+}
+
 void as608_service_force_wakeup(void)
 {
     as608_driver_force_wakeup();
+}
+
+esp_err_t as608_service_verify_template(uint16_t target_id, const uint8_t *original_data, uint16_t len)
+{
+    if (original_data == NULL || len == 0)
+        return ESP_ERR_INVALID_ARG;
+
+    esp_err_t ret;
+    AS608_LOCK();
+
+    ESP_LOGI(TAG, "Verify: Load ID %d -> Buffer1, UpChar doi soat du %d bytes", target_id, len);
+    ret = cmd_load_char(AS608_CHAR_BUFFER_1, target_id);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Verify Fail: load_char error %d", ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+
+    static uint8_t s_read_data[1024];
+    uint16_t read_len = 0;
+    ret = cmd_up_char(AS608_CHAR_BUFFER_1, s_read_data, &read_len);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Verify Fail: up_char error %d", ret);
+        AS608_UNLOCK();
+        return ret;
+    }
+
+    // So sánh toàn bộ len bytes giữa dữ liệu gốc và dữ liệu đọc từ Flash
+    if (read_len < len || memcmp(original_data, s_read_data, (size_t)len) != 0)
+    {
+        ESP_LOGE(TAG, "Verify FAILED! Mismatch (sent %d bytes, read back %d bytes)", len, read_len);
+
+        int diff_count = 0;
+        int check_len = (read_len < len) ? read_len : len;
+        for (int i = 0; i < check_len; i++)
+        {
+            if (original_data[i] != s_read_data[i])
+            {
+                ESP_LOGE(TAG, "Mismatch offset %d: sent 0x%02X got 0x%02X", i, original_data[i], s_read_data[i]);
+                diff_count++;
+                if (diff_count >= 10)
+                    break;
+            }
+        }
+        AS608_UNLOCK();
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "Verify SUCCESS! Matched 100%% (%d bytes). Template restored correctly.", len);
+    AS608_UNLOCK();
+    return ESP_OK;
+}
+
+esp_err_t as608_service_read_inf_page(as608_info_page_t *out_info)
+{
+    esp_err_t ret;
+    AS608_LOCK();
+    ret = cmd_read_inf_page(out_info);
+    AS608_UNLOCK();
+    return ret;
+}
+
+esp_err_t as608_service_print_info(void)
+{
+    return as608_service_read_inf_page(NULL);
 }

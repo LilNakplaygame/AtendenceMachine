@@ -60,6 +60,7 @@ extern "C"
 #define AS608_CMD_VFY_PWD 0x13
 #define AS608_CMD_GET_RANDOM 0x14
 #define AS608_CMD_SET_ADDR 0x15
+#define AS608_CMD_READ_INF_PAGE 0x16
 #define AS608_CMD_PORT_CONTROL 0x17
 #define AS608_CMD_WRITE_NOTEPAD 0x18
 #define AS608_CMD_READ_NOTEPAD 0x19
@@ -99,6 +100,7 @@ extern "C"
 #define AS608_ERR_INCORRECT_CFG 0x1B
 #define AS608_ERR_WRONG_NOTEPAD 0x1C
 #define AS608_ERR_PORT_FAIL 0x1D
+#define AS608_ACK_DATA_OK 0xF0 // Mã xác nhận thành công cho gói có dữ liệu theo sau (Trang 16 Datasheet)
 
 #define AS608_CAPACITY 1000
 

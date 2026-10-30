@@ -45,4 +45,8 @@ esp_err_t app_trigger_restore(void);
 
 void app_get_restore_status(int *status, int *progress);
 
+int app_get_battery_mv(void);
+
+bool app_is_charging(void);
+
 #endif

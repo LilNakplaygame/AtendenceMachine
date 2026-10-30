@@ -51,4 +51,8 @@ void app_ui_init(void);
 
 void app_ui_send_event(ui_event_t event, const char *user_name, const char *user_id, const char *msg);
 
+bool app_ui_is_audio_playing(void);
+void app_ui_wait_for_audio_finish(uint32_t max_wait_ms);
+void app_ui_stop_audio(void);
+
 #endif // APP_UI_H

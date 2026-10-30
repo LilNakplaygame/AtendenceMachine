@@ -44,6 +44,7 @@
 #define BATT_RECOVER_THRESHOLD_MV 3825
 #define BATT_SAMPLES_COUNT        8
 #define BATT_DEBOUNCE_CONFIRM     3
+#define BATT_CHARGE_DELTA_MV      25 // Độ tăng áp tối thiểu (+25mV) để nhận diện cắm sạc
 
 static const char *TAG = "APP_MANAGER";
 
@@ -51,10 +52,16 @@ static volatile int s_restore_progress = 0;
 static volatile int s_restore_status = 0;
 
 static int s_current_battery_mv = 4000;
+static volatile bool s_is_charging = false;
 
 int app_get_battery_mv(void)
 {
     return s_current_battery_mv;
+}
+
+bool app_is_charging(void)
+{
+    return s_is_charging;
 }
 
 char g_mac_str[13] = {0};
@@ -130,6 +137,8 @@ static void battery_monitor_task(void *arg)
 
     int low_batt_counter = 0;
     int recover_counter = 0;
+    int prev_battery_mv = 0;
+    int low_batt_base_mv = 0;
 
     while (1)
     {
@@ -152,11 +161,17 @@ static void battery_monitor_task(void *arg)
             s_current_battery_mv = sum_mv / valid_samples;
         }
 
-        // ===== THEO DÕI RAM ĐỂ TÌM BUG RESET MÁY =====
+        int delta_mv = 0;
+        if (prev_battery_mv > 0)
+        {
+            delta_mv = s_current_battery_mv - prev_battery_mv;
+        }
+
+        // ===== THEO DÕI RAM & TRẠNG THÁI PIN =====
         uint32_t free_ram = esp_get_free_heap_size();
         uint32_t min_free_ram = esp_get_minimum_free_heap_size();
-        ESP_LOGI(TAG, "Battery: %dmV | Free RAM: %lu bytes | Min Free: %lu bytes", 
-                 s_current_battery_mv, free_ram, min_free_ram);
+        ESP_LOGI(TAG, "Battery: %dmV (Delta: %+dmV, Charging: %s) | Free RAM: %lu bytes", 
+                 s_current_battery_mv, delta_mv, s_is_charging ? "YES" : "NO", free_ram);
         // =============================================
 
         // Bộ đếm 60s xóa số lần reset cứu hộ (thay thế task riêng để tiết kiệm RAM và tránh vTaskDelete crash)
@@ -177,55 +192,127 @@ static void battery_monitor_task(void *arg)
 
         app_state_t state = app_get_state();
 
-        // 2. Xử lý Logic Pin Yếu có xác nhận chống nhảy áp ảo
+        // 2. Xử lý Logic Pin Yếu & Nhận diện cắm sạc qua độ dốc điện áp (Delta V / Delta t)
         if (s_current_battery_mv > 0 && s_current_battery_mv < BATT_LOW_THRESHOLD_MV)
         {
-            recover_counter = 0;
-            low_batt_counter++;
-            if (low_batt_counter > BATT_DEBOUNCE_CONFIRM)
+            if (state != SYS_STATE_LOW_BATTERY)
             {
-                low_batt_counter = BATT_DEBOUNCE_CONFIRM;
+                recover_counter = 0;
+                low_batt_counter++;
+                if (low_batt_counter >= BATT_DEBOUNCE_CONFIRM)
+                {
+                    low_batt_counter = BATT_DEBOUNCE_CONFIRM;
+                    ESP_LOGE(TAG, "!!! WARNING: PIN YEU THUC SU (%d mV) !!! DONG BANG HE THONG", s_current_battery_mv);
+                    
+                    s_is_charging = false;
+                    low_batt_base_mv = s_current_battery_mv; // Lưu mốc điện áp sàn khi bắt đầu pin yếu
+                    app_set_state(SYS_STATE_LOW_BATTERY);
+                    wifi_manager_stop();
+                    app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "PLEASE RECHARGE");
+                }
             }
-
-            if (low_batt_counter >= BATT_DEBOUNCE_CONFIRM && state != SYS_STATE_LOW_BATTERY)
+            else
             {
-                ESP_LOGE(TAG, "!!! WARNING: PIN YEU THUC SU (%d mV) !!! DONG BANG HE THONG", s_current_battery_mv);
-                
-                // Đồng bộ Thread-safe qua app_set_state
-                app_set_state(SYS_STATE_LOW_BATTERY);
-                
-                // Tắt Wi-Fi để tiết kiệm năng lượng tối đa và chống sụt áp
-                wifi_manager_stop();
-                
-                app_ui_send_event(UI_EVT_LOW_BATTERY_WARNING, NULL, NULL, "PLEASE RECHARGE");
+                // Đang trong chế độ Pin Yếu: kiểm tra xem có cắm sạc không
+                if (low_batt_base_mv <= 0 || s_current_battery_mv < low_batt_base_mv)
+                {
+                    low_batt_base_mv = s_current_battery_mv; // Bám sát mức đáy nếu điện áp tiếp tục giảm
+                }
+
+                int rise_mv = s_current_battery_mv - low_batt_base_mv;
+                // Nếu điện áp tăng >= BATT_CHARGE_DELTA_MV (+25mV) hoặc vượt ngưỡng hồi phục
+                if (rise_mv >= BATT_CHARGE_DELTA_MV || s_current_battery_mv >= BATT_RECOVER_THRESHOLD_MV)
+                {
+                    recover_counter++;
+                    ESP_LOGI(TAG, "Phat hien dong sac lam tang ap: rise=%+dmV (%d/%d)", 
+                             rise_mv, recover_counter, BATT_DEBOUNCE_CONFIRM);
+
+                    if (recover_counter >= BATT_DEBOUNCE_CONFIRM)
+                    {
+                        ESP_LOGI(TAG, "PIN HOI PHUC HOAC DA CAM SAC (%d mV, rise: %+d mV). KHOI DONG LAI HE THONG!", 
+                                 s_current_battery_mv, rise_mv);
+                        s_is_charging = true;
+                        low_batt_base_mv = 0;
+                        low_batt_counter = 0;
+                        recover_counter = 0;
+
+                        wifi_manager_start();
+                        app_set_state(SYS_STATE_IDLE);
+                        app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "POWER RESTORED");
+                    }
+                }
+                else
+                {
+                    recover_counter = 0;
+                }
             }
         }
         else if (s_current_battery_mv >= BATT_RECOVER_THRESHOLD_MV)
         {
             low_batt_counter = 0;
-            recover_counter++;
-            if (recover_counter > BATT_DEBOUNCE_CONFIRM)
+            if (state == SYS_STATE_LOW_BATTERY)
             {
-                recover_counter = BATT_DEBOUNCE_CONFIRM;
+                recover_counter++;
+                if (recover_counter >= BATT_DEBOUNCE_CONFIRM)
+                {
+                    ESP_LOGI(TAG, "PIN DA HOI PHUC (%d mV). KHOI DONG LAI HE THONG!", s_current_battery_mv);
+                    s_is_charging = true;
+                    low_batt_base_mv = 0;
+                    recover_counter = 0;
+
+                    wifi_manager_start();
+                    app_set_state(SYS_STATE_IDLE);
+                    app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "POWER RESTORED");
+                }
             }
-
-            if (recover_counter >= BATT_DEBOUNCE_CONFIRM && state == SYS_STATE_LOW_BATTERY)
+            else
             {
-                ESP_LOGI(TAG, "PIN DA HOI PHUC (%d mV). KHOI DONG LAI HE THONG!", s_current_battery_mv);
-                
-                // Bật lại Wi-Fi
-                wifi_manager_start();
-
-                app_set_state(SYS_STATE_IDLE); // Mở khóa hệ thống
-                app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "POWER RESTORED");
+                recover_counter = 0;
+                // Nếu đang chạy bình thường mà điện áp tụt đột ngột -> vừa rút sạc
+                if (delta_mv <= -30)
+                {
+                    s_is_charging = false;
+                }
+                else if (delta_mv >= BATT_CHARGE_DELTA_MV)
+                {
+                    s_is_charging = true;
+                }
             }
         }
         else
         {
             // Nằm trong vùng trễ Hysteresis (Deadband 3800 - 3824mV)
             low_batt_counter = 0;
-            recover_counter = 0;
+            if (state == SYS_STATE_LOW_BATTERY && low_batt_base_mv > 0)
+            {
+                int rise_mv = s_current_battery_mv - low_batt_base_mv;
+                if (rise_mv >= BATT_CHARGE_DELTA_MV)
+                {
+                    recover_counter++;
+                    if (recover_counter >= BATT_DEBOUNCE_CONFIRM)
+                    {
+                        ESP_LOGI(TAG, "SAC DANG VAO TRONG VUNG HYSTERESIS (%d mV, rise: %+d mV)", s_current_battery_mv, rise_mv);
+                        s_is_charging = true;
+                        low_batt_base_mv = 0;
+                        recover_counter = 0;
+
+                        wifi_manager_start();
+                        app_set_state(SYS_STATE_IDLE);
+                        app_ui_send_event(UI_EVT_IDLE, NULL, NULL, "POWER RESTORED");
+                    }
+                }
+                else
+                {
+                    recover_counter = 0;
+                }
+            }
+            else
+            {
+                recover_counter = 0;
+            }
         }
+
+        prev_battery_mv = s_current_battery_mv;
 
         // 3. Chu kỳ thích ứng: Đang pin yếu thì kiểm tra mỗi 2 giây để nhạy với sạc; bình thường thì 10 giây
         if (state == SYS_STATE_LOW_BATTERY)
@@ -1119,7 +1206,7 @@ esp_err_t app_backup_export_stream(httpd_req_t *req)
     User_Sheet_Object_t users[5]; // Đọc từng chunk 5 người
 
     // GIẢI PHÁP STACK OVERFLOW: Đẩy các mảng bự lên Heap bằng malloc
-    uint8_t *fp_data = (uint8_t *)malloc(768);
+    uint8_t *fp_data = (uint8_t *)malloc(1024); // Đủ chứa 2 char files
     unsigned char *base64_buf = (unsigned char *)malloc(1500);
     char *line_buf = (char *)malloc(3000); // Tăng lên 3KB cho chắc ăn
 
@@ -1157,29 +1244,36 @@ esp_err_t app_backup_export_stream(httpd_req_t *req)
             // ==========================================
             if (users[i].finger_uid != 0xFFFF)
             {
-                uint16_t len = 0;
-                memset(fp_data, 0, 768);
+                memset(fp_data, 0, 1024);
                 memset(base64_buf, 0, 1500);
-
-                esp_err_t err_f1 = as608_service_get_template_by_id(users[i].finger_uid, fp_data, &len);
-                if (err_f1 == ESP_OK && len > 0)
+                
+                char fp_path[64];
+                snprintf(fp_path, sizeof(fp_path), "/sdcard/sheets/fp/%d.bin", users[i].finger_uid);
+                FILE *f = fopen(fp_path, "rb");
+                if (f)
                 {
-                    if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, len) == 0)
+                    size_t read_bytes = fread(fp_data, 1, 1024, f);
+                    fclose(f);
+                    
+                    if (read_bytes > 0)
                     {
-                        base64_buf[olen] = '\0';
-                        cJSON_AddStringToObject(root, "f1", (char *)base64_buf);
-                        ESP_LOGI("BACKUP", "Backup thanh cong ngon 1 cua ID: %s (FID: %d, %d bytes)",
-                                 users[i].user_id, users[i].finger_uid, len);
-                    }
-                    else
-                    {
-                        ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 1 cua ID: %s", users[i].user_id);
+                        if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, read_bytes) == 0)
+                        {
+                            base64_buf[olen] = '\0';
+                            cJSON_AddStringToObject(root, "f1", (char *)base64_buf);
+                            ESP_LOGI("BACKUP", "Backup thanh cong ngon 1 cua ID: %s (FID: %d, %d bytes)",
+                                     users[i].user_id, users[i].finger_uid, (int)read_bytes);
+                        }
+                        else
+                        {
+                            ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 1 cua ID: %s", users[i].user_id);
+                        }
                     }
                 }
                 else
                 {
-                    ESP_LOGE("BACKUP", "Loi Extract data AS608 ngon 1 cua ID: %s (FID: %d, err: %s)",
-                             users[i].user_id, users[i].finger_uid, esp_err_to_name(err_f1));
+                    ESP_LOGE("BACKUP", "Khong tim thay file backup ngon 1 cua ID: %s (FID: %d)",
+                             users[i].user_id, users[i].finger_uid);
                 }
             }
 
@@ -1188,29 +1282,36 @@ esp_err_t app_backup_export_stream(httpd_req_t *req)
             // ==========================================
             if (users[i].finger_uid_2 != 0xFFFF)
             {
-                uint16_t len = 0;
-                memset(fp_data, 0, 768);
+                memset(fp_data, 0, 1024);
                 memset(base64_buf, 0, 1500);
-
-                esp_err_t err_f2 = as608_service_get_template_by_id(users[i].finger_uid_2, fp_data, &len);
-                if (err_f2 == ESP_OK && len > 0)
+                
+                char fp_path[64];
+                snprintf(fp_path, sizeof(fp_path), "/sdcard/sheets/fp/%d.bin", users[i].finger_uid_2);
+                FILE *f = fopen(fp_path, "rb");
+                if (f)
                 {
-                    if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, len) == 0)
+                    size_t read_bytes = fread(fp_data, 1, 1024, f);
+                    fclose(f);
+                    
+                    if (read_bytes > 0)
                     {
-                        base64_buf[olen] = '\0';
-                        cJSON_AddStringToObject(root, "f2", (char *)base64_buf);
-                        ESP_LOGI("BACKUP", "Backup thanh cong ngon 2 cua ID: %s (FID: %d, %d bytes)",
-                                 users[i].user_id, users[i].finger_uid_2, len);
-                    }
-                    else
-                    {
-                        ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 2 cua ID: %s", users[i].user_id);
+                        if (mbedtls_base64_encode(base64_buf, 1500, &olen, fp_data, read_bytes) == 0)
+                        {
+                            base64_buf[olen] = '\0';
+                            cJSON_AddStringToObject(root, "f2", (char *)base64_buf);
+                            ESP_LOGI("BACKUP", "Backup thanh cong ngon 2 cua ID: %s (FID: %d, %d bytes)",
+                                     users[i].user_id, users[i].finger_uid_2, (int)read_bytes);
+                        }
+                        else
+                        {
+                            ESP_LOGE("BACKUP", "Loi Base64 Encode ngon 2 cua ID: %s", users[i].user_id);
+                        }
                     }
                 }
                 else
                 {
-                    ESP_LOGE("BACKUP", "Loi Extract data AS608 ngon 2 cua ID: %s (FID: %d, err: %s)",
-                             users[i].user_id, users[i].finger_uid_2, esp_err_to_name(err_f2));
+                    ESP_LOGE("BACKUP", "Khong tim thay file backup ngon 2 cua ID: %s (FID: %d)",
+                             users[i].user_id, users[i].finger_uid_2);
                 }
             }
 
@@ -1265,10 +1366,14 @@ static void restore_worker_task(void *arg)
         return;
     }
 
+    int loop_cnt = 0;
     while (fgets(line, 4096, f))
     {
         if (strlen(line) > 10)
             total_lines++;
+            
+        if (++loop_cnt % 50 == 0) 
+            vTaskDelay(pdMS_TO_TICKS(10)); // Tránh Task Watchdog
     }
 
     if (total_lines == 0)
@@ -1294,8 +1399,15 @@ static void restore_worker_task(void *arg)
     as608_service_delete_all();
 
     int current_line = 0;
-    uint8_t fp_data[768];
-    size_t olen;
+    // Dùng heap thay vì stack để tránh Stack Overflow
+    uint8_t *fp_data = malloc(1024);
+    if (!fp_data) {
+        fclose(f);
+        s_restore_status = 3;
+        app_set_state(SYS_STATE_IDLE);
+        vTaskDelete(NULL);
+        return;
+    }
 
     // 3. Tiến hành nạp
     while (fgets(line, 4096, f))
@@ -1331,35 +1443,39 @@ static void restore_worker_task(void *arg)
         // Nạp vân tay 1
         if ((item = cJSON_GetObjectItem(root, "f1")) && cJSON_IsString(item) && strlen(item->valuestring) > 0)
         {
-            if (mbedtls_base64_decode(fp_data, sizeof(fp_data), &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring)) == 0)
+            size_t olen = 0; // PHẢI khởi tạo về 0 trước mỗi lần decode
+            if (mbedtls_base64_decode(fp_data, 1024, &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring)) == 0)
             {
-                ESP_LOGI(TAG, "Giai ma f1 ID %s: %d bytes", u.user_id, (int)olen);
-                bool is_all_zero = true;
-                for (size_t b = 0; b < olen; b++)
+                if (olen > 0 && olen % 2 == 0) // Valid length
                 {
-                    if (fp_data[b] != 0x00)
+                    uint16_t saved_id = 0xFFFF;
+                    if (as608_get_next_free_id(&saved_id) == ESP_OK)
                     {
-                        is_all_zero = false;
-                        break;
-                    }
-                }
+                        uint16_t restore_len = (olen > 1024) ? 1024 : olen;
+                        if (as608_service_restore_template(saved_id, fp_data, restore_len) == ESP_OK)
+                        {
+                            u.finger_uid = saved_id;
+                            ESP_LOGI(TAG, "Restore thanh cong f1 cho ID %s -> FID: %d (len=%d)", u.user_id, saved_id, restore_len);
 
-                if (is_all_zero)
-                {
-                    ESP_LOGW(TAG, "Du lieu f1 ID %s bi rong (toan 0x00), bo qua khong nap vao AS608!", u.user_id);
+                            // Lưu lại char file xuống thẻ nhớ cho lần backup sau
+                            char fp_path[64];
+                            snprintf(fp_path, sizeof(fp_path), "/sdcard/sheets/fp/%d.bin", saved_id);
+                            FILE *f_fp = fopen(fp_path, "wb");
+                            if (f_fp)
+                            {
+                                fwrite(fp_data, 1, restore_len, f_fp);
+                                fclose(f_fp);
+                            }
+                        }
+                        else
+                        {
+                            ESP_LOGE(TAG, "Restore AS608 that bai ngon 1 cho ID %s", u.user_id);
+                        }
+                    }
                 }
                 else
                 {
-                    uint16_t saved_id = 0xFFFF;
-                    if (as608_service_store_template(AS608_CHAR_BUFFER_1, fp_data, olen, &saved_id) == ESP_OK)
-                    {
-                        u.finger_uid = saved_id;
-                        ESP_LOGI(TAG, "Restore thanh cong ngon 1 cho ID %s -> FID: %d", u.user_id, saved_id);
-                    }
-                    else
-                    {
-                        ESP_LOGE(TAG, "Restore that bai ngon 1 cho ID %s", u.user_id);
-                    }
+                    ESP_LOGW(TAG, "Du lieu f1 ID %s khong hop le (chi %d bytes)!", u.user_id, (int)olen);
                 }
             }
         }
@@ -1367,35 +1483,39 @@ static void restore_worker_task(void *arg)
         // Nạp vân tay 2
         if ((item = cJSON_GetObjectItem(root, "f2")) && cJSON_IsString(item) && strlen(item->valuestring) > 0)
         {
-            if (mbedtls_base64_decode(fp_data, sizeof(fp_data), &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring)) == 0)
+            size_t olen = 0; // PHẢI khởi tạo về 0 trước mỗi lần decode
+            if (mbedtls_base64_decode(fp_data, 1024, &olen, (const unsigned char *)item->valuestring, strlen(item->valuestring)) == 0)
             {
-                ESP_LOGI(TAG, "Giai ma f2 ID %s: %d bytes", u.user_id, (int)olen);
-                bool is_all_zero = true;
-                for (size_t b = 0; b < olen; b++)
+                if (olen > 0 && olen % 2 == 0)
                 {
-                    if (fp_data[b] != 0x00)
+                    uint16_t saved_id = 0xFFFF;
+                    if (as608_get_next_free_id(&saved_id) == ESP_OK)
                     {
-                        is_all_zero = false;
-                        break;
-                    }
-                }
+                        uint16_t restore_len = (olen > 1024) ? 1024 : olen;
+                        if (as608_service_restore_template(saved_id, fp_data, restore_len) == ESP_OK)
+                        {
+                            u.finger_uid_2 = saved_id;
+                            ESP_LOGI(TAG, "Restore thanh cong f2 cho ID %s -> FID: %d (len=%d)", u.user_id, saved_id, restore_len);
 
-                if (is_all_zero)
-                {
-                    ESP_LOGW(TAG, "Du lieu f2 ID %s bi rong (toan 0x00), bo qua khong nap vao AS608!", u.user_id);
+                            // Lưu lại char file xuống thẻ nhớ cho lần backup sau
+                            char fp_path[64];
+                            snprintf(fp_path, sizeof(fp_path), "/sdcard/sheets/fp/%d.bin", saved_id);
+                            FILE *f_fp = fopen(fp_path, "wb");
+                            if (f_fp)
+                            {
+                                fwrite(fp_data, 1, restore_len, f_fp);
+                                fclose(f_fp);
+                            }
+                        }
+                        else
+                        {
+                            ESP_LOGE(TAG, "Restore AS608 that bai ngon 2 cho ID %s", u.user_id);
+                        }
+                    }
                 }
                 else
                 {
-                    uint16_t saved_id = 0xFFFF;
-                    if (as608_service_store_template(AS608_CHAR_BUFFER_1, fp_data, olen, &saved_id) == ESP_OK)
-                    {
-                        u.finger_uid_2 = saved_id;
-                        ESP_LOGI(TAG, "Restore thanh cong ngon 2 cho ID %s -> FID: %d", u.user_id, saved_id);
-                    }
-                    else
-                    {
-                        ESP_LOGE(TAG, "Restore that bai ngon 2 cho ID %s", u.user_id);
-                    }
+                    ESP_LOGW(TAG, "Du lieu f2 ID %s khong hop le (chi %d bytes)!", u.user_id, (int)olen);
                 }
             }
         }
@@ -1406,6 +1526,7 @@ static void restore_worker_task(void *arg)
     }
 
     free(line);
+    free(fp_data);
     fclose(f);
     unlink("/sdcard/restore.tmp"); // Dọn rác
 

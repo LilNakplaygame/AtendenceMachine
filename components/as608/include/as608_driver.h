@@ -32,6 +32,7 @@ extern "C"
     esp_err_t cmd_get_image(void);
     esp_err_t cmd_img_to_tz(uint8_t buffer_id);
     esp_err_t cmd_reg_model(void);
+    esp_err_t cmd_match(uint16_t *score);
     esp_err_t cmd_store(uint8_t buffer_id, uint16_t page_id);
     esp_err_t cmd_search(uint8_t buffer_id, uint16_t start, uint16_t count, uint16_t *id, uint16_t *score);
     esp_err_t cmd_delete(uint16_t page_id, uint16_t count);
@@ -42,6 +43,18 @@ extern "C"
     esp_err_t cmd_load_char(uint8_t buffer_id, uint16_t page_id);
     esp_err_t cmd_set_baudrate(uint8_t multiplier);
     void as608_driver_force_wakeup(void);
+
+    typedef struct
+    {
+        char product_sn[9];        // Word 14-17 -> Byte 28-35 (ASCII, 8 ký tự + '\0')
+        char software_version[9];  // Word 18-21 -> Byte 36-43 (ASCII, 8 ký tự + '\0')
+        char manufacturer[9];      // Word 22-25 -> Byte 44-51 (ASCII, 8 ký tự + '\0')
+        char sensor_name[9];       // Word 26-29 -> Byte 52-59 (ASCII, 8 ký tự + '\0')
+        uint8_t raw_page[512];     // Toàn bộ 512 bytes Information Page
+        uint16_t page_len;         // Số byte thực tế nhận được
+    } as608_info_page_t;
+
+    esp_err_t cmd_read_inf_page(as608_info_page_t *out_info);
 
 #ifdef __cplusplus
 }

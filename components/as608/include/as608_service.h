@@ -34,7 +34,12 @@ extern "C"
     esp_err_t as608_service_load_from_flash(uint8_t buffer_id, uint16_t finger_id);
     esp_err_t as608_service_get_template_by_id(uint16_t finger_id, uint8_t *template_data, uint16_t *len);
     esp_err_t as608_service_store_template(uint8_t buffer_id, const uint8_t *template_data, uint16_t len, uint16_t *out_saved_id);
+    esp_err_t as608_service_get_char_buffer(uint8_t buffer_id, uint8_t *char_data, uint16_t *len);
+    esp_err_t as608_service_restore_template(uint16_t target_id, const uint8_t *template_data, uint16_t len);
+    esp_err_t as608_service_verify_template(uint16_t target_id, const uint8_t *original_data, uint16_t len);
     void as608_service_force_wakeup(void);
+    esp_err_t as608_service_read_inf_page(as608_info_page_t *out_info);
+    esp_err_t as608_service_print_info(void);
 
 #ifdef __cplusplus
 }

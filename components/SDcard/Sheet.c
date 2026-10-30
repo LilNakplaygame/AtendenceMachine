@@ -30,6 +30,8 @@ esp_err_t Sheet_Init_Folders(void)
         mkdir(DIR_SHEETS, 0777);
     if (stat(DIR_LOGS, &st) == -1)
         mkdir(DIR_LOGS, 0777);
+    if (stat("/sdcard/sheets/fp", &st) == -1)
+        mkdir("/sdcard/sheets/fp", 0777);
     SDcard_Unlock();
     return ESP_OK;
 }
@@ -113,6 +115,16 @@ esp_err_t Sheet_Delete(User_Sheet_Object_t *user)
         if (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0)
         {
             found = true;
+            // Xóa file backup vân tay
+            char fp_path[64];
+            if (temp.finger_uid != 0xFFFF) {
+                snprintf(fp_path, sizeof(fp_path), "/sdcard/sheets/fp/%d.bin", temp.finger_uid);
+                unlink(fp_path);
+            }
+            if (temp.finger_uid_2 != 0xFFFF) {
+                snprintf(fp_path, sizeof(fp_path), "/sdcard/sheets/fp/%d.bin", temp.finger_uid_2);
+                unlink(fp_path);
+            }
             continue;
         }
         fwrite(&temp, USER_SIZE, 1, f_dst);
@@ -136,45 +148,35 @@ esp_err_t Sheet_Delete(User_Sheet_Object_t *user)
 esp_err_t Sheet_Update(User_Sheet_Object_t *user)
 {
     SDCard_Lock();
-    FILE *f_src = fopen(USER_SHEET_PATH, "rb");
-    FILE *f_dst = fopen(TEMP_USER_SHEET_PATH, "wb");
-    if (!f_src || !f_dst)
+    FILE *f = fopen(USER_SHEET_PATH, "r+b");
+    if (!f)
     {
-        if (f_src)
-            fclose(f_src);
-        if (f_dst)
-            fclose(f_dst);
+        // Neu chua co file, goi Sheet_Enroll de tao moi
         SDcard_Unlock();
-        return ESP_FAIL;
+        return Sheet_Enroll(user);
     }
     User_Sheet_Object_t temp;
     bool found = false;
 
-    while (fread(&temp, USER_SIZE, 1, f_src) == 1)
+    while (fread(&temp, USER_SIZE, 1, f) == 1)
     {
         if (strncmp(temp.user_id, user->user_id, sizeof(temp.user_id)) == 0)
         {
             found = true;
-            fwrite(user, USER_SIZE, 1, f_dst);
+            // Quay lui dung 1 ban ghi de ghi de truc tiep (In-place update), chi ton ~5ms
+            fseek(f, -(long)USER_SIZE, SEEK_CUR);
+            fwrite(user, USER_SIZE, 1, f);
+            fflush(f);
+            break;
         }
-        else
-        {
-            fwrite(&temp, USER_SIZE, 1, f_dst);
-        }
     }
-    fclose(f_src);
-    fclose(f_dst);
-
-    if (found)
-    {
-        unlink(USER_SHEET_PATH);
-        rename(TEMP_USER_SHEET_PATH, USER_SHEET_PATH);
-    }
-    else
-    {
-        unlink(TEMP_USER_SHEET_PATH);
-    }
+    fclose(f);
     SDcard_Unlock();
+
+    if (!found)
+    {
+        return Sheet_Enroll(user);
+    }
     return ESP_OK;
 }
 
@@ -373,7 +375,23 @@ esp_err_t Sheet_DeleteAllUsers(void)
     SDCard_Lock();
     if (unlink(USER_SHEET_PATH) == 0)
     {
-        ESP_LOGI(TAG, "Đã xóa sạch database!");
+        ESP_LOGI(TAG, "Đã xóa toàn bộ database thành công!");
+        
+        // Xóa luôn toàn bộ file trong thư mục fp
+        DIR *dir = opendir("/sdcard/sheets/fp");
+        if (dir) {
+            struct dirent *ent;
+            while ((ent = readdir(dir)) != NULL) {
+                if (strstr(ent->d_name, ".bin") != NULL) {
+                    char file_path[300];
+                    snprintf(file_path, sizeof(file_path), "/sdcard/sheets/fp/%s", ent->d_name);
+                    unlink(file_path);
+                    vTaskDelay(pdMS_TO_TICKS(5)); // Tránh WDT khi xóa quá nhiều file
+                }
+            }
+            closedir(dir);
+        }
+
         SDcard_Unlock();
         return ESP_OK;
     }

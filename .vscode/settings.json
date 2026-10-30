@@ -1,6 +1,6 @@
 {
     "idf.currentSetup": "d:\\IDF\\esp\\v5.4.1\\esp-idf",
-    "idf.portWin": "COM18",
+    "idf.portWin": "COM23",
     "idf.flashType": "UART",
     "idf.customExtraVars": {
         "IDF_TARGET": "esp32s3"

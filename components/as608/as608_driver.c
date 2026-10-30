@@ -15,7 +15,7 @@
 #include "esp_sleep.h"
 #include "esp_pm.h"
 
-// #define DEBUG_AS608 1
+#define DEBUG_AS608 1
 
 static const char *TAG = "AS608";
 
@@ -82,6 +82,7 @@ static void log_error_code(uint8_t code)
     switch (code)
     {
     case AS608_OK:
+    case AS608_ACK_DATA_OK:
         break;
     case AS608_ERR_RX:
         ESP_LOGE(TAG, "RX Error");
@@ -148,7 +149,13 @@ static esp_err_t send_packet(uint8_t cmd, const uint8_t *data, uint16_t len)
     AS608_LOG_PACKET("TX", pkt, idx);
 
     int written = uart_write_bytes(s_cfg.uart_port, (const char *)pkt, idx);
-    return (written == idx) ? ESP_OK : ESP_FAIL;
+    if (written != idx)
+    {
+        if (s_pm_lock)
+            esp_pm_lock_release(s_pm_lock);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
 }
 
 static esp_err_t receive_ack(uint8_t *rx_buf, size_t buf_len, uint32_t timeout_ms, uint8_t *out_code)
@@ -204,7 +211,7 @@ static esp_err_t receive_ack(uint8_t *rx_buf, size_t buf_len, uint32_t timeout_m
         *out_code = rx_buf[9];
     log_error_code(rx_buf[9]);
 
-    ret_status = (rx_buf[9] == AS608_OK) ? ESP_OK : ESP_FAIL;
+    ret_status = (rx_buf[9] == AS608_OK || rx_buf[9] == AS608_ACK_DATA_OK) ? ESP_OK : ESP_FAIL;
 
 cleanup:
     if (s_pm_lock)
@@ -233,6 +240,26 @@ esp_err_t cmd_reg_model(void)
     CHECK(send_packet(AS608_CMD_REG_MODEL, NULL, 0));
     uint8_t buf[16];
     return receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, NULL);
+}
+
+esp_err_t cmd_match(uint16_t *score)
+{
+    CHECK(send_packet(AS608_CMD_MATCH, NULL, 0));
+    uint8_t buf[16];
+    uint8_t code;
+    esp_err_t ret = receive_ack(buf, sizeof(buf), TIMEOUT_CMD_PROCESS, &code);
+    if (ret == ESP_OK)
+    {
+        if (score)
+            *score = ((uint16_t)buf[10] << 8) | buf[11];
+    }
+    else if (code == AS608_ERR_NOT_MATCH)
+    {
+        if (score)
+            *score = 0;
+        return ESP_ERR_NOT_FOUND;
+    }
+    return ret;
 }
 
 esp_err_t cmd_store(uint8_t buffer_id, uint16_t page_id)
@@ -418,6 +445,9 @@ esp_err_t as608_driver_init(as608_config_t *config)
     ESP_LOGI(TAG, "Initialized on UART%d, TX:%d RX:%d IRQ:%d",
              s_cfg.uart_port, s_cfg.tx_pin, s_cfg.rx_pin, s_cfg.irq_pin);
 
+    // Tự động truy vấn và in thông tin phần cứng / firmware AS608
+    cmd_read_inf_page(NULL);
+
     return ESP_OK;
 }
 
@@ -570,22 +600,47 @@ esp_err_t cmd_up_char(uint8_t buffer_id, uint8_t *out_data, uint16_t *out_len)
             break;
         }
 
-        // Đọc chính xác 9 bytes Header của Data Packet
+        // Tìm đúng header 0xEF 0x01 (Bỏ qua các byte rác nếu có)
         uint8_t header[9];
-        ret = uart_read_exact(header, 9, 1000);
-        if (ret != ESP_OK)
-            break;
-
-        if (header[0] != 0xEF || header[1] != 0x01)
+        bool synced = false;
+        uint64_t sync_start = esp_timer_get_time() / 1000;
+        
+        while (!synced)
         {
-            ret = ESP_ERR_INVALID_RESPONSE;
+            if ((esp_timer_get_time() / 1000) - sync_start > 1000) {
+                ret = ESP_ERR_TIMEOUT;
+                break;
+            }
+            uint8_t b;
+            if (uart_read_exact(&b, 1, 100) == ESP_OK) {
+                if (b == 0xEF) {
+                    if (uart_read_exact(&b, 1, 100) == ESP_OK && b == 0x01) {
+                        header[0] = 0xEF;
+                        header[1] = 0x01;
+                        synced = true;
+                    }
+                }
+            }
+        }
+        
+        if (!synced) {
+            ESP_LOGE(TAG, "UpChar Sync timeout! No EF 01 found.");
+            break;
+        }
+
+        // Đọc 7 byte còn lại của header
+        ret = uart_read_exact(&header[2], 7, 500);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "UpChar failed to read remaining header bytes: %d", ret);
             break;
         }
 
         uint8_t packet_id = header[6];
         uint16_t packet_len = ((uint16_t)header[7] << 8) | header[8];
-        if (packet_len < 2 || packet_len > 150)
+        if (packet_len < 2 || packet_len > 300)
         {
+            ESP_LOGE(TAG, "UpChar Invalid Size: %d", packet_len);
             ret = ESP_ERR_INVALID_SIZE;
             break;
         }
@@ -596,15 +651,19 @@ esp_err_t cmd_up_char(uint8_t buffer_id, uint8_t *out_data, uint16_t *out_len)
             is_end_packet = true; // Gói cuối cùng
         else if (packet_id != 0x02)
         {
+            ESP_LOGE(TAG, "UpChar Invalid Packet ID: %02X", packet_id);
             ret = ESP_ERR_INVALID_RESPONSE;
             break;
         }
 
         // Đọc chính xác phần dữ liệu (Payload + Checksum)
-        uint8_t payload[160];
+        uint8_t payload[300];
         ret = uart_read_exact(payload, packet_len, 1000);
         if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "UpChar payload read timeout/error: %d", ret);
             break;
+        }
 
         // Kiểm tra Checksum gói tin nhận được từ AS608
         uint16_t received_sum = ((uint16_t)payload[data_len] << 8) | payload[data_len + 1];
@@ -647,9 +706,9 @@ esp_err_t cmd_down_char(uint8_t buffer_id, const uint8_t *in_data, uint16_t len)
     if (code != AS608_OK)
         return ESP_FAIL;
 
-    // 2. Cắt dữ liệu thành các gói nhỏ (Data packets), thường cấu hình AS608 là 128 bytes/gói
+    // 2. Cắt dữ liệu thành các gói nhỏ (Data packets), thường cấu hình AS608 là 128 hoặc 256 bytes/gói
     uint16_t offset = 0;
-    const uint16_t max_payload = 128;
+    const uint16_t max_payload = 128; // AS608 default packet size is 128
 
     if (s_pm_lock)
         esp_pm_lock_acquire(s_pm_lock);
@@ -659,7 +718,7 @@ esp_err_t cmd_down_char(uint8_t buffer_id, const uint8_t *in_data, uint16_t len)
         uint16_t chunk = (len - offset > max_payload) ? max_payload : (len - offset);
         bool is_last = (offset + chunk >= len);
 
-        uint8_t pkt[150];
+        uint8_t pkt[300];
         int idx = 0;
 
         pkt[idx++] = (uint8_t)(AS608_HEADER >> 8);
@@ -683,6 +742,8 @@ esp_err_t cmd_down_char(uint8_t buffer_id, const uint8_t *in_data, uint16_t len)
         pkt[idx++] = (uint8_t)(sum >> 8);
         pkt[idx++] = (uint8_t)(sum & 0xFF);
 
+        AS608_LOG_PACKET("TX DATA", pkt, idx);
+
         int written = uart_write_bytes(s_cfg.uart_port, (const char *)pkt, idx);
         if (written != idx)
         {
@@ -695,17 +756,23 @@ esp_err_t cmd_down_char(uint8_t buffer_id, const uint8_t *in_data, uint16_t len)
         // Đợi UART phần cứng truyền xong trọn vẹn khung 139 bytes ra dây
         uart_wait_tx_done(s_cfg.uart_port, pdMS_TO_TICKS(100));
 
-        // Nghỉ 25ms giữa các gói tin để MCU AS608 kịp ghi RAM và không bị tràn RX FIFO
-        vTaskDelay(pdMS_TO_TICKS(25));
-
         offset += chunk;
+
+        // Giãn cách nhỏ 10ms giữa các gói dữ liệu để vi xử lý AS608 kịp chép RAM
+        if (!is_last)
+        {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
     }
 
-    // Nghỉ thêm 50ms cho AS608 hoàn tất chốt dữ liệu CharBuffer
+    // Sau gói cuối cùng (PID 0x08), AS608 cần 50ms để chốt dữ liệu vào CharBuffer.
+    // Thực tế phần cứng AS608 chỉ gửi ACK cho lệnh DownChar ban đầu, KHÔNG gửi ACK sau các gói data.
     vTaskDelay(pdMS_TO_TICKS(50));
 
     if (s_pm_lock)
         esp_pm_lock_release(s_pm_lock);
+
+    ESP_LOGI(TAG, "Đã truyền xong %d bytes dữ liệu DownChar ra UART", len);
     return ESP_OK;
 }
 
@@ -727,4 +794,232 @@ void as608_driver_force_wakeup(void)
     {
         xSemaphoreGive(s_irq_sem);
     }
+}
+
+esp_err_t cmd_read_inf_page(as608_info_page_t *out_info)
+{
+    static as608_info_page_t s_local_info;
+    as608_info_page_t *target = (out_info != NULL) ? out_info : &s_local_info;
+    memset(target, 0, sizeof(as608_info_page_t));
+
+    // 1. Gửi lệnh PS_ReadINFpage (0x16): EF 01 FF FF FF FF 01 00 03 16 00 1A
+    CHECK(send_packet(AS608_CMD_READ_INF_PAGE, NULL, 0));
+
+    if (s_pm_lock)
+    {
+        esp_pm_lock_acquire(s_pm_lock);
+    }
+
+    uint16_t total_received = 0;
+    bool is_end_packet = false;
+    uint64_t start_time = esp_timer_get_time() / 1000;
+    esp_err_t ret = ESP_OK;
+
+    while (!is_end_packet && total_received < 512)
+    {
+        if ((esp_timer_get_time() / 1000) - start_time > 3000)
+        {
+            ESP_LOGE(TAG, "ReadINFpage Timeout!");
+            ret = ESP_ERR_TIMEOUT;
+            break;
+        }
+
+        // Đồng bộ Header 0xEF 0x01
+        uint8_t header[9];
+        bool synced = false;
+        uint64_t sync_start = esp_timer_get_time() / 1000;
+
+        while (!synced)
+        {
+            if ((esp_timer_get_time() / 1000) - sync_start > 1000)
+            {
+                ret = ESP_ERR_TIMEOUT;
+                break;
+            }
+            uint8_t b;
+            if (uart_read_exact(&b, 1, 100) == ESP_OK)
+            {
+                if (b == 0xEF)
+                {
+                    if (uart_read_exact(&b, 1, 100) == ESP_OK && b == 0x01)
+                    {
+                        header[0] = 0xEF;
+                        header[1] = 0x01;
+                        synced = true;
+                    }
+                }
+            }
+        }
+
+        if (!synced)
+        {
+            ESP_LOGE(TAG, "ReadINFpage Sync timeout! Khong tim thay EF 01.");
+            ret = ESP_ERR_TIMEOUT;
+            break;
+        }
+
+        // Đọc 7 byte còn lại của header: Address (4) + PID (1) + Length (2)
+        ret = uart_read_exact(&header[2], 7, 500);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "ReadINFpage loi doc header: %d", ret);
+            break;
+        }
+
+        uint8_t packet_id = header[6];
+        uint16_t packet_len = ((uint16_t)header[7] << 8) | header[8];
+
+        if (packet_len < 2 || packet_len > 600)
+        {
+            ESP_LOGE(TAG, "ReadINFpage kich thuoc goi khong hop le: %d", packet_len);
+            ret = ESP_ERR_INVALID_SIZE;
+            break;
+        }
+
+        // Trường hợp 1: Gói phản hồi ACK (PID 0x07)
+        if (packet_id == AS608_PID_ACK)
+        {
+            if (packet_len <= 16)
+            {
+                uint8_t ack_payload[16];
+                ret = uart_read_exact(ack_payload, packet_len, 500);
+                if (ret != ESP_OK)
+                {
+                    break;
+                }
+
+                uint8_t confirm_code = ack_payload[0];
+                if (confirm_code != AS608_OK && confirm_code != AS608_ACK_DATA_OK)
+                {
+                    ESP_LOGE(TAG, "ReadINFpage bi tu choi voi ma: 0x%02X", confirm_code);
+                    ret = ESP_FAIL;
+                    break;
+                }
+                // ACK báo thành công, chờ các gói Data Packet tiếp theo
+                continue;
+            }
+            else
+            {
+                // Toàn bộ dữ liệu 512B nằm trực tiếp trong gói ACK
+                uint8_t confirm_code = 0;
+                ret = uart_read_exact(&confirm_code, 1, 500);
+                if (ret != ESP_OK || (confirm_code != AS608_OK && confirm_code != AS608_ACK_DATA_OK))
+                {
+                    ESP_LOGE(TAG, "ReadINFpage ACK payload ma loi: 0x%02X", confirm_code);
+                    ret = ESP_FAIL;
+                    break;
+                }
+
+                uint16_t data_len = packet_len - 3; // Trừ mã xác nhận và 2 byte Checksum
+                if (data_len > 512)
+                {
+                    data_len = 512;
+                }
+
+                ret = uart_read_exact(target->raw_page, data_len, 1000);
+                if (ret != ESP_OK)
+                {
+                    break;
+                }
+
+                uint8_t dummy_chk[2];
+                uart_read_exact(dummy_chk, 2, 200);
+
+                total_received = data_len;
+                is_end_packet = true;
+                break;
+            }
+        }
+
+        // Trường hợp 2: Gói dữ liệu (PID 0x02 hoặc 0x08)
+        if (packet_id == AS608_PID_END_DATA)
+        {
+            is_end_packet = true;
+        }
+        else if (packet_id != AS608_PID_DATA)
+        {
+            ESP_LOGE(TAG, "ReadINFpage PID khong hop le: 0x%02X", packet_id);
+            ret = ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
+
+        uint16_t data_len = packet_len - 2; // Trừ 2 byte Checksum
+        uint8_t payload[300];
+        ret = uart_read_exact(payload, packet_len, 1000);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "ReadINFpage loi nhan payload: %d", ret);
+            break;
+        }
+
+        // Kiểm tra Checksum
+        uint16_t received_sum = ((uint16_t)payload[data_len] << 8) | payload[data_len + 1];
+        uint16_t calc_sum = calc_checksum(header, 6, 9) + calc_checksum(payload, 0, data_len);
+        if (received_sum != calc_sum)
+        {
+            ESP_LOGE(TAG, "ReadINFpage loi Checksum: recv=0x%04X, calc=0x%04X", received_sum, calc_sum);
+            ret = ESP_ERR_INVALID_CRC;
+            break;
+        }
+
+        if (total_received + data_len <= 512)
+        {
+            memcpy(&target->raw_page[total_received], payload, data_len);
+            total_received += data_len;
+        }
+        else
+        {
+            uint16_t fit = 512 - total_received;
+            memcpy(&target->raw_page[total_received], payload, fit);
+            total_received = 512;
+        }
+    }
+
+    if (s_pm_lock)
+    {
+        esp_pm_lock_release(s_pm_lock);
+    }
+
+    if (ret == ESP_OK && total_received >= 60)
+    {
+        target->page_len = total_received;
+
+        // Trích xuất các trường theo chuẩn Word (1 Word = 2 Bytes):
+        // Word 14 - 17: Byte 28 - 35: Mã sản phẩm (ProductSN) - 8 bytes
+        // Word 18 - 21: Byte 36 - 43: Phiên bản phần mềm (SoftwareVersion) - 8 bytes
+        // Word 22 - 25: Byte 44 - 51: Tên nhà sản xuất (Manufacturer) - 8 bytes
+        // Word 26 - 29: Byte 52 - 59: Tên cảm biến (SensorName) - 8 bytes
+        for (int i = 0; i < 8; i++)
+        {
+            uint8_t c1 = target->raw_page[28 + i];
+            target->product_sn[i] = (c1 >= 32 && c1 <= 126) ? (char)c1 : '.';
+
+            uint8_t c2 = target->raw_page[36 + i];
+            target->software_version[i] = (c2 >= 32 && c2 <= 126) ? (char)c2 : '.';
+
+            uint8_t c3 = target->raw_page[44 + i];
+            target->manufacturer[i] = (c3 >= 32 && c3 <= 126) ? (char)c3 : '.';
+
+            uint8_t c4 = target->raw_page[52 + i];
+            target->sensor_name[i] = (c4 >= 32 && c4 <= 126) ? (char)c4 : '.';
+        }
+        target->product_sn[8] = '\0';
+        target->software_version[8] = '\0';
+        target->manufacturer[8] = '\0';
+        target->sensor_name[8] = '\0';
+
+        ESP_LOGI(TAG, "===============================================");
+        ESP_LOGI(TAG, "AS608/AS60x HARDWARE INFORMATION PAGE (%d Bytes)", total_received);
+        ESP_LOGI(TAG, "Product SN (Byte 28-35)      : [%s]", target->product_sn);
+        ESP_LOGI(TAG, "Software Version (Byte 36-43): [%s]", target->software_version);
+        ESP_LOGI(TAG, "Manufacturer (Byte 44-51)    : [%s]", target->manufacturer);
+        ESP_LOGI(TAG, "Sensor Name (Byte 52-59)     : [%s]", target->sensor_name);
+        ESP_LOGI(TAG, "RAW DUMP First 64 Bytes:");
+        ESP_LOG_BUFFER_HEXDUMP(TAG, target->raw_page, 64, ESP_LOG_INFO);
+        ESP_LOGI(TAG, "===============================================");
+        return ESP_OK;
+    }
+
+    ESP_LOGE(TAG, "ReadINFpage that bai! (ret=%d, bytes=%d)", ret, total_received);
+    return (ret != ESP_OK) ? ret : ESP_FAIL;
 }

@@ -64,7 +64,7 @@ esp_err_t SDcard_Remount(void)
     slot_config.host_id = SPI2_HOST;
 
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.max_freq_khz = 400; // 400 kHz: Y het tan so Arduino SD.begin vua chay thanh cong
+    host.max_freq_khz = 20000; // 20 MHz: SDSPI_FREQ_DEFAULT chuẩn để đọc file WAV và Sheet tức thì
     host.slot = SPI2_HOST;
     host.command_timeout_ms = 1000;
 
@@ -105,7 +105,7 @@ esp_err_t SDcard_Init()
     slot_config.host_id = SPI2_HOST;
 
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.max_freq_khz = 400; // 400 kHz: Tần số chuẩn như Arduino SD.begin
+    host.max_freq_khz = 20000; // 20 MHz: SDSPI_FREQ_DEFAULT chuẩn để đọc file WAV và Sheet tức thì
     host.slot = SPI2_HOST;
     host.command_timeout_ms = 1000;
 

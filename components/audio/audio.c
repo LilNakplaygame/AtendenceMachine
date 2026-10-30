@@ -22,6 +22,12 @@ static i2s_chan_handle_t speaker_handle;
 static const char *TAG = "SPEAKER";
 volatile bool audio_force_stop = false;
 static volatile bool s_i2s_is_enabled = false;
+static volatile bool s_audio_is_playing = false;
+
+bool audio_is_playing(void)
+{
+    return s_audio_is_playing;
+}
 
 // Buffer tinh cho playback theo chuan MISRA C, tranh malloc/free trong runtime loop
 static uint8_t s_audio_read_buf[2048];
@@ -34,6 +40,7 @@ esp_err_t Speaker_Init()
     i2s_chan_config_t speaker_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     speaker_chan_cfg.dma_desc_num = 16; // Nâng từ 8 lên 16 để chống đói DMA khi SD card bận ghi log
     speaker_chan_cfg.dma_frame_num = 512;
+    speaker_chan_cfg.auto_clear = true; // BẮT BUỘC: Khi hết dữ liệu, tự động bơm 0 (im lặng), triệt tiêu hoàn toàn lặp từ 'công công công' và rè DMA
 
     esp_err_t err = i2s_new_channel(&speaker_chan_cfg, &speaker_handle, NULL);
     if (err != ESP_OK)
@@ -66,6 +73,7 @@ esp_err_t Speaker_Init()
 esp_err_t Speaker_Speak(const char *path)
 {
     audio_force_stop = false;
+    s_audio_is_playing = true;
 
     SDCard_Lock();
     FILE *file = fopen(path, "rb");
@@ -107,6 +115,7 @@ esp_err_t Speaker_Speak(const char *path)
         }
         SDcard_Unlock();
 
+        s_audio_is_playing = false;
         return ESP_FAIL;
     }
 
@@ -138,8 +147,7 @@ esp_err_t Speaker_Speak(const char *path)
         {
             if (ferror(file))
             {
-                ESP_LOGE(TAG, "Loi doc fread tren the SD! Kich hoat phuc hoi remount...");
-                SDcard_Remount();
+                ESP_LOGE(TAG, "Loi doc fread tren the SD khi phat am thanh!");
             }
             break;
         }
@@ -174,9 +182,21 @@ esp_err_t Speaker_Speak(const char *path)
         }
     }
 
+    if (!audio_force_stop)
+    {
+        // Bơm một đoạn dữ liệu rỗng (zeros) để đẩy trọn vẹn các mẫu âm thanh cuối cùng ra khỏi DAC và xả sạch DMA
+        memset(s_audio_read_buf, 0, sizeof(s_audio_read_buf));
+        size_t dummy_bytes = 0;
+        i2s_channel_write(speaker_handle, s_audio_read_buf, sizeof(s_audio_read_buf), &dummy_bytes, pdMS_TO_TICKS(200));
+        vTaskDelay(pdMS_TO_TICKS(150)); // Đợi DAC giải mã nốt phần đuôi âm thanh một cách êm ái
+    }
+
     // TẮT AMPLY VÀ DỪNG I2S
     gpio_set_level(SPEAKER_SD, 0);
-    vTaskDelay(pdMS_TO_TICKS(20));
+    if (!audio_force_stop)
+    {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
 
     if (s_i2s_is_enabled)
     {
@@ -188,6 +208,7 @@ esp_err_t Speaker_Speak(const char *path)
     fclose(file);
     SDcard_Unlock();
 
+    s_audio_is_playing = false;
     ESP_LOGI(TAG, "Da phat xong: %s", path);
     return ESP_OK;
 }
@@ -195,6 +216,7 @@ esp_err_t Speaker_Speak(const char *path)
 void Speaker_Stop(void)
 {
     audio_force_stop = true;
+    gpio_set_level(SPEAKER_SD, 0); // Ngắt amply lập tức để chống rè lặp
 }
 
 void audio_set_volume(uint8_t vol)
